@@ -175,6 +175,8 @@ $buildId = Get-ShortSha256 $manifest
 $template = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'Prepare.ps1') -Raw
 $rendered = $template.Replace('# PUBLISH_FILE_HASHES',$manifest).Replace('PUBLISH_BUILD_ID',$buildId).Replace('# PUBLISH_TILE_HASHES',$tileManifest).Replace('PUBLISH_TILE_ID',$tileId)
 [IO.File]::WriteAllText((Join-Path $OutputDirectory 'Prepare.ps1'), $rendered, (New-Object Text.UTF8Encoding $true))
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.md') -Destination $OutputDirectory
+foreach ($doc in 'README.md', 'README.en.md') {
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot $doc) -Destination $OutputDirectory
+}
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'notices') -Destination $OutputDirectory -Recurse
 Write-Output (Join-Path $OutputDirectory 'CommShare.exe')
