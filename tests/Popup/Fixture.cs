@@ -1,0 +1,58 @@
+using System.Text.Json;
+using HwCommShare.Independent;
+
+// Compile the popup with its own temporary files and an in-process session.
+// No phone address, live credentials, elevated engine or system tray is used.
+namespace HwCommShare.Independent
+{
+    internal static class ProductStorage
+    {
+        public static string Pairing { get; } = Directory.CreateTempSubdirectory("CommShare-Popup-").FullName;
+        public static string TargetFile => Path.Combine(Pairing, "phone.txt");
+        public static string TargetNameFile => Path.Combine(Pairing, "phone-name.txt");
+        public static string PreparedSession => Pairing;
+        public static JsonElement? ReadJson(string file) => File.Exists(file)
+            ? JsonSerializer.Deserialize<JsonElement>(File.ReadAllText(file)) : null;
+        public static void WriteJson<T>(string file, T data) => File.WriteAllText(file, JsonSerializer.Serialize(data));
+    }
+}
+
+namespace CommShare.Desktop
+{
+    internal sealed class SharingGrant : IDisposable
+    {
+        private Guid currentId;
+        internal bool Ready => true;
+        internal bool Preparing => false;
+        internal Task PrepareAsync() => throw new InvalidOperationException();
+        internal void Start(Guid id, bool requireAccountProof = false)
+        {
+            currentId = id;
+            string directory = ProductStorage.PreparedSession;
+            ProductStorage.WriteJson(Path.Combine(directory, "current.json"), new { id = id.ToString("N"), phase = "running" });
+            WriteStatus("auto");
+        }
+        internal void Stop() { }
+        internal void SetRoutePreference(string mode)
+        {
+            if (currentId != Guid.Empty) WriteStatus(mode);
+        }
+        private void WriteStatus(string mode)
+        {
+            string active = mode == "wifi" ? "wifi" : "phone";
+            string reason = mode == "wifi" ? "manual-wifi" : mode == "phone" ? "manual-phone" : "phone-preferred";
+            ProductStorage.WriteJson(Path.Combine(ProductStorage.PreparedSession, $"{currentId:N}.status.json"),
+                new
+                {
+                    phase = "ready",
+                    timeUtc = DateTimeOffset.UtcNow,
+                    activeNetwork = active,
+                    routePreference = mode,
+                    selectionReason = reason,
+                    wifiConnected = true,
+                    wifiDirectRssi = -54
+                });
+        }
+        public void Dispose() { }
+    }
+}

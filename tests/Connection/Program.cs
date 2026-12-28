@@ -1,0 +1,383 @@
+using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
+using CommShare.Desktop;
+using HwCommShare.Independent;
+using Windows.Devices.Radios;
+using System.Text.Json;
+using HwCommShare.Independent.Protocol;
+
+var negotiation = new { MSG_TYPE = 90, AUTHTYPE = 1, REPLY = -20021, bindLevel = 0, CRYPTOSUPPORT = false,
+    LOCALDEVICEID = "synthetic-peer", IDENTICALACCOUNT = false };
+bool AllowsPin(object message) => DeviceManagerProtocol.CanRequestPinConfirmation(JsonSerializer.SerializeToElement(message), out _);
+if (!AllowsPin(negotiation) || !AllowsPin(negotiation with { REPLY = -20022 }) ||
+    AllowsPin(negotiation with { MSG_TYPE = 200 }) || AllowsPin(negotiation with { REPLY = -1 }) ||
+    AllowsPin(negotiation with { IDENTICALACCOUNT = true }) || AllowsPin(negotiation with { CRYPTOSUPPORT = true }))
+    throw new Exception("Only a supported MSG90 may start a fresh phone consent request.");
+string? Failure(object value) => TrustStatus.Failure(JsonSerializer.SerializeToElement(value));
+if (Failure(new { authentication = new { outcome = "PhoneRejectedReauthentication" } }) != "trust" ||
+    Failure(new { failureStage = "local-binding" }) != "local-binding" ||
+    Failure(new { authentication = new { outcome = "AuthenticationValidationFailed", lastStage = "HiChainServerProof",
+        errorType = "CryptographicException" } }) != "proof-failed" ||
+    Failure(new { authentication = new { outcome = "PeerIdentityMismatch" } }) != "identity-mismatch" ||
+    Failure(new { authentication = new { outcome = "AuthenticationDeadline" } }) != null ||
+    Failure(new { failureStage = "direct-rejected", phoneResult = -426114923,
+        authentication = new { outcome = "IndependentSoftBusAuthenticationCompleted" } }) != null)
+    throw new Exception("Incorrect distinction between trust and transport failures.");
+
+var interruption = new Dictionary<string, object?>
+{
+    ["failureStage"] = "data-channel", ["failureReason"] = nameof(EndOfStreamException),
+    ["internetSharingExitedCleanly"] = true, ["ownedGoStopped"] = true
+};
+SharingEnd End(bool stop = false, bool ready = true) => SharingCompletion.Classify(interruption, ready, stop);
+if (End() != SharingEnd.BluetoothLost || End(stop: true) != SharingEnd.Normal ||
+    End(ready: false) != SharingEnd.Failed)
+    throw new Exception("A ready RFCOMM stream closed without a stop request must not pass as a normal stop.");
+interruption["phoneResult"] = 1;
+if (End() != SharingEnd.Failed) throw new Exception("Phone rejection must suppress automatic reconnect.");
+interruption.Remove("phoneResult");
+foreach (string field in new[] { "ownedGoStopped", "internetSharingExitedCleanly" })
+{
+    interruption[field] = false;
+    if (End() != SharingEnd.Failed) throw new Exception("Do not reconnect while cleanup is incomplete.");
+    interruption[field] = true;
+}
+interruption["failureReason"] = "integrity";
+if (End() != SharingEnd.Failed) throw new Exception("Do not retry an integrity failure.");
+interruption["failureReason"] = nameof(OperationCanceledException);
+if (End() != SharingEnd.Normal) throw new Exception("Bounded session expiry must not reconnect.");
+Console.WriteLine("Passed: interruption, cleanup, phone refusal and explicit stop are distinct.");
+
+string fixture = Directory.CreateTempSubdirectory("CommShare-renew-").FullName;
+try
+{
+    var identity = new IndependentIdentityStore(fixture).GetOrCreateIdentity();
+    void Bind(string directory, string group)
+    {
+        var store = new IndependentBindingStore(directory);
+        var seed = store.GetOrCreatePendingSeed(identity.DeviceId);
+        store.Commit(new(1, IndependentBindingStore.EcSpekeProtocol, group, "group", "owner",
+            identity.DeviceId, seed, new byte[32], [1], new byte[32], 0, "peer", DateTimeOffset.UtcNow));
+        System.Security.Cryptography.CryptographicOperations.ZeroMemory(seed);
+    }
+    Bind(fixture, "original");
+    var live = new IndependentBindingStore(fixture);
+    byte[] before = File.ReadAllBytes(live.BindingPath);
+    using (var failed = new PairingAttempt(fixture))
+    {
+        Bind(failed.DirectoryPath, "unconfirmed");
+        if (failed.Publish(JsonSerializer.SerializeToElement(new { bindingSignatureVerified = false, bindingCompleted = true, finishSent = true })))
+            throw new Exception("Unverified replacement accepted.");
+    }
+    if (!before.AsSpan().SequenceEqual(File.ReadAllBytes(live.BindingPath))) throw new Exception("Failed attempt changed binding.");
+    using (var replacement = new PairingAttempt(fixture))
+    {
+        Bind(replacement.DirectoryPath, "renewed");
+        if (!replacement.Publish(JsonSerializer.SerializeToElement(new { bindingSignatureVerified = true, bindingCompleted = true, finishSent = true })))
+            throw new Exception("Verified replacement rejected.");
+    }
+    var saved = live.Read();
+    if (saved.GroupId != "renewed" || saved.OwnDeviceId != identity.DeviceId) throw new Exception("Renewal not committed.");
+    System.Security.Cryptography.CryptographicOperations.ZeroMemory(saved.OwnEd25519Seed);
+}
+finally
+{
+    foreach (var file in Directory.EnumerateFiles(fixture)) File.Delete(file);
+    Directory.Delete(fixture);
+}
+Console.WriteLine("Passed: unilateral trust, consent checks, classification and staged DPAPI replacement.");
+
+byte[] response = new byte[38];
+response[16] = 18;
+response[20] = 2;
+response[22] = 1;
+var accepted = new MobileHandshake();
+accepted.Observe(response);
+accepted.InitialClosed();
+var takeover = accepted.WaitAsync(CancellationToken.None);
+if (accepted.Result != 0 || takeover.IsCompleted || !accepted.AdmitSignal() || await takeover != null ||
+    accepted.AdmitSignal()) throw new Exception("Signal must be able to take over exactly once after initial EOF.");
+
+foreach (byte reason in new byte[] { 1, 2, 3 })
+{
+    response[24] = reason;
+    var rejected = new MobileHandshake();
+    rejected.Observe(response);
+    if (await rejected.WaitAsync(CancellationToken.None) != "mobile-rejected" || rejected.Result != reason ||
+        rejected.AdmitSignal() || Failure(new { failureStage = "mobile-rejected", phoneResult = reason }) != null)
+        throw new Exception("Preserve the phone's rejection reason and the current pairing.");
+}
+
+foreach (int offset in new[] { 12, 16, 20 })
+{
+    var invalid = new MobileHandshake();
+    response[offset]++;
+    invalid.Observe(response);
+    response[offset]--;
+    if (!invalid.Pending || invalid.Result != null) throw new Exception("Malformed reply interpreted as a rejection.");
+}
+var closed = new MobileHandshake();
+closed.InitialClosed();
+if (await closed.WaitAsync(CancellationToken.None, grace: TimeSpan.Zero) != "mobile-timeout" || closed.AdmitSignal())
+    throw new Exception("Missing signal after EOF must end negotiation.");
+var silent = new MobileHandshake();
+if (await silent.WaitAsync(CancellationToken.None, limit: TimeSpan.FromMilliseconds(10)) != "mobile-timeout")
+    throw new Exception("Silent phone must not leave the startup pending.");
+using (var stop = new CancellationTokenSource())
+{
+    var cancelled = new MobileHandshake();
+    cancelled.InitialClosed();
+    var waiting = cancelled.WaitAsync(stop.Token);
+    stop.Cancel();
+    try { await waiting; throw new Exception("Stop must cancel negotiation without a retryable timeout."); }
+    catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+}
+
+if (!WifiAvailability.AllOff([RadioState.Off, RadioState.Disabled]) ||
+    WifiAvailability.AllOff([RadioState.Off, RadioState.On]) ||
+    WifiAvailability.AllOff([RadioState.Unknown]) || WifiAvailability.AllOff([]))
+    throw new Exception("Only confirmed disabled Wi-Fi radios should block sharing.");
+
+int polls = 0;
+if (!await WifiAvailability.WaitForDirectReleaseAsync(() => ++polls < 2, CancellationToken.None) || polls != 2 ||
+    await WifiAvailability.WaitForDirectReleaseAsync(() => true, CancellationToken.None) ||
+    Failure(new { failureStage = "direct-busy" }) != null)
+    throw new Exception("Wait for transient Wi-Fi Direct occupancy, preserve active groups and pairing.");
+
+if (args is ["--bound-phone"])
+{
+    string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CommShare/pairing/phone.txt");
+    var address = ulong.Parse(File.ReadAllText(path).Trim().Replace(":", ""), NumberStyles.HexNumber);
+    using var phone = await Windows.Devices.Bluetooth.BluetoothDevice.FromBluetoothAddressAsync(address);
+    bool windowsPaired = phone?.DeviceInformation.Pairing.IsPaired == true;
+    int serviceCount = 0;
+    Console.WriteLine($"Resolved={phone?.BluetoothAddress == address} WindowsPaired={windowsPaired}");
+    if (phone is not null)
+    {
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        var ag = Windows.Devices.Bluetooth.Rfcomm.RfcommServiceId.FromUuid(new Guid("0000111f-0000-1000-8000-00805f9b34fb"));
+        try
+        {
+            var services = await phone.GetRfcommServicesForIdAsync(ag).AsTask(limit.Token);
+            serviceCount = services.Services.Count;
+            Console.WriteLine($"HandsFree={services.Error} ServiceCount={serviceCount}");
+            foreach (var service in services.Services) service.Dispose();
+        }
+        catch (Exception e) { Console.WriteLine($"HandsFree={e.GetType().Name}"); }
+    }
+    using var signal = new PhoneSignal(address);
+    SignalReading last = default;
+    for (int i = 0; i < 7; i++)
+    {
+        await Task.Delay(4000);
+        last = signal.Snapshot();
+        Console.WriteLine($"t={(i + 1) * 4}s Cell={last.Cellular} Radio={last.Radio ?? "-"} Combined={last.Bars} HfpStage={signal.CellularStatus}");
+    }
+    if (windowsPaired && serviceCount == 1 && (last.Cellular is null || signal.CellularStatus != "reading"))
+        throw new Exception($"Bound phone HFP signal did not stay healthy past 28s: Cell={last.Cellular} HfpStage={signal.CellularStatus}");
+    return;
+}
+
+if (PhoneSignal.ParseRadio("""0,0,"operator, inc",13""") != "5G" ||
+    PhoneSignal.ParseRadio("""0,0,"5G-A",7""") != "4G" || PhoneSignal.ParseRadio("""0,0,"5A" """) != null ||
+    PhoneSignal.ParseRadio("""0,0,"example",99""") != null) throw new Exception("Incorrect radio badge.");
+
+byte[] testKey = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+var reply = WifiDirectNegotiation.CreateControl(testKey, 2, 4, 1, "{}"u8) with { Sequence = long.MinValue + 3 };
+if (!WifiDirectNegotiation.Decrypt(reply, testKey, 2).AsSpan().SequenceEqual("{}"u8))
+    throw new Exception("Signed server sequence failed.");
+try { WifiDirectNegotiation.Decrypt(reply with { Sequence = long.MinValue + 2 }, testKey, 2); throw new Exception("Wrong role accepted."); }
+catch (InvalidDataException) { }
+reply.Payload[^1] ^= 1;
+try { WifiDirectNegotiation.Decrypt(reply, testKey, 2); throw new Exception("Corrupt payload accepted."); }
+catch (System.Security.Cryptography.CryptographicException) { }
+
+int index = PhoneSignal.SignalIndex("""("service",(0,1)),("call",(0,1)),("signal",(0-5)),("roam",(0,1))""");
+if (index != 2 || PhoneSignal.SignalValue("1,0,4,1", index) != 4 || PhoneSignal.SignalValue("1,0,6,1", index) != null ||
+    PhoneSignal.SignalIndex("""("battery",(0-5))""") != -1 ||
+    !PhoneSignal.SupportsThreeWayCalling("1903") || !PhoneSignal.SupportsThreeWayCalling(" 1 ") ||
+    PhoneSignal.SupportsThreeWayCalling("32") || PhoneSignal.SupportsThreeWayCalling("") ||
+    new SignalReading(5,-84).Bars != 2 || new SignalReading(2,-45).Bars != 2 ||
+    new SignalReading(0,-45).Bars != 0 || new SignalReading(null,-50).Bars != 5 || new SignalReading(5,null).Bars != 5 ||
+    new SignalReading(0,null).Bars != 0 || new SignalReading(null,null).Bars != null || new SignalReading(null,0).Bars != null)
+    throw new Exception("Signal semantics failed.");
+
+static async Task<string> RunAtQuery(string command, string wireResponse, string prefix = "+CIND:")
+{
+    using var input = new MemoryStream(System.Text.Encoding.ASCII.GetBytes(wireResponse));
+    using var output = new MemoryStream();
+    return await PhoneSignal.QueryAsync(input, output, command, CancellationToken.None, prefix);
+}
+if (await RunAtQuery("AT+BRSF=0", "\r\n+BRSF: 1903\r\n\r\nOK\r\n", "+BRSF:") != "1903" ||
+    await RunAtQuery("AT+CIND?", "\r\n+CIEV: 4,3\r\n\r\n+CIND: 0,0,1,5,0,4,0\r\n\r\nOK\r\n") != "0,0,1,5,0,4,0" ||
+    await RunAtQuery("AT+CHLD=?", "\r\nERROR\r\n", "+CHLD:") != "" ||
+    await RunAtQuery("AT+COPS?", "\r\nERROR\r\n", "+COPS:") != "")
+    throw new Exception("HFP AT query parsing or optional error tolerance failed.");
+try { await RunAtQuery("AT+CIND?", "\r\nERROR\r\n"); throw new Exception("Required AT+CIND? error was ignored."); }
+catch (InvalidDataException) { }
+using (var probeSignal = new PhoneSignal(0))
+{
+    var t0 = DateTimeOffset.UtcNow;
+    if (!probeSignal.RecordCellular(5, t0) ||
+        probeSignal.RecordCellular(5, t0.AddSeconds(15)) ||
+        !probeSignal.RecordCellular(5, t0.AddSeconds(41)))
+        throw new Exception("Cellular freshness change notification failed.");
+}
+
+var measured = new SignalReading(4, -72, "5G");
+var frames = Enumerable.Range(0, 8)
+    .Select(i => SignalFrame.ForSession(false, false, "phone", measured, i, true)).ToArray();
+if (!frames.Select(x => x.Bars).SequenceEqual(new int?[] {0,1,2,3,4,5,5,0}) ||
+    frames.Any(x => x.ShowOnTaskbar || x.Radio is not null || !x.Connecting) ||
+    !frames.Select(x => (int)x.TileState).SequenceEqual(new[] {16,17,18,19,20,21,21,16}) ||
+    SignalFrame.ForSession(false, false, null, measured, 4, false).Bars.HasValue ||
+    SignalFrame.ForSession(true, true, "phone", measured, 1, true) != default ||
+    SignalFrame.ForSession(true, false, "phone", measured, 5, true) is not
+        { Bars: 3, Radio: "5G", ShowOnTaskbar: true, Connecting: false, TileState: 0x33 } ||
+    SignalFrame.ForSession(true, false, "wifi", measured, 5, true).TileState != 0x23 ||
+    SignalFrame.ForSession(true, false, "mixed", measured, 5, true).TileState != 0x43 ||
+    new[] {"wifi","mixed","other",null}.Any(n => SignalFrame.ForSession(true, false, n, measured, 0, true).ShowOnTaskbar))
+    throw new Exception("Animation, cancellation or actual network selection failed.");
+Console.WriteLine("Passed: connecting animation and verified route indicator.");
+
+using var listener = new TcpListener(IPAddress.Loopback, 0);
+listener.Start();
+using var client = new TcpClient();
+await client.ConnectAsync((IPEndPoint)listener.LocalEndpoint);
+using var remote = await listener.AcceptTcpClientAsync();
+// Give the frame reader sole ownership of a real Winsock stream.
+Socket local = client.Client;
+local.Blocking = false;
+var handle = new BluetoothSocketHandle(local.SafeHandle.DangerousGetHandle());
+local.SafeHandle.SetHandleAsInvalid();
+using var transport = new WindowsRfcommTransport(handle);
+using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+var read = transport.ReadSessionFrameAsync(TimeSpan.FromMilliseconds(150), timeout.Token);
+await Task.Delay(450);
+if (read.IsCompleted) throw new Exception("An idle session was closed.");
+byte[] packet = SoftBusFrames.Encode(new(14,2,0,[27]));
+await remote.GetStream().WriteAsync(packet);
+if ((await read).Payload.Single() != 27) throw new Exception("A frame after idle was lost.");
+read = transport.ReadSessionFrameAsync(TimeSpan.FromMilliseconds(150), timeout.Token);
+await remote.GetStream().WriteAsync(packet.AsMemory(0,1));
+try { await read; throw new Exception("An incomplete frame did not time out."); }
+catch (TimeoutException) { }
+Console.WriteLine("Passed: idle/resume, incomplete-frame timeout, handset indicator selection and two-source bars.");
+
+// Same-account trust store DPAPI round-trip, tamper/mismatch/anonymous checks, policy guards, and RFCOMM channel cache.
+if (Failure(new { failureStage = "account-mismatch", authentication = new { outcome = "PeerAccountMismatch" } }) != null)
+    throw new Exception("Account mismatch must preserve pairing and must not be classified as trust corruption.");
+string trustDir = Directory.CreateTempSubdirectory("CommShare-acct-").FullName;
+try
+{
+    string validHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData("1234567890"u8)).ToLowerInvariant();
+    string otherHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData("9876543210"u8)).ToLowerInvariant();
+    string anonHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData("0"u8)).ToLowerInvariant();
+    if (!SameAccountTrustStore.IsNonAnonymousAccountHashHex(validHash) ||
+        SameAccountTrustStore.IsNonAnonymousAccountHashHex(anonHash) ||
+        SameAccountTrustStore.IsNonAnonymousAccountHashHex(new string('0', 64)) ||
+        SameAccountTrustStore.IsNonAnonymousAccountHashHex("short"))
+        throw new Exception("Account hash validation failed.");
+    byte[] tagA = SameAccountTrustStore.ComputeTagFromAccountHashHex(validHash, "own-dev", "peer-dev", "AA:BB:CC:DD:EE:FF");
+    byte[] tagB = SameAccountTrustStore.ComputeTagFromAccountHashHex(otherHash, "own-dev", "peer-dev", "AA:BB:CC:DD:EE:FF");
+    SameAccountTrustStore.WriteExpectedProof(trustDir, tagA);
+    SameAccountTrustStore.WriteVerifiedPeerProof(trustDir, tagA);
+    byte[]? readExpected = SameAccountTrustStore.ReadExpectedProof(trustDir);
+    byte[]? readPeer = SameAccountTrustStore.ReadVerifiedPeerProof(trustDir);
+    if (readExpected is null || readPeer is null || !SameAccountTrustStore.Matches(readExpected, readPeer) ||
+        SameAccountTrustStore.Matches(readExpected, tagB))
+        throw new Exception("DPAPI same-account proof round-trip or mismatch check failed.");
+    byte[] rawFile = File.ReadAllBytes(SameAccountTrustStore.VerifiedPeerPath(trustDir));
+    rawFile[^1] ^= 1;
+    File.WriteAllBytes(SameAccountTrustStore.VerifiedPeerPath(trustDir), rawFile);
+    if (SameAccountTrustStore.ReadVerifiedPeerProof(trustDir) is not null)
+        throw new Exception("Tampered DPAPI same-account proof was accepted.");
+
+    // RFCOMM channel cache checks.
+    const ulong addr1 = 0xAABBCCDDEEFFUL, addr2 = 0x112233445566UL;
+    RfcommChannelCache.Write(trustDir, addr1, 7);
+    if (RfcommChannelCache.TryRead(trustDir, addr1) != 7 || RfcommChannelCache.TryRead(trustDir, addr2) != 0)
+        throw new Exception("RFCOMM channel cache lookup or address isolation failed.");
+    string cacheText = File.ReadAllText(RfcommChannelCache.CachePath(trustDir));
+    if (cacheText.Contains("AABBCCDDEEFF", StringComparison.OrdinalIgnoreCase))
+        throw new Exception("RFCOMM channel cache leaked plaintext MAC address.");
+    RfcommChannelCache.Clear(trustDir);
+    if (RfcommChannelCache.TryRead(trustDir, addr1) != 0)
+        throw new Exception("RFCOMM channel cache clear failed.");
+    if (!RfcommChannelCache.CanRetryWithSdp(new Dictionary<string, object?> { ["authenticated"] = false, ["outcome"] = "AuthenticationDeadline" }) ||
+        RfcommChannelCache.CanRetryWithSdp(new Dictionary<string, object?> { ["authenticated"] = false, ["outcome"] = "PeerAccountMismatch" }) ||
+        RfcommChannelCache.CanRetryWithSdp(new Dictionary<string, object?> { ["authenticated"] = false, ["outcome"] = "PhoneRejectedReauthentication" }))
+        throw new Exception("RFCOMM SDP retry classification failed.");
+}
+finally
+{
+    foreach (var file in Directory.EnumerateFiles(trustDir)) File.Delete(file);
+    Directory.Delete(trustDir);
+}
+
+var autoPolicy = new SameAccountPolicy(autoConnectEnabled: true);
+if (!autoPolicy.CanAutoConnect(true, true, false, 1000) ||
+    autoPolicy.CanAutoConnect(false, true, false, 1000) ||
+    autoPolicy.CanAutoConnect(true, false, false, 1000) ||
+    autoPolicy.CanAutoConnect(true, true, true, 1000))
+    throw new Exception("Same-account auto-connect precondition check failed.");
+autoPolicy.RecordManualStop();
+if (autoPolicy.CanAutoConnect(true, true, false, 100000, proximityOverride: true))
+    throw new Exception("Manual stop must suppress auto-connect.");
+autoPolicy.RecordManualStart();
+if (!autoPolicy.CanAutoConnect(true, true, false, 100000))
+    throw new Exception("Manual start must re-enable auto-connect.");
+autoPolicy.RecordAttempt(100000);
+autoPolicy.RecordSessionEnd("bluetooth", needsPairing: false, cancelled: false, nowMs: 100500);
+if (autoPolicy.CanAutoConnect(true, true, false, 110000) ||
+    autoPolicy.CanAutoConnect(true, true, false, 110000, proximityOverride: true) ||
+    !autoPolicy.CanAutoConnect(true, true, false, 116000, proximityOverride: true) ||
+    !autoPolicy.CanAutoConnect(true, true, false, 121000))
+    throw new Exception("Transient backoff or proximity override timing failed.");
+autoPolicy.RecordSessionEnd("account-mismatch", needsPairing: false, cancelled: false, nowMs: 122000);
+if (autoPolicy.CanAutoConnect(true, true, false, 500000, proximityOverride: true))
+    throw new Exception("Account mismatch must suppress background auto-connect.");
+autoPolicy.SetAutoConnectEnabled(true);
+autoPolicy.RecordSessionEnd("mobile-rejected", needsPairing: false, cancelled: false, nowMs: 500000);
+if (autoPolicy.CanAutoConnect(true, true, false, 900000, proximityOverride: true))
+    throw new Exception("Phone rejection must suppress background auto-connect.");
+autoPolicy.RecordConnected();
+if (!autoPolicy.CanAutoConnect(true, true, false, 900001))
+    throw new Exception("Successful connection must clear transient suppression.");
+
+string contentionDir = Directory.CreateTempSubdirectory("CommShare-writejson-").FullName;
+try
+{
+    string jsonPath = Path.Combine(contentionDir, "state.json");
+    ProductStorage.WriteJson(jsonPath, new { seq = 0 });
+    using var readerStop = new CancellationTokenSource();
+    var readerTask = Task.Run(() =>
+    {
+        while (!readerStop.IsCancellationRequested)
+        {
+            _ = ProductStorage.ReadJson(jsonPath);
+            Thread.SpinWait(50);
+        }
+    });
+    try
+    {
+        for (int i = 1; i <= 40; i++)
+            ProductStorage.WriteJson(jsonPath, new { seq = i });
+    }
+    finally
+    {
+        readerStop.Cancel();
+        await readerTask;
+    }
+    var finalElem = ProductStorage.ReadJson(jsonPath) ?? throw new Exception("Final state.json unreadable.");
+    if (finalElem.GetProperty("seq").GetInt32() != 40)
+        throw new Exception("ProductStorage.WriteJson lost final update under reader contention.");
+    if (Directory.GetFiles(contentionDir, "*.tmp").Length != 0)
+        throw new Exception("ProductStorage.WriteJson left temporary files behind.");
+}
+finally
+{
+    Directory.Delete(contentionDir, recursive: true);
+}
+Console.WriteLine("Passed: same-account DPAPI proofs, RFCOMM cache isolation, auto-connect guard policy, and atomic WriteJson contention.");

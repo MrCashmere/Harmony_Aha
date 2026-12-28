@@ -1,0 +1,1116 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using HwCommShare.Independent;
+
+namespace CommShare.Desktop;
+
+internal sealed class SharingWindow : Form
+{
+    private const int PopupWidth = 316;
+    private const string BluetoothBusy = "蓝牙通道被占用，请重开手机蓝牙";
+    private PopupTheme theme = PopupTheme.Current;
+    private readonly SurfaceCard connection = new();
+    private readonly DeviceAvatar phoneIcon = new(phone: true, logicalSize: 42);
+    private readonly DeviceAvatar computerIcon = new(phone: false, logicalSize: 28);
+    private readonly Label model = TextLabel("", 8);
+    private readonly Panel pinField = new() { TabStop = false };
+    private bool confirmingChange;
+    private readonly Label phone = TextLabel("", 10.5f, true);
+    private string? namedAddress;
+    private string? phoneName;
+    private readonly Label state = TextLabel("", 8.75f);
+    private readonly RadioBadge radioBadge = new();
+    private readonly Label detail = TextLabel("", 8.5f);
+    private readonly RouteStrip routes = new();
+    private readonly ActionChip renew = new("重新配对");
+    private readonly ActionChip autoRoute = new("恢复自动") { Visible = false };
+    private readonly ComboBox devices = new() { FlatStyle = FlatStyle.Flat, DrawMode = DrawMode.OwnerDrawFixed, DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "附近的华为手机" };
+    private readonly TextBox pin = new() { MaxLength = 6, UseSystemPasswordChar = true, AccessibleName = "六位配对码" };
+    private readonly CapsuleButton share = new("配对", ButtonTone.Primary);
+    private readonly CapsuleButton secondary = new("更换手机", ButtonTone.Secondary);
+    private readonly PhoneDiscovery discovery = new();
+    private readonly TableLayoutPanel page = Stack(0);
+    private readonly TableLayoutPanel actions = Stack(0);
+    private readonly Panel viewport = new() { Dock = DockStyle.Fill, AutoScroll = true };
+    private NearbyDevice[] listed = [];
+    private Rectangle workArea;
+    private bool alignTop, fitPending = true;
+    private bool animate;
+    private int signalStep;
+    private readonly System.Windows.Forms.Timer timer = new() { Interval = 500 };
+    private readonly System.Windows.Forms.Timer motionTimer = new() { Interval = 15 };
+    private long motionStartMs;
+    private int motionDurationMs;
+    private Rectangle motionFrom, motionTo;
+    internal long LastShownTick { get; private set; }
+    private Process? pairing;
+    private readonly SharingGrant grant = new();
+    private PhoneSignal? signals;
+    private DateTimeOffset requestedAt;
+    private Guid? session;
+    private PairingAttempt? attempt;
+    private bool needsPairing;
+    private bool cancelledPairing;
+    private bool resumeAfterPairing;
+    private bool failedSession;
+    private bool pinSubmitted;
+    private bool stopping;
+    private bool reconnecting;
+    private bool quitWhenStopped;
+    private bool sessionReadySignaled;
+    private bool lastWifiConnected;
+    private bool pendingTilePhoneRoute;
+    private NearbyDevice? backgroundAccountCandidate;
+    private FileSystemWatcher? sessionWatcher;
+    private int watcherRefreshQueued;
+    private int idleTrimScheduled;
+    private (SignalFrame Frame, string Label)? trayStatus;
+    private string? notice;
+
+    internal event Action<SignalFrame, string>? TrayStatusChanged;
+    internal event Action? ReadyToExit;
+    internal event Action<string?, bool, bool>? SessionEnded;
+    internal event Action? SessionReady;
+    internal event Action? ManualStopRequested;
+    internal event Action? ManualStartRequested;
+    internal event Action? PairingCompleted;
+    internal bool OwnsDialog { get; private set; }
+
+    internal SharingWindow()
+    {
+        StartPosition = FormStartPosition.Manual;
+        ShowInTaskbar = false;
+        FormBorderStyle = FormBorderStyle.None;
+        ControlBox = false;
+        Text = "";
+        TopMost = true;
+        AutoScaleDimensions = new SizeF(96, 96);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        ClientSize = new Size(PopupWidth, 224);
+        DoubleBuffered = true;
+        Font = new Font("Microsoft YaHei UI", 9);
+        MaximizeBox = false;
+
+        page.Dock = DockStyle.Top;
+        page.Layout += (_, _) => fitPending = true;
+        viewport.Controls.Add(page);
+        Controls.Add(viewport);
+        page.Padding = new Padding(LogicalToDeviceUnits(14));
+        var title = TextLabel("通信共享", 11.5f, true);
+        Add(page, title);
+        title.Margin = new Padding(LogicalToDeviceUnits(2), 0, 0, LogicalToDeviceUnits(10));
+
+        connection.Padding = new Padding(LogicalToDeviceUnits(14));
+        connection.CornerRadius = 14;
+        var identity = Row(SizeType.Absolute, LogicalToDeviceUnits(52), SizeType.Percent, 100);
+        identity.Controls.Add(phoneIcon, 0, 0);
+        var identityText = Stack(0);
+        identityText.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+        Add(identityText, phone, bottom: 3);
+        var statusRow = new FlowLayoutPanel
+        {
+            AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false,
+            Margin = Padding.Empty, Padding = Padding.Empty, BackColor = Color.Transparent
+        };
+        state.Margin = new Padding(0, 0, LogicalToDeviceUnits(6), 0);
+        state.Anchor = AnchorStyles.Left;
+        radioBadge.Anchor = AnchorStyles.Left;
+        statusRow.Controls.Add(state);
+        statusRow.Controls.Add(radioBadge);
+        Add(identityText, statusRow);
+        identity.Controls.Add(identityText, 1, 0);
+        Add(connection, identity, bottom: 12);
+        routes.Height = LogicalToDeviceUnits(38);
+        Add(connection, routes, bottom: 12);
+        Add(connection, detail, bottom: 10);
+        pin.TextAlign = HorizontalAlignment.Center;
+        pin.Font = new Font("Segoe UI", 12, FontStyle.Bold);
+        pin.BorderStyle = BorderStyle.None;
+        pinField.Height = LogicalToDeviceUnits(38);
+        pinField.Padding = new Padding(LogicalToDeviceUnits(10), (pinField.Height - pin.PreferredHeight) / 2, LogicalToDeviceUnits(10), 0);
+        pin.Dock = DockStyle.Top;
+        pinField.Controls.Add(pin);
+        PopupControls.RoundSurface(pinField, 10, () => theme.Border);
+        devices.ItemHeight = LogicalToDeviceUnits(32);
+        devices.DrawItem += (_, e) =>
+        {
+            bool selected = e.State.HasFlag(DrawItemState.Selected);
+            e.Graphics.Clear(selected ? theme.Tint : theme.Secondary);
+            if (e.Index < 0 || e.Index >= devices.Items.Count) return;
+            TextRenderer.DrawText(e.Graphics, devices.GetItemText(devices.Items[e.Index]), devices.Font,
+                Rectangle.Inflate(e.Bounds, -LogicalToDeviceUnits(6), 0), selected ? theme.Accent : theme.Text,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        };
+        Add(connection, devices, bottom: 10);
+        Add(connection, pinField, bottom: 10);
+        actions.ColumnCount = 2;
+        actions.MinimumSize = new Size(0, LogicalToDeviceUnits(36));
+        actions.RowCount = 1;
+        actions.RowStyles.Add(new RowStyle(SizeType.Absolute, LogicalToDeviceUnits(36)));
+        actions.ColumnStyles.Clear();
+        actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        actions.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        secondary.Margin = new Padding(LogicalToDeviceUnits(8), 0, 0, 0);
+        actions.Controls.Add(share, 0, 0);
+        actions.Controls.Add(secondary, 1, 0);
+        Add(connection, actions);
+        Add(page, connection, bottom: 10);
+
+        WindowsDeviceInfo computer = WindowsDeviceInfo.Read();
+        var device = Row(SizeType.Absolute, LogicalToDeviceUnits(36), SizeType.Percent, 100);
+        device.Controls.Add(computerIcon, 0, 0);
+        var deviceText = Stack(0);
+        Add(deviceText, TextLabel(DisplayName(computer.Name), 8.25f, true), bottom: 1);
+        model.Text = DisplayName(computer.MarketingName ?? string.Join(" ", new[] { computer.Manufacturer, computer.Model }
+            .OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase)));
+        if (model.Text.Length > 0) Add(deviceText, model);
+        deviceText.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+        device.Controls.Add(deviceText, 1, 0);
+        var footer = Row(SizeType.Percent, 100, SizeType.AutoSize, 0);
+        device.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+        var footerActions = new FlowLayoutPanel
+        {
+            AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false,
+            Anchor = AnchorStyles.Right, Margin = Padding.Empty, Padding = Padding.Empty
+        };
+        footerActions.Controls.Add(renew);
+        footerActions.Controls.Add(autoRoute);
+        footer.Controls.Add(device, 0, 0);
+        footer.Controls.Add(footerActions, 1, 0);
+        Add(page, footer);
+        renew.Click += (_, _) => Run(() =>
+        {
+            notice = null;
+            StartPairing(reuseTarget: true);
+            RefreshState();
+        });
+        autoRoute.Click += (_, _) => Run(() => SelectRoute("auto"));
+        routes.RouteSelected += target => Run(() => SelectRoute(target));
+        motionTimer.Tick += (_, _) => StepWindowMotion();
+        AcceptButton = share;
+        share.Click += async (_, _) =>
+        {
+            if (!confirmingChange && session is null && pairing is null && HasPairing() && !needsPairing && !grant.Ready)
+            {
+                await PrepareSharingAsync();
+                return;
+            }
+            pendingTilePhoneRoute = false;
+            Run(PrimaryAction);
+        };
+        secondary.Click += (_, _) => Run(SecondaryAction);
+        devices.SelectedIndexChanged += (_, _) =>
+        {
+            if (devices.Visible) share.Enabled = devices.SelectedItem is NearbyDevice;
+        };
+        VisibleChanged += (_, _) =>
+        {
+            if (!Visible)
+            {
+                motionTimer.Stop();
+                confirmingChange = false;
+                discovery.Stop();
+                ScheduleMemoryTrim();
+            }
+            else if (!HasTarget() && pairing is null && session is null) discovery.Start();
+            if (Visible) Run(RefreshState);
+            else SyncTimer(showRoutes: false);
+        };
+        timer.Tick += (_, _) =>
+        {
+            if (trayStatus?.Frame.Connecting == true) signalStep++;
+            if (Visible || session.HasValue || pairing is not null || quitWhenStopped) Run(RefreshState);
+            else SyncTimer(showRoutes: false);
+        };
+        FormClosing += (_, args) =>
+        {
+            if (args.CloseReason != CloseReason.UserClosing) return;
+            args.Cancel = true;
+            Hide();
+        };
+        ApplyTheme(theme);
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        PopupControls.ApplyWindowFrame(this, theme);
+    }
+
+    internal void ApplyTheme(PopupTheme colors)
+    {
+        theme = colors;
+        SuspendLayout();
+        BackColor = theme.Canvas;
+        ForeColor = theme.Text;
+        connection.Theme = theme;
+        detail.ForeColor = model.ForeColor = theme.Muted;
+        phoneIcon.Theme = computerIcon.Theme = theme;
+        radioBadge.Theme = theme;
+        renew.Theme = autoRoute.Theme = theme;
+        pinField.BackColor = pin.BackColor = devices.BackColor = theme.Secondary;
+        pin.ForeColor = devices.ForeColor = theme.Text;
+        share.Theme = secondary.Theme = theme;
+        routes.Theme = theme;
+        ResumeLayout(true);
+        PopupControls.ApplyWindowFrame(this, theme);
+        Run(RefreshState);
+        Invalidate(true);
+    }
+
+    private static string DisplayName(string text) =>
+        string.Join(' ', text.Replace('\u00B7', ' ').Split(' ', StringSplitOptions.RemoveEmptyEntries));
+
+    internal bool CanUseSavedPhone => !IsDisposed && !quitWhenStopped && !needsPairing &&
+        !confirmingChange && pairing is null && HasPairing();
+
+    internal bool IsSessionActive => session.HasValue;
+    internal bool IsGrantReady => grant.Ready;
+    internal bool NeedsUnboundDiscovery => !IsDisposed && !quitWhenStopped && !HasPairing() &&
+        pairing is null && !session.HasValue;
+
+    internal byte QuickTileState => stopping || grant.Preparing ? (byte)0x50 :
+        needsPairing || pairing is not null ? (byte)0x60 : failedSession ? (byte)0x70 :
+        trayStatus?.Frame.TileState ?? 0;
+
+    internal void StopFromTile()
+    {
+        if (session.HasValue && !stopping)
+        {
+            ManualStopRequested?.Invoke();
+            Run(() => { RequestStop(); RefreshState(); });
+        }
+    }
+
+    internal async Task ActivateFromTileAsync()
+    {
+        if (IsDisposed || OwnsDialog) return;
+        if (session.HasValue && !stopping)
+        {
+            Run(() => SelectRoute("phone"));
+            return;
+        }
+        if (!CanUseSavedPhone || grant.Preparing) return;
+        pendingTilePhoneRoute = true;
+        await ConnectSavedPhoneAsync();
+    }
+
+    internal void DeactivateFromTile()
+    {
+        if (!session.HasValue || stopping) return;
+        if (sessionReadySignaled && lastWifiConnected)
+        {
+            Run(() => SelectRoute("auto"));
+            return;
+        }
+        StopFromTile();
+    }
+
+    internal void StartAutoSharing(bool requireAccountProof)
+    {
+        if (!CanUseSavedPhone || session.HasValue || !grant.Ready) return;
+        pendingTilePhoneRoute = false;
+        Run(() =>
+        {
+            notice = null;
+            StartSharing(reconnect: false, requireAccountProof: requireAccountProof);
+            RefreshState();
+        });
+    }
+
+    internal void SetBackgroundAccountCandidate(NearbyDevice? candidate)
+    {
+        backgroundAccountCandidate = candidate;
+        discovery.SeedAccountCandidate(candidate);
+        if (!IsDisposed && !session.HasValue && pairing is null && !HasTarget())
+            Run(RefreshState);
+    }
+
+    internal async Task ConnectSavedPhoneAsync()
+    {
+        if (!CanUseSavedPhone || session.HasValue || grant.Preparing) return;
+        if (!grant.Ready) await PrepareSharingAsync();
+        if (CanUseSavedPhone && !session.HasValue && grant.Ready) Run(() => { ManualStartRequested?.Invoke(); PrimaryAction(); });
+    }
+
+    internal async Task PrepareSharingAsync()
+    {
+        if (IsDisposed || grant.Preparing || grant.Ready) return;
+        OwnsDialog = true;
+        notice = null;
+        share.Enabled = false;
+        try { await grant.PrepareAsync(); }
+        catch (Win32Exception ex) when (ex.NativeErrorCode == 1223) { notice = "已取消授权"; }
+        catch (Exception ex) when (ex is IOException or Win32Exception or OperationCanceledException or UnauthorizedAccessException or ObjectDisposedException)
+        { notice = "请使用当前账户授权"; }
+        finally { OwnsDialog = false; }
+        if (!IsDisposed) Run(RefreshState);
+    }
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (keyData != Keys.Escape) return base.ProcessCmdKey(ref msg, keyData);
+        if (confirmingChange) { confirmingChange = false; Run(RefreshState); return true; }
+        Hide();
+        return true;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            sessionWatcher?.Dispose();
+            sessionWatcher = null;
+            timer.Dispose();
+            motionTimer.Dispose();
+            discovery.Dispose();
+            signals?.Dispose();
+            grant.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+
+    internal void FitTo(Rectangle area, bool top = false)
+    {
+        workArea = area;
+        alignTop = top;
+        fitPending = true;
+        if (Visible) FitContent();
+        else Bounds = Placement(Size);
+    }
+
+    private Rectangle Placement(Size size)
+    {
+        int gap = LogicalToDeviceUnits(8);
+        int x = Math.Max(workArea.Left, workArea.Right - size.Width - gap);
+        int y = alignTop ? workArea.Top + gap : Math.Max(workArea.Top, workArea.Bottom - size.Height - gap);
+        return new Rectangle(new Point(x, y), size);
+    }
+
+    internal void ShowAnimated()
+    {
+        motionTimer.Stop();
+        LastShownTick = Environment.TickCount64;
+        Run(RefreshState);
+        var target = ComputeTargetBounds();
+        if (target.IsEmpty) target = Bounds;
+        if (!UiMotion.Enabled)
+        {
+            Bounds = target;
+            Show();
+            SetForegroundWindow(Handle);
+            Activate();
+            return;
+        }
+        int slide = LogicalToDeviceUnits(10);
+        motionFrom = new Rectangle(target.X, target.Y + (alignTop ? -slide : slide), target.Width, target.Height);
+        motionTo = target;
+        motionDurationMs = 160;
+        motionStartMs = Environment.TickCount64;
+        Bounds = motionFrom;
+        Show();
+        SetForegroundWindow(Handle);
+        Activate();
+        motionTimer.Start();
+    }
+
+    private Rectangle ComputeTargetBounds()
+    {
+        if (workArea.IsEmpty) return Rectangle.Empty;
+        int margin = LogicalToDeviceUnits(16);
+        int width = Math.Min(LogicalToDeviceUnits(PopupWidth), workArea.Width - margin);
+        int maxHeight = workArea.Height - margin;
+        if (width <= 0 || maxHeight <= 0) return Rectangle.Empty;
+        WrapText(page, width - page.Padding.Horizontal);
+        int desiredHeight = page.GetPreferredSize(new Size(width, 0)).Height;
+        if (desiredHeight > maxHeight)
+        {
+            WrapText(page, width - page.Padding.Horizontal - SystemInformation.VerticalScrollBarWidth);
+            desiredHeight = page.GetPreferredSize(new Size(width - SystemInformation.VerticalScrollBarWidth, 0)).Height;
+        }
+        return Placement(new Size(width, Math.Min(desiredHeight, maxHeight)));
+    }
+
+    private void FitContent()
+    {
+        if (!fitPending || workArea.IsEmpty || !Visible) return;
+        var bounds = ComputeTargetBounds();
+        if (bounds.IsEmpty) return;
+        fitPending = false;
+        if (Bounds == bounds) return;
+        if (motionTimer.Enabled && Environment.TickCount64 - LastShownTick < 180)
+        {
+            motionTo = bounds;
+            return;
+        }
+        if (UiMotion.Enabled && Bounds.Width == bounds.Width && Math.Abs(Bounds.Height - bounds.Height) > 1)
+        {
+            motionFrom = Bounds;
+            motionTo = bounds;
+            motionDurationMs = 150;
+            motionStartMs = Environment.TickCount64;
+            if (!motionTimer.Enabled) motionTimer.Start();
+            return;
+        }
+        Bounds = bounds;
+    }
+
+    private void StepWindowMotion()
+    {
+        if (!Visible || IsDisposed) { motionTimer.Stop(); return; }
+        float raw = motionDurationMs <= 0 ? 1f : (float)(Environment.TickCount64 - motionStartMs) / motionDurationMs;
+        float ease = UiMotion.EaseOutCubic(raw);
+        int y = (int)MathF.Round(motionFrom.Y + (motionTo.Y - motionFrom.Y) * ease);
+        int h = (int)MathF.Round(motionFrom.Height + (motionTo.Height - motionFrom.Height) * ease);
+        if (IsHandleCreated)
+            SetWindowPos(Handle, 0, motionTo.X, y, motionTo.Width, h, 0x0014); // SWP_NOZORDER | SWP_NOACTIVATE
+        if (raw >= 1f)
+        {
+            motionTimer.Stop();
+            Bounds = motionTo;
+        }
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(nint hwnd, nint after, int x, int y, int w, int h, int flags);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(nint hWnd);
+
+    private void PrimaryAction()
+    {
+        notice = null;
+        if (confirmingChange) { confirmingChange = false; ForgetPhone(); return; }
+        if (session.HasValue) { ManualStopRequested?.Invoke(); RequestStop(); }
+        else if (pairing is not null) SubmitPin();
+        else if (needsPairing) StartPairing(reuseTarget: true);
+        else if (HasPairing()) { ManualStartRequested?.Invoke(); StartSharing(); }
+        else StartPairing();
+        RefreshState();
+    }
+
+    private void StartPairing(bool reuseTarget = false)
+    {
+        if (pairing is not null || session.HasValue || quitWhenStopped) return;
+        if (!reuseTarget)
+        {
+            if (devices.SelectedItem is not NearbyDevice target) return;
+            Directory.CreateDirectory(ProductStorage.Pairing);
+            File.WriteAllText(ProductStorage.TargetFile, target.Address);
+            try { File.WriteAllText(ProductStorage.TargetNameFile, DisplayName(target.Name)); } catch { }
+        }
+        if (!HasTarget()) return;
+        discovery.Stop();
+        cancelledPairing = false;
+        resumeAfterPairing = needsPairing && failedSession && grant.Ready;
+        pinSubmitted = false;
+        pin.Clear();
+        attempt = new PairingAttempt(ProductStorage.Pairing);
+        try
+        {
+            pairing = StartProcess("HwCommShare.Independent.exe", "pair", "--state", attempt.DirectoryPath,
+                "--target-file", ProductStorage.TargetFile, "--pin-file", attempt.PinPath, "--output", attempt.Report);
+        }
+        catch { attempt.Dispose(); attempt = null; throw; }
+    }
+
+    private void SubmitPin()
+    {
+        string value = pin.Text;
+        if (value.Length != 6 || !value.All(char.IsAsciiDigit))
+        {
+            notice = "配对码须为六位数字";
+            return;
+        }
+        string pinPath = attempt!.PinPath;
+        string temporary = pinPath + ".tmp";
+        try
+        {
+            File.WriteAllText(temporary, value);
+            File.Move(temporary, pinPath!);
+            pinSubmitted = true;
+        }
+        finally
+        {
+            pin.Clear();
+            File.Delete(temporary);
+        }
+    }
+
+    private void StartSharing(bool reconnect = false, bool requireAccountProof = false)
+    {
+        EnsureSessionWatcher();
+        Guid id = Guid.NewGuid();
+        grant.Start(id, requireAccountProof);
+        if (pendingTilePhoneRoute)
+        {
+            pendingTilePhoneRoute = false;
+            grant.SetRoutePreference("phone");
+        }
+        requestedAt = DateTimeOffset.UtcNow;
+        session = id;
+        sessionReadySignaled = false;
+        signalStep = 0;
+        animate = SystemInformation.UIEffectsEnabled && SystemInformation.IsMenuAnimationEnabled;
+        failedSession = false;
+        stopping = false;
+        reconnecting = reconnect;
+    }
+
+    private void EnsureSessionWatcher()
+    {
+        if (sessionWatcher is not null) return;
+        string dir = ProductStorage.PreparedSession;
+        if (!Directory.Exists(dir)) return;
+        try
+        {
+            var watcher = new FileSystemWatcher(dir, "*.json")
+            {
+                NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite,
+                EnableRaisingEvents = true
+            };
+            void Queue(object _, FileSystemEventArgs __)
+            {
+                if (IsDisposed || !IsHandleCreated) return;
+                if (Interlocked.Exchange(ref watcherRefreshQueued, 1) != 0) return;
+                try
+                {
+                    BeginInvoke(() =>
+                    {
+                        Interlocked.Exchange(ref watcherRefreshQueued, 0);
+                        if (!IsDisposed && (Visible || session.HasValue || quitWhenStopped)) Run(RefreshState);
+                    });
+                }
+                catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException)
+                {
+                    Interlocked.Exchange(ref watcherRefreshQueued, 0);
+                }
+            }
+            watcher.Changed += Queue;
+            watcher.Created += Queue;
+            watcher.Renamed += Queue;
+            sessionWatcher = watcher;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }
+    }
+
+    private static Process StartProcess(string program, params string[] arguments)
+    {
+        string path = Path.Combine(AppContext.BaseDirectory, program);
+        var start = new ProcessStartInfo(path)
+        {
+            UseShellExecute = false,
+            WindowStyle = ProcessWindowStyle.Hidden,
+            CreateNoWindow = true,
+            WorkingDirectory = Path.GetDirectoryName(path)!
+        };
+        foreach (string argument in arguments) start.ArgumentList.Add(argument);
+        return Process.Start(start) ?? throw new IOException("Windows 未能启动通信共享进程。");
+    }
+
+    private void RequestStop()
+    {
+        if (session is not Guid id || stopping) return;
+        grant.Stop();
+        stopping = true;
+    }
+
+    private void SelectRoute(string target)
+    {
+        if (!session.HasValue || stopping || !grant.Ready) return;
+        if (target == "wifi" && !lastWifiConnected)
+        {
+            notice = "请先连接 Wi-Fi";
+            grant.SetRoutePreference("auto");
+            RefreshState();
+            return;
+        }
+        notice = null;
+        grant.SetRoutePreference(target);
+        RefreshState();
+    }
+
+    private void SecondaryAction()
+    {
+        if (pairing is not null)
+        {
+            cancelledPairing = true;
+            if (!pairing.HasExited) pairing.Kill();
+            notice = "已取消配对";
+            return;
+        }
+        if (session.HasValue) return;
+        if (!HasTarget())
+        {
+            notice = null;
+            discovery.Start();
+            RefreshState();
+            return;
+        }
+        confirmingChange = !confirmingChange;
+        RefreshState();
+        if (confirmingChange) secondary.Focus();
+    }
+
+    private void ForgetPhone()
+    {
+        foreach (string name in new[] { "binding.dpapi", "pending-binding-seed.dpapi", "phone.txt", "phone-name.txt",
+            SameAccountTrustStore.ExpectedFileName, SameAccountTrustStore.VerifiedPeerFileName, RfcommChannelCache.FileName })
+            File.Delete(Path.Combine(ProductStorage.Pairing, name));
+        needsPairing = failedSession = false;
+        notice = null;
+        discovery.Start();
+        RefreshState();
+    }
+
+    private void RefreshState()
+    {
+        page.SuspendLayout();
+        connection.SuspendLayout();
+        try { UpdateControls(); }
+        finally
+        {
+            connection.ResumeLayout(true);
+            page.ResumeLayout(true);
+        }
+        FitContent();
+        if (quitWhenStopped && session is null && pairing is null) ReadyToExit?.Invoke();
+    }
+
+    private void UpdateControls()
+    {
+        ObserveSession();
+        ObservePairing();
+        bool known = HasTarget();
+        bool paired = known && HasPairing();
+        needsPairing = known && (!paired || needsPairing);
+        if (known && Visible && namedAddress is null)
+        {
+            namedAddress = File.ReadAllText(ProductStorage.TargetFile).Trim();
+            _ = ReadPhoneNameAsync(namedAddress);
+        }
+        if (!known) { namedAddress = null; phoneName = null; }
+        phone.Text = !string.IsNullOrWhiteSpace(phoneName) ? DisplayName(phoneName) : known ? "华为手机" : "附近的手机";
+        string? outcome = pairing is null ? null : Value(ProductStorage.ReadJson(attempt!.Report + ".progress.json"), "outcome");
+        bool waitingForPin = outcome == "WaitingForPin" && !pinSubmitted;
+        bool selecting = !known && pairing is null && session is null;
+        var nearby = selecting && Visible ? discovery.Snapshot() : (Array.Empty<NearbyDevice>(), false, false);
+        if (selecting && Visible) UpdateDevices(nearby.Item1);
+        devices.Visible = selecting && nearby.Item1.Length > 0;
+        bool focusPin = waitingForPin && !pin.Visible && Visible;
+        pinField.Visible = waitingForPin;
+        if (focusPin) pin.Focus();
+        renew.Visible = !confirmingChange && paired && !needsPairing && session is null && pairing is null && !grant.Preparing;
+        secondary.Visible = session is null && (!grant.Preparing || pairing is not null);
+        secondary.Text = confirmingChange ? "取消" : pairing is not null ? "取消配对" : known ? "更换手机" : "重新搜索";
+        share.Visible = !selecting || nearby.Item1.Length > 0;
+        share.Enabled = session is not null ? !stopping : pairing is not null ? waitingForPin :
+            needsPairing || (!grant.Preparing && (paired || devices.SelectedItem is NearbyDevice));
+        if (!session.HasValue && !confirmingChange)
+            share.Text = pairing is not null ? "确认配对" : needsPairing ? "重新配对" :
+                !paired ? "配对" : !grant.Ready ? "准备共享" : failedSession ? "重新连接" : "开始共享";
+        bool showRoutes = false;
+        string? liveRadio = null;
+        string routePreference = "auto";
+        Color statusColor = theme.Muted;
+        share.Tone = confirmingChange ? ButtonTone.Danger : session.HasValue ? ButtonTone.StopAction : ButtonTone.Primary;
+        secondary.Tone = ButtonTone.Secondary;
+        AcceptButton = confirmingChange ? secondary : share;
+        if (session is Guid id)
+        {
+            var status = ProductStorage.ReadJson(Path.Combine(ProductStorage.PreparedSession, $"{id:N}.status.json"));
+            string? phase = Value(status, "phase");
+            bool ready = phase == "ready" && status!.Value.TryGetProperty("timeUtc", out var time) &&
+                time.TryGetDateTimeOffset(out var updated) && DateTimeOffset.UtcNow - updated < TimeSpan.FromSeconds(15);
+            bool cleaning = stopping || phase is "stopped" or "failed";
+            if (ready && !cleaning && signals is null && File.Exists(ProductStorage.TargetFile) &&
+                ulong.TryParse(File.ReadAllText(ProductStorage.TargetFile).Trim().Replace(":", ""), System.Globalization.NumberStyles.HexNumber,
+                    System.Globalization.CultureInfo.InvariantCulture, out var address))
+                signals = new PhoneSignal(address, () =>
+                {
+                    if (!IsDisposed && IsHandleCreated)
+                    {
+                        try { BeginInvoke(() => { if (!IsDisposed && session.HasValue) Run(RefreshState); }); }
+                        catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException) { }
+                    }
+                });
+            int? wifi = ready && status!.Value.TryGetProperty("wifiDirectRssi", out var sample) &&
+                sample.ValueKind == JsonValueKind.Number && sample.TryGetInt32(out int dbm) ? dbm : null;
+            SignalReading signal = ready && !cleaning ? signals?.Snapshot(wifi) ?? new(null, wifi) : default;
+
+            string? activeNetwork = Value(status, "activeNetwork");
+            routePreference = Value(status, "routePreference") ?? "auto";
+            lastWifiConnected = status is { ValueKind: JsonValueKind.Object } stObj &&
+                stObj.TryGetProperty("wifiConnected", out var wc) && wc.ValueKind == JsonValueKind.True;
+            showRoutes = ready && !cleaning;
+            string readyText = activeNetwork switch
+            {
+                "phone" => "使用移动数据",
+                "wifi" => "使用 Wi-Fi",
+                "other" => "使用其他网络",
+                "mixed" => "多网络分流",
+                _ => "正在检查网络"
+            };
+            var frame = SignalFrame.ForSession(ready, cleaning, activeNetwork, signal, signalStep, animate);
+            if (showRoutes)
+            {
+                statusColor = theme.Success;
+                liveRadio = signal.Radio;
+                if (!sessionReadySignaled)
+                {
+                    sessionReadySignaled = true;
+                    SessionReady?.Invoke();
+                }
+            }
+            routes.ShowNetwork(frame);
+            share.Text = cleaning || ready ? "停止共享" : "取消连接";
+            share.Enabled = !cleaning;
+            state.Text = cleaning ? "正在停止" : ready ? readyText :
+                Value(ProductStorage.ReadJson(Path.Combine(ProductStorage.PreparedSession, $"{id:N}.progress.json")), "stage") switch
+                {
+                    "direct-wait" => "正在等待 Wi-Fi 直连释放",
+                    "bluetooth" => "正在连接蓝牙",
+                    "bluetooth-retry" => "正在重试蓝牙连接",
+                    "authentication" => "正在验证身份",
+                    "interface-exchange" or "phone-join" => "正在建立 Wi-Fi 直连",
+                    "data-channel" or "verify-link" => "正在验证直连",
+                    "direct-verified" => "正在等待手机就绪",
+                    "mobile-request" => "正在请求移动数据",
+                    "phone-route" or "verify-dns" or "verify-tcp" => "正在检查网络",
+                    "adapter" => "正在配置网络",
+                    _ => reconnecting ? "正在重新连接" : "正在连接"
+                };
+            detail.Text = notice ?? (showRoutes ? Value(status, "selectionReason") switch
+            {
+                "manual-phone" => "已手动切换至移动数据",
+                "manual-wifi" => "已手动切换至 Wi-Fi",
+                "wifi-recovering" => "正在恢复 Wi-Fi",
+                "wifi-limited" or "checking-wifi" => "Wi-Fi 连接受限",
+                _ => ""
+            } : "");
+            UpdateTray(frame, showRoutes && signal.Bars is int bars ? $"{state.Text}  信号 {bars} 格" : state.Text);
+        }
+        else if (pairing is not null)
+        {
+            state.Text = waitingForPin ? "输入手机上的六位配对码" : pinSubmitted ? "正在验证配对" :
+                outcome is "RenewalConfirmationPending" or "PhoneConfirmationPending" ? "请在手机上确认" : "正在连接手机";
+            detail.Text = notice ?? "";
+            UpdateTray(default, state.Text);
+        }
+        else if (confirmingChange)
+        {
+            state.Text = "清除这台电脑上的配对记录？";
+            statusColor = theme.Danger;
+            detail.Text = "";
+            share.Text = "清除配对";
+            share.Enabled = true;
+        }
+        else
+        {
+            state.Text = needsPairing ? paired ? "需要重新验证" : "配对未完成" :
+                failedSession ? "未连接" :
+                paired ? grant.Preparing ? "正在准备" : grant.Ready ? "已配对" : "等待授权" :
+                nearby.Item1.Length > 0 ? "选择手机" : nearby.Item2 ? "正在搜索" : "未找到手机";
+            detail.Text = notice ?? (selecting && nearby.Item1.Length == 0 ?
+                nearby.Item3 ? "请开启电脑蓝牙" : "请打开手机蓝牙设置" : "");
+            if (needsPairing || failedSession) statusColor = theme.Warning;
+            else if (paired && grant.Ready) statusColor = theme.Accent;
+            string idleTray = needsPairing || failedSession ? state.Text :
+                !known && backgroundAccountCandidate is not null ? "已发现同账号手机" : "未连接";
+            UpdateTray(default, idleTray);
+        }
+        routes.Visible = session.HasValue;
+        routes.Interactive = showRoutes;
+        phoneIcon.SetConnectionState(isConnected: showRoutes, isConnecting: session.HasValue && !showRoutes && !stopping);
+        radioBadge.SetRadio(liveRadio);
+        autoRoute.Visible = showRoutes && routePreference is "phone" or "wifi";
+        SyncTimer(showRoutes);
+        state.ForeColor = statusColor;
+        detail.Visible = detail.Text.Length > 0;
+    }
+
+    private void SyncTimer(bool showRoutes)
+    {
+        bool active = Visible || session.HasValue || pairing is not null || quitWhenStopped;
+        if (!active)
+        {
+            if (timer.Enabled) timer.Stop();
+            return;
+        }
+        int desired = showRoutes ? (Visible ? 1000 : 2000) : session.HasValue || pairing is not null ? 180 : 500;
+        if (timer.Interval != desired) timer.Interval = desired;
+        if (!timer.Enabled) timer.Start();
+    }
+
+    private void ScheduleMemoryTrim()
+    {
+        if (Interlocked.Exchange(ref idleTrimScheduled, 1) != 0) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(1500);
+                if (!IsDisposed) MemoryTrimmer.TrimWorkingSet(compactLoh: true);
+            }
+            catch { }
+            finally { Interlocked.Exchange(ref idleTrimScheduled, 0); }
+        });
+    }
+
+    private async Task ReadPhoneNameAsync(string target)
+    {
+        if (!ulong.TryParse(target.Replace(":", ""), System.Globalization.NumberStyles.HexNumber,
+            System.Globalization.CultureInfo.InvariantCulture, out var address)) return;
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+            using var device = await Windows.Devices.Bluetooth.BluetoothDevice.FromBluetoothAddressAsync(address).AsTask(timeout.Token);
+            if (device is not null && device.BluetoothAddress == address && namedAddress == target && !IsDisposed)
+            {
+                phoneName = device.Name;
+                if (!string.IsNullOrWhiteSpace(phoneName))
+                    try { File.WriteAllText(ProductStorage.TargetNameFile, DisplayName(phoneName)); } catch { }
+            }
+        }
+        catch (Exception error) when (error is OperationCanceledException or System.Runtime.InteropServices.COMException or
+            UnauthorizedAccessException or IOException or InvalidOperationException) { }
+    }
+
+    private void UpdateDevices(NearbyDevice[] nearby)
+    {
+        if (devices.DroppedDown || listed.SequenceEqual(nearby)) return;
+        string? previous = (devices.SelectedItem as NearbyDevice)?.Address;
+        devices.BeginUpdate();
+        try
+        {
+            devices.Items.Clear();
+            devices.Items.AddRange(nearby);
+            int selected = Array.FindIndex(nearby, item => item.Address == previous);
+            if (selected < 0 && nearby.Length > 0 && (nearby.Length == 1 || nearby[0].AccountCandidate)) selected = 0;
+            devices.SelectedIndex = selected;
+            listed = nearby;
+        }
+        finally { devices.EndUpdate(); }
+    }
+
+    private void UpdateTray(SignalFrame frame, string label)
+    {
+        if (trayStatus == (frame, label)) return;
+        trayStatus = (frame, label);
+        TrayStatusChanged?.Invoke(frame, label);
+    }
+
+    private void ObservePairing()
+    {
+        if (pairing?.HasExited != true) return;
+        pairing.Dispose();
+        pairing = null;
+        pin.Clear();
+        using var finished = attempt!;
+        attempt = null;
+        if (cancelledPairing || quitWhenStopped) return;
+        var report = ProductStorage.ReadJson(finished.Report);
+        JsonElement? result = report is { ValueKind: JsonValueKind.Object } root &&
+            root.TryGetProperty("pairing", out var data) ? data : null;
+        bool saved = pinSubmitted && finished.Publish(result);
+        if (report.HasValue)
+        {
+            try { ProductStorage.WriteJson(Path.Combine(ProductStorage.Pairing, "pairing-result.json"), report.Value); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        }
+        if (saved)
+        {
+            needsPairing = failedSession = false;
+            notice = null;
+            PairingCompleted?.Invoke();
+            if (resumeAfterPairing && grant.Ready)
+            {
+                notice = null;
+                StartSharing(reconnect: true);
+            }
+            return;
+        }
+        notice = report is { ValueKind: JsonValueKind.Object } failed &&
+            failed.TryGetProperty("socketError", out var socket) && socket.ValueKind == JsonValueKind.Number &&
+            socket.TryGetInt32(out int code) && code == (int)SocketError.AddressAlreadyInUse
+            ? BluetoothBusy : Value(result, "outcome") switch
+        {
+            "PhoneConfirmationRejectedOrMismatched" => "请解锁手机后重试",
+            "ReceiveDeadline" => "配对超时",
+            "UnsupportedPinNegotiationResponse" or "UnsupportedAuthenticationVersion" => "手机不支持此配对方式",
+            "ProtocolOrCryptographicValidationFailed" or "PhoneAuthenticationError" => "验证失败，请使用新配对码",
+            _ => "请检查手机蓝牙"
+        };
+    }
+
+    private void ObserveSession()
+    {
+        if (session is not Guid id) return;
+        var current = ProductStorage.ReadJson(Path.Combine(ProductStorage.PreparedSession, "current.json"));
+        if (Value(current, "id") != id.ToString("N"))
+        {
+            if (!grant.Ready) FinishSession(null, null, null);
+            else if (DateTimeOffset.UtcNow - requestedAt > TimeSpan.FromSeconds(15)) { grant.Stop(); FinishSession(null, null, null); }
+            return;
+        }
+        string? phase = Value(current, "phase");
+        if (phase is "failed" or "stopped" || !grant.Ready)
+            FinishSession(phase, Value(current, "action"), Value(current, "recovery"));
+    }
+
+    private void FinishSession(string? phase, string? action, string? recovery)
+    {
+        var report = ProductStorage.ReadJson(Path.Combine(ProductStorage.PreparedSession, $"{session:N}.report.json"));
+        string? failedAt = Value(report, "failureStage");
+        if (failedAt is null && report is { ValueKind: JsonValueKind.Object } json &&
+            json.TryGetProperty("error", out var error) && Value(error, "method") == "Connect")
+            failedAt = Value(error, "socketError") == nameof(SocketError.AddressAlreadyInUse) ? "bluetooth-busy" : "bluetooth";
+        var trust = TrustStatus.Failure(report);
+        bool cancelled = stopping || phase == "stopped";
+        needsPairing = !cancelled && trust is not null;
+        failedSession = !cancelled;
+        if (needsPairing) failedAt = trust;
+        else if (failedAt is null && report is { ValueKind: JsonValueKind.Object } result &&
+            result.TryGetProperty("authentication", out var authentication))
+            failedAt = Value(authentication, "outcome");
+        signals?.Dispose();
+        signals = null;
+        session = null;
+        bool transient = action == "wifi-direct-lost" || (action == "sharing" && failedAt is "mobile-timeout" or "bluetooth-lost");
+        if (phase == "failed" && transient && !needsPairing && !stopping && !reconnecting && !quitWhenStopped && grant.Ready)
+        {
+            StartSharing(reconnect: true);
+            return;
+        }
+        int? phoneResult = report is JsonElement { ValueKind: JsonValueKind.Object } data &&
+            data.TryGetProperty("phoneResult", out var code) && code.ValueKind == JsonValueKind.Number &&
+            code.TryGetInt32(out int number) ? number : null;
+        stopping = false;
+        notice = cancelled ? null : action switch
+        {
+            "dependencies" => "请检查 Npcap 和应用文件",
+            "wifi-off" => "请开启电脑 Wi-Fi",
+            "wifi-direct-lost" => "直连中断，请检查电脑 Wi-Fi",
+            "startup-timeout" => "连接超时",
+            _ => failedAt switch
+            {
+                "firewall" => "防火墙未允许手机直连",
+                "account-mismatch" => "手机未登录同一华为账号",
+                "trust" => "手机未接受原配对",
+                "identity-mismatch" => "手机身份已变更，请核对设备",
+                "local-binding" => "无法读取配对记录",
+                "proof-failed" => "身份验证失败，请核对手机",
+                "group-unavailable" => "手机未提供当前配对记录",
+                "direct-authentication" => "Wi-Fi 直连验证未完成",
+                "AuthenticationDeadline" or "PeerClosed" or "BrControlStoppedAuthentication" => "身份验证中断，请重试",
+                "UnsupportedPeerValidationRequirement" => "暂不支持此认证方式",
+                "direct-busy" => "Wi-Fi 直连被占用，请结束投屏或热点",
+                "direct-setup" => "请检查电脑 Wi-Fi 和移动热点",
+                "bluetooth-busy" => BluetoothBusy,
+                "bluetooth-lost" => "手机蓝牙连接已断开",
+                "bluetooth" => "请检查手机蓝牙",
+                "interface-timeout" => "手机未响应 Wi-Fi 直连请求",
+                "interface-exchange" or "phone-join" => "Wi-Fi 直连失败",
+                "direct-rejected" when phoneResult == -426114923 => "请检查手机 WLAN、移动数据和通信共享",
+                "mobile-rejected" when phoneResult == 1 => "手机未允许共享移动数据",
+                "mobile-rejected" when phoneResult == 2 => "请关闭手机热点",
+                "mobile-rejected" when phoneResult == 3 => "其他设备正在使用手机热点",
+                "direct-rejected" or "mobile-rejected" => "手机未接受共享请求",
+                "mobile-timeout" => "共享超时，请检查手机通信共享",
+                "data-channel" => "手机连接已中断",
+                _ => "连接失败，请重试"
+            }
+        };
+        if (recovery == "restore-timeout") notice = "请重新连接 Wi-Fi";
+        SessionEnded?.Invoke(failedAt, needsPairing, cancelled);
+        if (!Visible) ScheduleMemoryTrim();
+    }
+
+    internal void Quit()
+    {
+        quitWhenStopped = true;
+        Run(() =>
+        {
+            if (session.HasValue) RequestStop();
+            if (pairing is { HasExited: false }) pairing.Kill();
+            RefreshState();
+        });
+    }
+
+    private void Run(Action action)
+    {
+        try { action(); }
+        catch (Win32Exception error) when (error.NativeErrorCode == 1223) { detail.Text = notice = "已取消授权"; }
+        catch (Exception error) when (error is IOException or InvalidOperationException or Win32Exception or UnauthorizedAccessException or
+            InvalidDataException or System.Security.Cryptography.CryptographicException)
+        { detail.Text = notice = "操作失败，请重试"; }
+    }
+
+    private static string? Value(JsonElement? data, string name) =>
+        data is { ValueKind: JsonValueKind.Object } json && json.TryGetProperty(name, out var value) &&
+        value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    private static bool HasTarget() => File.Exists(ProductStorage.TargetFile);
+
+    private static bool HasPairing() => HasTarget() &&
+        File.Exists(Path.Combine(ProductStorage.Pairing, "binding.dpapi")) &&
+        File.Exists(Path.Combine(ProductStorage.Pairing, "identity.dpapi"));
+
+    private static TableLayoutPanel Row(SizeType first, float firstWidth, SizeType second, float secondWidth)
+    {
+        var row = Stack(0);
+        row.ColumnCount = 2;
+        row.ColumnStyles.Clear();
+        row.ColumnStyles.Add(new ColumnStyle(first, firstWidth));
+        row.ColumnStyles.Add(new ColumnStyle(second, secondWidth));
+        return row;
+    }
+
+    // Buffer each layout locally. WS_EX_COMPOSITED on the rounded form can
+    // lose the page background and footer when the tray shows a hidden window.
+    private sealed class BufferedLayout : TableLayoutPanel
+    {
+        internal BufferedLayout() => DoubleBuffered = true;
+    }
+
+    private static TableLayoutPanel Stack(int padding) => new BufferedLayout()
+    {
+        AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 1,
+        ColumnStyles = { new ColumnStyle(SizeType.Percent, 100) },
+        Margin = Padding.Empty, Padding = new Padding(padding), GrowStyle = TableLayoutPanelGrowStyle.AddRows
+    };
+
+    private void Add(TableLayoutPanel parent, Control control, int bottom = 0)
+    {
+        int row = parent.RowCount++;
+        parent.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        control.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+        control.Margin = new Padding(0, 0, 0, LogicalToDeviceUnits(bottom));
+        parent.Controls.Add(control, 0, row);
+    }
+
+    private static void WrapText(TableLayoutPanel parent, int width)
+    {
+        int outerWidth = Math.Max(1, width + parent.Padding.Horizontal);
+        if (parent.MaximumSize.Width != outerWidth) parent.MaximumSize = new Size(outerWidth, 0);
+        foreach (Control control in parent.Controls)
+        {
+            int available = width;
+            if (parent.ColumnCount == 2 && parent.GetColumn(control) == 1 && parent.ColumnStyles[0].SizeType == SizeType.Absolute)
+                available -= (int)parent.ColumnStyles[0].Width;
+            if (control is TableLayoutPanel nested) WrapText(nested, available - nested.Padding.Horizontal);
+            else if (control is Label label && label.MaximumSize.Width != Math.Max(1, available))
+                label.MaximumSize = new Size(Math.Max(1, available), 0);
+        }
+    }
+
+    private static Label TextLabel(string text, float size, bool bold = false) => new()
+    {
+        Text = text, AutoSize = true, UseMnemonic = false, Margin = Padding.Empty,
+        Font = new Font("Microsoft YaHei UI", size, bold ? FontStyle.Bold : FontStyle.Regular)
+    };
+
+}

@@ -1,0 +1,15 @@
+Huawei handset SceneBoard status-bar artwork
+Source: HBN-AL00 207.0.0.111(SP10)(C00E111R5P2), SceneBoard.hap
+SHA-256 of HAP: d59090bbad8a5fa213f1b71afffcc51adb6c3d29fedf2588332dff64fa993e25
+Entries: resources/phone/media/ic_statusbar_signal_{no,1,2,3,4,full}.svg
+The six SVGs in src/Desktop/Assets are byte-identical to the handset resources.
+Windows ICO variants use the source bar alpha masks resized and positioned to
+match the supplied handset status-bar screenshot. The optional radio-generation
+label is rendered using Windows Segoe UI Bold. Light and dark variants use the
+same alpha geometry. Origin does not establish
+a license for commercial redistribution.
+
+The tray variants reduce outer padding and raise inactive-bar opacity for small Windows icons.
+The popup phone glyph is rasterized from SceneBoard resources/base/media/ic_public_devices_phone_filled.svg.
+The computer glyph is rasterized from the OpenHarmony device_manager display app's
+entry/src/main/resources/base/media/ic_device_matebook.svg. Tint is applied by CommShare.
