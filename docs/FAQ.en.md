@@ -1,0 +1,77 @@
+# Frequently asked questions
+
+[Back to CommShare](../README.en.md) · [简体中文](FAQ.md)
+
+## Installation and updates
+
+### Which file do I need?
+
+Download `CommShare.exe` from the [latest release](https://github.com/flypigJ/commshare/releases/latest). It includes the .NET runtime and Wintun. On first launch, CommShare extracts its files to your local user cache and leaves your download folder untouched.
+
+Sharing requires the [Npcap driver](https://npcap.com/#download). If it’s already installed, you’re ready to connect. Otherwise, click **安装 Npcap** → **下载并安装**. CommShare downloads the installer from npcap.com and checks its SHA-256 hash. If either step fails, install Npcap from its website and reopen the panel. See the [Npcap license](https://github.com/nmap/npcap/blob/master/LICENSE) for terms of use.
+
+### Will I have to pair my phone again after an update?
+
+No. CommShare keeps the pairing under your Windows account. Right-click the signal icon in the system tray, select **退出** (Exit), then replace the old EXE and open the new one.
+
+**登录后自动连接** (Connect at sign-in) saves the full path to the EXE. If you use this option, re-enable it in the tray menu after moving or renaming the file.
+
+### Windows says the publisher is unknown
+
+`CommShare.exe` is unsigned. To check the download, open PowerShell in the download folder and compare the result of this command with the SHA-256 listed for [your release](https://github.com/flypigJ/commshare/releases).
+
+```powershell
+Get-FileHash .\CommShare.exe -Algorithm SHA256
+```
+
+### Why does Windows PowerShell need administrator privileges?
+
+CommShare uses Windows PowerShell to start the sharing engine. The engine needs administrator privileges to configure a virtual adapter, routes and temporary firewall rules.
+
+The first time you connect, Windows prompts you when you click **开始共享** (Start sharing). If you’ve already paired a phone, you may see the prompt at launch. Use your current Windows account for approval. If you cancel, click **开始共享** to try again.
+
+## Pairing and automatic connections
+
+### Do I need a Huawei account?
+
+You can pair over Bluetooth without signing in. Right-click the tray icon to change either of these settings.
+
+| Tray menu item | When it connects |
+| --- | --- |
+| 同账号自动连接 (Same account) | On by default. CommShare tries to connect to a nearby paired phone if the PC has a compatible version of HMS Core and both devices use the same Huawei account. |
+| 登录后自动连接 (Connect at sign-in) | Off by default. Enable it after pairing to launch CommShare at Windows sign-in and try to connect to the last paired phone. |
+
+Clicking **停止共享** (Stop sharing) pauses automatic reconnection. Click **开始共享** (Start sharing) to reconnect.
+
+### My phone doesn’t appear or pairing fails
+
+Unlock the phone and leave its Bluetooth settings open. Check that Bluetooth is enabled on your PC, then click **重新搜索** (Search again). If the panel says the Bluetooth channel is busy, turn your phone’s Bluetooth off and back on.
+
+After a timeout, use the new six-digit code shown on your phone. If you see **手机未接受原配对** (Phone rejected the previous pairing), check that you’ve selected the right device before you click **重新配对** (Pair again). If you see **手机不支持此配对方式** (Pairing method unsupported), include the phone model and OS version when reporting the issue.
+
+### How do I switch phones?
+
+Stop sharing, click **更换手机** (Change phone) → **清除配对** (Clear pairing), then choose the new phone. This clears the pairing that CommShare saved on this PC.
+
+## Paired but unable to get online
+
+| Panel message | What to try |
+| --- | --- |
+| Wi-Fi 直连被占用，请结束投屏或热点 (Wi-Fi Direct busy) | Stop wireless casting, hotspots or direct file transfers. Leave Wi-Fi enabled on both devices and click **重新连接** (Reconnect). |
+| 手机未允许共享移动数据 (Sharing denied) | Check WLAN, mobile data and 通信共享 on the phone. Make sure the phone itself can get online using mobile data. |
+| 其他设备正在使用手机热点 (Hotspot in use) | Disconnect the other devices and turn off the phone’s hotspot. |
+| 使用 Wi-Fi (Using Wi-Fi) | The phone is connected but idle. Click **移动数据** (Mobile data), wait for **使用移动数据** (Using mobile data), then try opening a web page. |
+
+CommShare uses Bluetooth for discovery and authentication, then Wi-Fi Direct to carry IPv4 traffic. A VPN, proxy or IPv6 connection may use a different network from the one shown in the panel.
+
+## Reporting a problem
+
+When [opening an issue](https://github.com/flypigJ/commshare/issues), include your CommShare and Windows versions, phone model and OS version, the steps that led to the problem and the message in the panel. Hide device names, Bluetooth addresses and pairing codes in screenshots.
+
+Windows protects pairing keys with DPAPI under your Windows account. The folders below can contain device identifiers and session reports. Please keep them private, along with account tokens and raw packet captures.
+
+| Location | Contents |
+| --- | --- |
+| `%LOCALAPPDATA%\CommShare\pairing` | Phone details and pairing records |
+| `%LOCALAPPDATA%\CommShare\runtime` | Files extracted from the EXE |
+| `%ProgramFiles%\CommShare` | Sharing engine and session reports under `Sessions` |
