@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO.Pipes;
+using System.Security.Cryptography;
 using System.Security.Principal;
 
 namespace CommShare.Desktop;
@@ -22,10 +23,17 @@ internal sealed class SharingGrant : IDisposable
         try
         {
             using var identity = WindowsIdentity.GetCurrent();
+            string script = Path.Combine(AppContext.BaseDirectory, "Prepare.ps1");
+            // Recheck the packaged script immediately before elevation and lock it
+            // until the engine handshake completes, even if the tray has been open for hours.
+            using var scriptFile = File.OpenRead(script);
+            if (Environment.GetEnvironmentVariable("COMMSHARE_PREPARE_SHA256") is { } expected &&
+                Convert.ToHexString(SHA256.HashData(scriptFile)) != expected)
+                throw new InvalidDataException("共享组件已更改，请退出后重新打开 CommShare。");
             var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "WindowsPowerShell/v1.0/powershell.exe"))
             { UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden, WorkingDirectory = Environment.SystemDirectory };
             foreach (string arg in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
-                Path.Combine(AppContext.BaseDirectory, "Prepare.ps1"), "-Ticket", ticket.ToString("N"), "-OwnerPid",
+                script, "-Ticket", ticket.ToString("N"), "-OwnerPid",
                 Environment.ProcessId.ToString(), "-OwnerSid", identity.User!.Value, "-QuickSettings" }) start.ArgumentList.Add(arg);
             var launched = await Task.Run(() => Process.Start(start)) ?? throw new IOException("无法启动授权程序。");
             if (pipe is null) { launched.Dispose(); throw new ObjectDisposedException(nameof(SharingGrant)); }

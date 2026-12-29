@@ -19,12 +19,27 @@ namespace HwCommShare.Independent
 
 namespace CommShare.Desktop
 {
+    internal static class NpcapSetup
+    {
+        internal static bool Installed { get; set; } = true;
+        internal static Task InstallAsync(IWin32Window owner, Action<string> status, CancellationToken token)
+        {
+            Installed = true;
+            return Task.CompletedTask;
+        }
+    }
+
     internal sealed class SharingGrant : IDisposable
     {
         private Guid currentId;
-        internal bool Ready => true;
+        internal bool Ready { get; private set; }
         internal bool Preparing => false;
-        internal Task PrepareAsync() => throw new InvalidOperationException();
+        internal Task PrepareAsync()
+        {
+            if (!NpcapSetup.Installed) throw new InvalidOperationException("Requested elevation without the driver.");
+            Ready = true;
+            return Task.CompletedTask;
+        }
         internal void Start(Guid id, bool requireAccountProof = false)
         {
             currentId = id;

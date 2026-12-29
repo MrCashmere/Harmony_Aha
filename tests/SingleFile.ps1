@@ -1,0 +1,82 @@
+#requires -Version 7.4
+param([Parameter(Mandatory)][string]$Exe)
+
+# Exercise the delivered file without using an existing install, pairing, or system .NET 10.
+$ErrorActionPreference = 'Stop'
+$source = Get-Item -LiteralPath $Exe
+$sandbox = [IO.Directory]::CreateTempSubdirectory('cs-test-')
+$download = $sandbox.CreateSubdirectory('下载 Files')
+$cache = $sandbox.CreateSubdirectory('cache')
+$copy = Join-Path $download.FullName '通信共享 Test.exe'
+
+function Invoke-PackageProcess([string]$Path, [string[]]$Arguments, [int]$ExpectedExit = 0) {
+    $start = [Diagnostics.ProcessStartInfo]::new($Path)
+    $start.WorkingDirectory = $download.FullName
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $start.Environment['TEMP'] = $start.Environment['TMP'] = $cache.FullName
+    $start.Environment['DOTNET_MULTILEVEL_LOOKUP'] = '0'
+    $start.Environment['DOTNET_ROOT'] = $start.Environment['DOTNET_ROOT_X64'] = (Join-Path $sandbox.FullName 'absent')
+    $start.Environment['PATH'] = "$env:SystemRoot\System32;$env:SystemRoot"
+    foreach ($arg in $Arguments) { $start.ArgumentList.Add($arg) }
+    $child = [Diagnostics.Process]::Start($start)
+    try {
+        $stdout = $child.StandardOutput.ReadToEndAsync()
+        $stderr = $child.StandardError.ReadToEndAsync()
+        if (!$child.WaitForExit(45000)) { $child.Kill($true); throw "Timeout checking $Path" }
+        if ($child.ExitCode -ne $ExpectedExit) {
+            throw "Unexpected exit $($child.ExitCode) from $Path. $($stderr.Result) $($stdout.Result)"
+        }
+    }
+    finally { $child.Dispose() }
+}
+
+try {
+    $source.CopyTo($copy) | Out-Null
+    Invoke-PackageProcess $copy '--check-package'
+    $roots = @(Get-ChildItem -LiteralPath (Join-Path $cache.FullName 'CommShare/runtime') -Directory)
+    if ($roots.Count -ne 1 -or $roots[0].Name -notmatch '^[0-9A-F]{24}$') { throw 'Expected one isolated build cache.' }
+    $app = $roots[0].FullName
+    $manifest = Get-Content -LiteralPath (Join-Path $app 'Prepare.ps1') -Raw
+    $entries = [regex]::Matches($manifest, ",@\('([\w.-]+)','([0-9A-F]{64})'\)")
+    if (!$entries.Count -or $manifest.Contains('PUBLISH_')) { throw 'Incomplete engine manifest.' }
+    foreach ($entry in $entries) {
+        $path = Join-Path $app $entry.Groups[1].Value
+        if ((Get-FileHash -LiteralPath $path).Hash -ne $entry.Groups[2].Value) { throw "Hash mismatch: $path" }
+    }
+    Write-Output "Single EXE opened. $($entries.Count) engine files verified."
+
+    # Only damage disposable test files under the new temporary cache.
+    $script = Join-Path $app 'Prepare.ps1'
+    $expected = (Get-FileHash -LiteralPath $script).Hash
+    [IO.File]::WriteAllText($script, 'damaged')
+    [IO.File]::Delete((Join-Path $app 'HmsDiscovery.dll'))
+    Invoke-PackageProcess $copy '--check-package'
+    if ((Get-FileHash -LiteralPath $script).Hash -ne $expected) { throw 'Failed to repair a modified script.' }
+    $extra = Join-Path $app 'unlisted.dll'
+    [IO.File]::WriteAllText($extra, 'unexpected')
+    Invoke-PackageProcess $copy '--check-package' 1
+    [IO.File]::Delete($extra)
+    Write-Output 'Missing and changed files restored. Unexpected DLL rejected.'
+
+    Invoke-PackageProcess (Join-Path $app 'dotnet.exe') @((Join-Path $app 'HmsDiscovery.dll'), '--self-test')
+    Invoke-PackageProcess (Join-Path $app 'HwCommShare.Independent.exe') 'self-test'
+    Invoke-PackageProcess (Join-Path $app 'WindowsSharingRuntime.exe') '--self-test'
+    Write-Output 'Account, pairing and engine self-tests passed.'
+
+    $created = $false
+    $event = [Threading.EventWaitHandle]::new($false, 'AutoReset', 'Local\CommShare.Desktop.Show', [ref]$created)
+    try {
+        if ($created) {
+            Invoke-PackageProcess (Join-Path $app 'CommShare.exe') @()
+            if (!$event.WaitOne(1000)) { throw 'Second launch did not request the existing panel.' }
+            Write-Output 'Second launch sent the panel activation signal.'
+        } else { Write-Output 'Skipped activation test because CommShare is already running.' }
+    }
+    finally { $event.Dispose() }
+    if (@($download.GetFileSystemInfos()).Count -ne 1) { throw 'Unexpected files next to the single EXE.' }
+    Write-Output 'No files created beside the downloaded EXE.'
+}
+finally { $sandbox.Delete($true) }

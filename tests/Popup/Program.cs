@@ -79,13 +79,26 @@ internal static class PopupChecks
                 File.WriteAllText(ProductStorage.TargetNameFile, "测试手机 Alpha 01");
                 File.WriteAllText(Path.Combine(captureRoot, "identity.dpapi"), "");
                 File.WriteAllText(Path.Combine(captureRoot, "binding.dpapi"), "");
+                NpcapSetup.Installed = false;
                 using var popup = new SharingWindow();
                 popup.ApplyTheme(PopupTheme.Dark);
-                popup.ConnectSavedPhoneAsync().GetAwaiter().GetResult();
                 popup.FitTo(Screen.PrimaryScreen!.WorkingArea);
                 popup.ShowAnimated();
                 Pump(280);
                 if (!popup.Visible) throw new Exception("ShowAnimated left SharingWindow hidden.");
+                var install = FindButton(popup, "安装 Npcap");
+                var share = FindButton(popup, "开始共享");
+                if (!install.Visible || !install.Enabled || share.Enabled || popup.IsGrantReady)
+                    throw new Exception("Driver prompt or sharing guard missing.");
+                CaptureWindow(popup, Path.Combine(outDir, "popup-driver.png"));
+                install.PerformClick();
+                Pump(250);
+                if (install.Visible || !share.Enabled || popup.IsGrantReady)
+                    throw new Exception("Installing the driver should enable sharing without requesting elevation.");
+                share.PerformClick();
+                Pump(280);
+                if (!popup.IsGrantReady || !popup.IsSessionActive)
+                    throw new Exception("One click should prepare and start sharing.");
                 CaptureWindow(popup, Path.Combine(outDir, "popup-active-phone-dark.png"));
 
                 // Switch to manual Wi-Fi via RouteStrip click simulation (reflects SelectRoute + sliding pill + FitContent height)
@@ -142,6 +155,18 @@ internal static class PopupChecks
             foreach (string file in Directory.EnumerateFiles(root)) File.Delete(file);
             Directory.Delete(root);
         }
+    }
+
+    private static Button FindButton(Control root, string text)
+    {
+        var pending = new Queue<Control>();
+        pending.Enqueue(root);
+        while (pending.TryDequeue(out var current))
+        {
+            if (current is Button button && button.Text == text) return button;
+            foreach (Control child in current.Controls) pending.Enqueue(child);
+        }
+        throw new Exception($"Missing button {text}.");
     }
 
     private static void Pump(int ms)

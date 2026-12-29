@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 
 namespace CommShare.Desktop;
@@ -127,6 +128,7 @@ internal sealed class RadioBadge : Control
 internal sealed class DeviceAvatar : Control
 {
     private readonly bool isPhone;
+    private readonly Bitmap glyph;
     private readonly System.Windows.Forms.Timer pulseTimer = new() { Interval = 32 };
     private PopupTheme theme = PopupTheme.Dark;
     private bool connected;
@@ -143,6 +145,10 @@ internal sealed class DeviceAvatar : Control
     internal DeviceAvatar(bool phone, int logicalSize)
     {
         isPhone = phone;
+        string name = phone ? "CommShare.Assets.phone.png" : "CommShare.Assets.computer.png";
+        using var stream = typeof(DeviceAvatar).Assembly.GetManifestResourceStream(name) ?? throw new InvalidDataException(name);
+        using var image = Image.FromStream(stream);
+        glyph = new Bitmap(image);
         DoubleBuffered = true;
         TabStop = false;
         Anchor = AnchorStyles.Left;
@@ -197,18 +203,7 @@ internal sealed class DeviceAvatar : Control
             using (var border = new Pen(theme.AccentBorder, 1f))
                 g.DrawRoundedRectangle(border, box, new Size(radius, radius));
 
-            // Crisp vector smartphone silhouette centered inside the squircle
-            float pw = box.Width * 0.36f;
-            float ph = box.Height * 0.56f;
-            float px = box.X + (box.Width - pw) / 2f;
-            float py = box.Y + (box.Height - ph) / 2f;
-            float stroke = Math.Max(1.4f, D(1.6f));
-            using var pen = new Pen(theme.Accent, stroke) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-            using var bodyPath = RoundedRectPath(px, py, pw, ph, D(3.2f));
-            g.DrawPath(pen, bodyPath);
-            // Speaker notch / bottom bar
-            float barW = pw * 0.34f;
-            g.DrawLine(pen, px + (pw - barW) / 2f, py + ph - D(3.0f), px + (pw + barW) / 2f, py + ph - D(3.0f));
+            DrawGlyph(g, box, theme.Accent);
 
             // Live status indicator dot at bottom-right
             if (connected || connecting)
@@ -240,36 +235,22 @@ internal sealed class DeviceAvatar : Control
             using (var border = new Pen(theme.Border, 1f))
                 g.DrawRoundedRectangle(border, box, new Size(radius, radius));
 
-            // Crisp vector laptop glyph
-            float sw = Width * 0.50f;
-            float sh = Height * 0.36f;
-            float sx = (Width - sw) / 2f;
-            float sy = Height * 0.25f;
-            float stroke = Math.Max(1.3f, D(1.4f));
-            using var pen = new Pen(theme.Muted, stroke) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-            using var screenPath = RoundedRectPath(sx, sy, sw, sh, D(1.8f));
-            g.DrawPath(pen, screenPath);
-            float baseY = sy + sh + D(2.4f);
-            float baseInset = D(2.2f);
-            g.DrawLine(pen, sx - baseInset, baseY, sx + sw + baseInset, baseY);
+            DrawGlyph(g, box, theme.Muted);
         }
     }
 
-    private static GraphicsPath RoundedRectPath(float x, float y, float w, float h, float r)
+    private void DrawGlyph(Graphics g, Rectangle box, Color tint)
     {
-        float d = Math.Min(r * 2f, Math.Min(w, h));
-        var path = new GraphicsPath();
-        path.AddArc(x, y, d, d, 180, 90);
-        path.AddArc(x + w - d, y, d, d, 270, 90);
-        path.AddArc(x + w - d, y + h - d, d, d, 0, 90);
-        path.AddArc(x, y + h - d, d, d, 90, 90);
-        path.CloseFigure();
-        return path;
+        float scale = Math.Min((float)box.Width / glyph.Width, (float)box.Height / glyph.Height) * 0.64f;
+        int width = (int)MathF.Round(glyph.Width * scale);
+        int height = (int)MathF.Round(glyph.Height * scale);
+        var target = new Rectangle((box.Width - width) / 2, (box.Height - height) / 2, width, height);
+        PopupControls.DrawTinted(g, glyph, target, tint);
     }
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) pulseTimer.Dispose();
+        if (disposing) { pulseTimer.Dispose(); glyph.Dispose(); }
         base.Dispose(disposing);
     }
 }
@@ -292,7 +273,11 @@ internal sealed class RouteStrip : Control
     private float pillTarget = 1f;
     private float pillProgress = 1f;
     private float hoverWifi, hoverPhone, pressAnim;
-    private float wavePhase;
+    private readonly Bitmap[] signalLevels = Enumerable.Range(0, 6).Select(level =>
+    {
+        using var icon = SignalIcon.Load(false, level, null, new Size(64, 64));
+        return icon.ToBitmap();
+    }).ToArray();
 
     internal RouteStrip()
     {
@@ -324,9 +309,6 @@ internal sealed class RouteStrip : Control
             pillProgress = 0f;
             if (!animTimer.Enabled) animTimer.Start();
         }
-
-        if (frame.Connecting && Visible && UiMotion.Enabled && !animTimer.Enabled)
-            animTimer.Start();
 
         if (previousNet != frame.Network || wasConnecting != frame.Connecting)
         {
@@ -367,11 +349,6 @@ internal sealed class RouteStrip : Control
         moving |= UiMotion.StepTowards(ref hoverWifi, hoveredSlot == 0 ? 1f : 0f, 0.16f);
         moving |= UiMotion.StepTowards(ref hoverPhone, hoveredSlot == 1 ? 1f : 0f, 0.16f);
         moving |= UiMotion.StepTowards(ref pressAnim, pressedSlot >= 0 ? 1f : 0f, 0.28f);
-        if (current.Connecting)
-        {
-            wavePhase = (wavePhase + 0.15f) % (MathF.PI * 2f);
-            moving = true;
-        }
         Invalidate();
         if (!moving) animTimer.Stop();
     }
@@ -386,10 +363,6 @@ internal sealed class RouteStrip : Control
             hoverWifi = hoverPhone = pressAnim = 0f;
             pillPos = pillTarget;
             pillProgress = 1f;
-        }
-        else if (current.Connecting && UiMotion.Enabled && !animTimer.Enabled)
-        {
-            animTimer.Start();
         }
     }
 
@@ -540,37 +513,8 @@ internal sealed class RouteStrip : Control
             }
             else
             {
-                // Crisp vector 5-bar cellular signal meter (animated wave while connecting!)
-                float barW = Math.Max(1.8f, D(22) / 10f);
-                float barGap = Math.Max(1.2f, D(15) / 10f);
-                float totalW = barW * 5f + barGap * 4f;
-                float bx = startX + (iconBox - totalW) / 2f;
-                float bottomY = centerY + D(6);
-                float[] heights = [D(38) / 10f, D(58) / 10f, D(80) / 10f, D(104) / 10f, D(128) / 10f];
-                int bars = current.Bars ?? 0;
-
-                for (int i = 0; i < 5; i++)
-                {
-                    float barAlpha;
-                    float heightScale = 1f;
-                    if (current.Connecting)
-                    {
-                        float w = (MathF.Cos(wavePhase - i * 0.72f) + 1f) * 0.5f;
-                        barAlpha = 0.28f + 0.72f * w;
-                        heightScale = 0.85f + 0.15f * w;
-                    }
-                    else
-                    {
-                        bool lit = i < bars;
-                        barAlpha = lit ? 1f : 0.28f;
-                    }
-                    float bh = heights[i] * heightScale;
-                    float x = bx + i * (barW + barGap);
-                    float y = bottomY - bh;
-                    using var barBrush = new SolidBrush(Color.FromArgb((int)MathF.Round(barAlpha * 255f), color));
-                    using var barPath = PillBarPath(x, y, barW, bh);
-                    g.FillPath(barBrush, barPath);
-                }
+                var icon = signalLevels[current.Bars ?? 0];
+                PopupControls.DrawTinted(g, icon, new Rectangle(startX, centerY - iconBox / 2, iconBox, iconBox), color);
             }
 
             TextRenderer.DrawText(g, label, Font, new Point(startX + iconBox + gap, centerY - textSize.Height / 2),
@@ -578,25 +522,31 @@ internal sealed class RouteStrip : Control
         }
     }
 
-    private static GraphicsPath PillBarPath(float x, float y, float w, float h)
-    {
-        float d = Math.Min(w, h);
-        var path = new GraphicsPath();
-        path.AddArc(x, y, d, d, 180, 180);
-        path.AddArc(x, y + h - d, d, d, 0, 180);
-        path.CloseFigure();
-        return path;
-    }
-
     protected override void Dispose(bool disposing)
     {
-        if (disposing) animTimer.Dispose();
+        if (disposing)
+        {
+            animTimer.Dispose();
+            foreach (var icon in signalLevels) icon.Dispose();
+        }
         base.Dispose(disposing);
     }
 }
 
 internal static class PopupControls
 {
+    internal static void DrawTinted(Graphics g, Bitmap glyph, Rectangle target, Color tint)
+    {
+        using var attributes = new ImageAttributes();
+        attributes.SetColorMatrix(new ColorMatrix
+        {
+            Matrix00 = 0, Matrix11 = 0, Matrix22 = 0,
+            Matrix40 = tint.R / 255f, Matrix41 = tint.G / 255f, Matrix42 = tint.B / 255f
+        });
+        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        g.DrawImage(glyph, target, 0, 0, glyph.Width, glyph.Height, GraphicsUnit.Pixel, attributes);
+    }
+
     internal static void ApplyWindowFrame(Control window, PopupTheme theme, bool smallCorners = false)
     {
         if (!window.IsHandleCreated) return;

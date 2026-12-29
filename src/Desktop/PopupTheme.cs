@@ -159,7 +159,7 @@ internal sealed class CapsuleButton : Button
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
-        var surface = theme.Card;
+        var surface = Parent?.BackColor ?? theme.Card;
         g.Clear(surface);
         g.SmoothingMode = SmoothingMode.AntiAlias;
 

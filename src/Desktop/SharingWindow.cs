@@ -24,6 +24,11 @@ internal sealed class SharingWindow : Form
     private readonly Label state = TextLabel("", 8.75f);
     private readonly RadioBadge radioBadge = new();
     private readonly Label detail = TextLabel("", 8.5f);
+    private const string DriverHint = "请先安装 Npcap 网络驱动，再开始共享。";
+    private readonly Label driverHint = TextLabel(DriverHint, 8.75f);
+    private readonly CapsuleButton installDriver = new("安装 Npcap", ButtonTone.Primary);
+    private readonly CancellationTokenSource lifetime = new();
+    private bool installingDriver;
     private readonly RouteStrip routes = new();
     private readonly ActionChip renew = new("重新配对");
     private readonly ActionChip autoRoute = new("恢复自动") { Visible = false };
@@ -102,6 +107,10 @@ internal sealed class SharingWindow : Form
         var title = TextLabel("通信共享", 11.5f, true);
         Add(page, title);
         title.Margin = new Padding(LogicalToDeviceUnits(2), 0, 0, LogicalToDeviceUnits(10));
+        Add(page, driverHint, bottom: 6);
+        Add(page, installDriver, bottom: 12);
+        installDriver.Height = LogicalToDeviceUnits(36);
+        installDriver.Click += async (_, _) => await InstallDriverAsync();
 
         connection.Padding = new Padding(LogicalToDeviceUnits(14));
         connection.CornerRadius = 14;
@@ -193,12 +202,12 @@ internal sealed class SharingWindow : Form
         AcceptButton = share;
         share.Click += async (_, _) =>
         {
+            pendingTilePhoneRoute = false;
             if (!confirmingChange && session is null && pairing is null && HasPairing() && !needsPairing && !grant.Ready)
             {
-                await PrepareSharingAsync();
+                await ConnectSavedPhoneAsync();
                 return;
             }
-            pendingTilePhoneRoute = false;
             Run(PrimaryAction);
         };
         secondary.Click += (_, _) => Run(SecondaryAction);
@@ -247,13 +256,13 @@ internal sealed class SharingWindow : Form
         BackColor = theme.Canvas;
         ForeColor = theme.Text;
         connection.Theme = theme;
-        detail.ForeColor = model.ForeColor = theme.Muted;
+        detail.ForeColor = model.ForeColor = driverHint.ForeColor = theme.Muted;
         phoneIcon.Theme = computerIcon.Theme = theme;
         radioBadge.Theme = theme;
         renew.Theme = autoRoute.Theme = theme;
         pinField.BackColor = pin.BackColor = devices.BackColor = theme.Secondary;
         pin.ForeColor = devices.ForeColor = theme.Text;
-        share.Theme = secondary.Theme = theme;
+        share.Theme = secondary.Theme = installDriver.Theme = theme;
         routes.Theme = theme;
         ResumeLayout(true);
         PopupControls.ApplyWindowFrame(this, theme);
@@ -333,21 +342,49 @@ internal sealed class SharingWindow : Form
     {
         if (!CanUseSavedPhone || session.HasValue || grant.Preparing) return;
         if (!grant.Ready) await PrepareSharingAsync();
-        if (CanUseSavedPhone && !session.HasValue && grant.Ready) Run(() => { ManualStartRequested?.Invoke(); PrimaryAction(); });
+        if (CanUseSavedPhone && !session.HasValue && grant.Ready) Run(PrimaryAction);
     }
 
     internal async Task PrepareSharingAsync()
     {
-        if (IsDisposed || grant.Preparing || grant.Ready) return;
+        if (IsDisposed || grant.Preparing || grant.Ready || installingDriver || !NpcapSetup.Installed) return;
         OwnsDialog = true;
         notice = null;
         share.Enabled = false;
         try { await grant.PrepareAsync(); }
         catch (Win32Exception ex) when (ex.NativeErrorCode == 1223) { notice = "已取消授权"; }
+        catch (InvalidDataException ex) { notice = ex.Message; }
         catch (Exception ex) when (ex is IOException or Win32Exception or OperationCanceledException or UnauthorizedAccessException or ObjectDisposedException)
         { notice = "请使用当前账户授权"; }
         finally { OwnsDialog = false; }
         if (!IsDisposed) Run(RefreshState);
+    }
+
+    private async Task InstallDriverAsync()
+    {
+        if (installingDriver || NpcapSetup.Installed) return;
+        OwnsDialog = installingDriver = true;
+        installDriver.Enabled = false;
+        driverHint.Text = DriverHint;
+        try
+        {
+            await NpcapSetup.InstallAsync(this, text => driverHint.Text = text, lifetime.Token);
+        }
+        catch (Win32Exception ex) when (ex.NativeErrorCode == 1223) { driverHint.Text = "已取消安装"; }
+        catch (OperationCanceledException) { if (!IsDisposed) driverHint.Text = "下载已取消或超时，请重试。"; }
+        catch (InvalidDataException) { driverHint.Text = "安装包校验失败，请从 npcap.com 下载安装。"; }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or Win32Exception or UnauthorizedAccessException)
+        { driverHint.Text = "无法安装，请重试或从 npcap.com 下载安装。"; }
+        finally
+        {
+            OwnsDialog = installingDriver = false;
+            if (!IsDisposed)
+            {
+                installDriver.Enabled = true;
+                Run(RefreshState);
+                if (Visible) Activate();
+            }
+        }
     }
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
@@ -360,8 +397,10 @@ internal sealed class SharingWindow : Form
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing)
+        if (disposing && !IsDisposed)
         {
+            lifetime.Cancel();
+            lifetime.Dispose();
             sessionWatcher?.Dispose();
             sessionWatcher = null;
             timer.Dispose();
@@ -686,6 +725,9 @@ internal sealed class SharingWindow : Form
         ObservePairing();
         bool known = HasTarget();
         bool paired = known && HasPairing();
+        bool driverNeeded = !session.HasValue && !grant.Ready && (installingDriver || !NpcapSetup.Installed);
+        driverHint.Visible = installDriver.Visible = driverNeeded;
+        installDriver.Text = installingDriver ? "正在安装…" : "安装 Npcap";
         needsPairing = known && (!paired || needsPairing);
         if (known && Visible && namedAddress is null)
         {
@@ -708,15 +750,16 @@ internal sealed class SharingWindow : Form
         secondary.Text = confirmingChange ? "取消" : pairing is not null ? "取消配对" : known ? "更换手机" : "重新搜索";
         share.Visible = !selecting || nearby.Item1.Length > 0;
         share.Enabled = session is not null ? !stopping : pairing is not null ? waitingForPin :
-            needsPairing || (!grant.Preparing && (paired || devices.SelectedItem is NearbyDevice));
+            needsPairing || (!grant.Preparing && (paired ? !driverNeeded : devices.SelectedItem is NearbyDevice));
         if (!session.HasValue && !confirmingChange)
             share.Text = pairing is not null ? "确认配对" : needsPairing ? "重新配对" :
-                !paired ? "配对" : !grant.Ready ? "准备共享" : failedSession ? "重新连接" : "开始共享";
+                !paired ? "配对" : grant.Preparing ? "正在准备…" : failedSession ? "重新连接" : "开始共享";
         bool showRoutes = false;
         string? liveRadio = null;
         string routePreference = "auto";
         Color statusColor = theme.Muted;
-        share.Tone = confirmingChange ? ButtonTone.Danger : session.HasValue ? ButtonTone.StopAction : ButtonTone.Primary;
+        share.Tone = confirmingChange ? ButtonTone.Danger : session.HasValue ? ButtonTone.StopAction :
+            driverNeeded && !share.Enabled ? ButtonTone.Secondary : ButtonTone.Primary;
         secondary.Tone = ButtonTone.Secondary;
         AcceptButton = confirmingChange ? secondary : share;
         if (session is Guid id)
@@ -812,7 +855,7 @@ internal sealed class SharingWindow : Form
         {
             state.Text = needsPairing ? paired ? "需要重新验证" : "配对未完成" :
                 failedSession ? "未连接" :
-                paired ? grant.Preparing ? "正在准备" : grant.Ready ? "已配对" : "等待授权" :
+                paired ? grant.Preparing ? "正在准备" : driverNeeded ? "等待安装 Npcap" : "已配对" :
                 nearby.Item1.Length > 0 ? "选择手机" : nearby.Item2 ? "正在搜索" : "未找到手机";
             detail.Text = notice ?? (selecting && nearby.Item1.Length == 0 ?
                 nearby.Item3 ? "请开启电脑蓝牙" : "请打开手机蓝牙设置" : "");

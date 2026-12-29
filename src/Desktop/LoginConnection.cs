@@ -8,7 +8,18 @@ internal static class LoginConnection
     internal const string Argument = "--connect-at-login";
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string Entry = "CommShare.AutoConnect";
-    private static string Command => $"\"{Application.ExecutablePath}\" {Argument}";
+    // Register the single file the user opened so future launches also verify its components.
+    private static string Command
+    {
+        get
+        {
+            string? path = Environment.GetEnvironmentVariable("COMMSHARE_LAUNCHER");
+            if (string.IsNullOrEmpty(path) || !Path.IsPathFullyQualified(path) ||
+                !path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || !File.Exists(path))
+                path = Application.ExecutablePath;
+            return $"\"{path}\" {Argument}";
+        }
+    }
 
     internal static bool Enabled
     {

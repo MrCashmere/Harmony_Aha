@@ -23,8 +23,9 @@ internal sealed class TrayApplication : ApplicationContext
     private DateTime dismissedAt;
 
     private readonly bool connectAtLogin;
+    private readonly RegisteredWaitHandle activation;
 
-    internal TrayApplication(bool atLogin)
+    internal TrayApplication(bool atLogin, WaitHandle activate)
     {
         connectAtLogin = atLogin;
         tray = new NotifyIcon { Icon = GetIcon(), Text = "通信共享  未连接", Visible = true };
@@ -68,6 +69,11 @@ internal sealed class TrayApplication : ApplicationContext
         tray.ContextMenuStrip = menu;
         _ = menu.Handle;
         _ = popup.Handle;
+        activation = ThreadPool.RegisterWaitForSingleObject(activate, (_, _) =>
+        {
+            try { popup.BeginInvoke(() => { if (!popup.IsDisposed && !popup.OwnsDialog) ShowPopup(); }); }
+            catch (InvalidOperationException) { } // The tray was closed during activation.
+        }, null, Timeout.Infinite, executeOnlyOnce: false);
         PopupControls.ApplyWindowFrame(menu, PopupTheme.Current, smallCorners: true);
         menu.Opening += (_, _) =>
         {
@@ -106,8 +112,14 @@ internal sealed class TrayApplication : ApplicationContext
     {
         Application.Idle -= PrepareOnLaunch;
         _ = tile.RunAsync();
-        if (connectAtLogin) await popup.ConnectSavedPhoneAsync();
-        else await popup.PrepareSharingAsync();
+        if (!connectAtLogin) ShowPopup();
+        if (popup.CanUseSavedPhone && NpcapSetup.Installed)
+        {
+            if (connectAtLogin) await popup.ConnectSavedPhoneAsync();
+            else await popup.PrepareSharingAsync();
+        }
+        else if (connectAtLogin && !NpcapSetup.Installed)
+            tray.ShowBalloonTip(5000, "通信共享", "请打开通信共享面板安装 Npcap。", ToolTipIcon.Info);
         sameAccount.Start();
     }
 
@@ -164,6 +176,7 @@ internal sealed class TrayApplication : ApplicationContext
 
     protected override void ExitThreadCore()
     {
+        activation.Unregister(null);
         Application.Idle -= PrepareOnLaunch;
         Microsoft.Win32.SystemEvents.UserPreferenceChanged -= ThemeChanged;
         tray.Visible = false;

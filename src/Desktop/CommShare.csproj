@@ -9,7 +9,8 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>0.1.25</Version>
+    <Version>0.1.26</Version>
+    <ApplicationIcon>Assets/light-5.ico</ApplicationIcon>
     <SatelliteResourceLanguages>zh-Hans</SatelliteResourceLanguages>
     <Product>CommShare</Product>
     <Description>Windows 手机通信共享</Description>

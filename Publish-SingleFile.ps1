@@ -1,0 +1,64 @@
+#requires -Version 7.4
+param(
+    [Parameter(Mandatory)][string]$WintunDll,
+    [string]$Dotnet = 'dotnet',
+    [string]$OutputDirectory = (Join-Path $PSScriptRoot 'out/single-file')
+)
+
+$ErrorActionPreference = 'Stop'
+$OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
+$output = Join-Path $OutputDirectory 'CommShare.exe'
+if (Test-Path -LiteralPath $output) { throw "Choose a new output directory. $output already exists." }
+$compiler = Join-Path $env:SystemRoot 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+$desktop = Join-Path $PSScriptRoot 'src/Desktop'
+$project = [xml](Get-Content -LiteralPath (Join-Path $desktop 'CommShare.csproj') -Raw)
+$version = $project.Project.PropertyGroup.Version
+$icon = Join-Path $desktop $project.Project.PropertyGroup.ApplicationIcon
+$manifest = Join-Path $desktop 'app.manifest'
+if (([xml](Get-Content -LiteralPath $manifest -Raw)).assembly.assemblyIdentity.version -ne "$version.0") {
+    throw 'Update the desktop manifest and project version together.'
+}
+
+# Always derive the EXE from a clean, complete publish, never an installed copy.
+$stage = [IO.Directory]::CreateTempSubdirectory('cs-')
+try {
+    $payload = Join-Path $stage.FullName 'app'
+    & (Join-Path $PSScriptRoot 'Publish.ps1') -WintunDll $WintunDll -Dotnet $Dotnet -NoSymbols -OutputDirectory $payload
+    $files = Get-ChildItem -LiteralPath $payload -Recurse -File | Sort-Object FullName
+    foreach ($required in 'CommShare.exe','HwCommShare.Independent.exe','WindowsSharingRuntime.exe',
+        'dotnet.exe','HmsDiscovery.dll','wintun.dll','Prepare.ps1','notices/Wintun-LICENSE.txt') {
+        if (!(Test-Path -LiteralPath (Join-Path $payload $required) -PathType Leaf)) { throw "Missing $required" }
+    }
+    $rows = foreach ($file in $files) {
+        $path = [IO.Path]::GetRelativePath($payload, $file.FullName).Replace('\', '/')
+        $allowed = $path -match '^(?:CommShare|HwCommShare\.Independent|WindowsSharingRuntime|dotnet)\.exe$' -or
+            $path -match '^(?:CommShare|HwCommShare\.Independent|WindowsSharingRuntime|HmsDiscovery)\.(?:deps|runtimeconfig)\.json$' -or
+            $path -match '^(?:Microsoft|System)(?:\.[\w.-]+)?\.dll$' -or
+            $path -match '^(?:Accessibility|BouncyCastle\.Cryptography|clretwrc|clrgc|clrgcexp|clrjit|CommShare|CommShare\.RawIp|coreclr|CryptoCandidate|HmsDiscovery|hostfxr|hostpolicy|HwCommShare\.Independent|mscorrc|msquic|WindowsSharingRuntime|WinRT\.Runtime|wintun|WiseDevice)\.dll$' -or
+            $path -match '^host/fxr/\d+\.\d+\.\d+/hostfxr\.dll$' -or
+            $path -match '^zh-Hans/[\w.-]+\.resources\.dll$' -or
+            $path -in 'Prepare.ps1','README.md','README.en.md','notices/BouncyCastle-LICENSE.md',
+                'notices/dotnet-LICENSE.txt','notices/dotnet-ThirdPartyNotices.txt','notices/Signal-icons.txt','notices/Wintun-LICENSE.txt'
+        if (!$allowed) {
+            throw "Unexpected release file $path"
+        }
+        "$((Get-FileHash -LiteralPath $file.FullName).Hash) $path"
+    }
+    $hashes = Join-Path $stage.FullName 'files.sha256'
+    [IO.File]::WriteAllLines($hashes, [string[]]$rows)
+    $package = Join-Path $stage.FullName 'app.zip'
+    [IO.Compression.ZipFile]::CreateFromDirectory($payload, $package, 'Optimal', $false)
+    $metadata = Join-Path $stage.FullName 'Version.cs'
+    [IO.File]::WriteAllText($metadata, "[assembly: System.Reflection.AssemblyVersion(`"$version.0`")]")
+    $exe = Join-Path $stage.FullName 'CommShare.exe'
+    & $compiler /nologo /target:winexe /platform:x64 /optimize+ /debug- /warnaserror+ /codepage:65001 `
+        /reference:System.IO.Compression.dll /reference:System.Windows.Forms.dll `
+        "/win32icon:$icon" "/win32manifest:$manifest" "/out:$exe" `
+        "/resource:$package,app.zip" "/resource:$hashes,files.sha256" `
+        $metadata (Join-Path $PSScriptRoot 'src/Launcher/Program.cs')
+    if ($LASTEXITCODE -ne 0) { throw 'Compiling the Windows launcher failed.' }
+    [void][IO.Directory]::CreateDirectory($OutputDirectory)
+    [IO.File]::Copy($exe, $output)
+    Get-FileHash -LiteralPath $output
+}
+finally { $stage.Delete($true) }
