@@ -24,9 +24,11 @@
 Get-FileHash .\CommShare.exe -Algorithm SHA256
 ```
 
-### 为什么要给 Windows PowerShell 管理员权限？
+### 为什么 CommShare 需要管理员权限？
 
-CommShare 通过 Windows PowerShell 启动共享引擎。引擎需要管理员权限来配置虚拟网卡、路由和临时防火墙规则。
+共享引擎需要配置虚拟网卡、路由和临时防火墙规则。Windows 授权框中请求权限的应用是 `CommShare.exe`。确认后，CommShare 会通过 Windows PowerShell 运行包内的准备脚本。托盘面板保持原来的权限。
+
+安装 Npcap 时，官方安装向导会单独请求授权。
 
 首次使用时，点 **开始共享** 才会请求这项权限。已有配对记录时，程序可能在启动时请求授权。请用当前登录的 Windows 账户确认。取消后可以再点 **开始共享**。
 

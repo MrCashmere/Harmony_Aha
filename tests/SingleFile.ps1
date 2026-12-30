@@ -47,6 +47,9 @@ try {
         if ((Get-FileHash -LiteralPath $path).Hash -ne $entry.Groups[2].Value) { throw "Hash mismatch: $path" }
     }
     Write-Output "Single EXE opened. $($entries.Count) engine files verified."
+    # The preparation mode handles only its typed arguments and never opens a tray.
+    Invoke-PackageProcess (Join-Path $app 'CommShare.exe') @('--prepare-sharing', 'invalid') 4
+    Write-Output 'Invalid preparation request rejected without elevation.'
 
     # Only damage disposable test files under the new temporary cache.
     $script = Join-Path $app 'Prepare.ps1'

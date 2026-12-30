@@ -7,6 +7,38 @@ using Windows.Devices.Radios;
 using System.Text.Json;
 using HwCommShare.Independent.Protocol;
 
+// Inspect the launch request without actually opening UAC.
+using (var script = File.OpenRead(typeof(SharingPreparation).Assembly.Location))
+{
+    const string key = "COMMSHARE_PREPARE_SHA256";
+    var savedHash = Environment.GetEnvironmentVariable(key);
+    try
+    {
+        var ticket = Guid.NewGuid();
+        var digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(script));
+        script.Position = 0;
+        Environment.SetEnvironmentVariable(key, digest);
+        var request = SharingPreparation.Request(ticket, script);
+        var parameters = request.ArgumentList.ToArray();
+        if (request.FileName != Path.Combine(AppContext.BaseDirectory, "CommShare.exe") ||
+            request.Verb != "runas" || !request.UseShellExecute ||
+            parameters is not [SharingPreparation.Argument, _, _, _, _] ||
+            parameters[1] != ticket.ToString("N") || parameters[2] != Environment.ProcessId.ToString() ||
+            parameters[4] != digest)
+            throw new Exception("Elevation must target the packaged CommShare executable.");
+        if (SharingPreparation.Run(parameters) != 4 ||
+            SharingPreparation.Run([.. parameters, "unexpected"]) != 4 ||
+            SharingPreparation.Run([SharingPreparation.Argument, "invalid", "0", "", digest]) != 4)
+            throw new Exception("Invalid preparation request was accepted.");
+        Environment.SetEnvironmentVariable(key, new string('0', 64));
+        script.Position = 0;
+        try { SharingPreparation.Request(ticket, script); throw new Exception("Modified preparation script accepted."); }
+        catch (InvalidDataException) { }
+        Console.WriteLine("Passed: CommShare UAC target, fixed arguments, caller and package hash checks (no elevation).");
+    }
+    finally { Environment.SetEnvironmentVariable(key, savedHash); }
+}
+
 var negotiation = new { MSG_TYPE = 90, AUTHTYPE = 1, REPLY = -20021, bindLevel = 0, CRYPTOSUPPORT = false,
     LOCALDEVICEID = "synthetic-peer", IDENTICALACCOUNT = false };
 bool AllowsPin(object message) => DeviceManagerProtocol.CanRequestPinConfirmation(JsonSerializer.SerializeToElement(message), out _);

@@ -5,8 +5,16 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        // This instance performs only the approved preparation. It must not
+        // activate the tray instance or subscribe to any desktop UI events.
+        if (args is [SharingPreparation.Argument, ..]) return SharingPreparation.Run(args);
         if (args is ["--check-package"])
         {
+            // Build but never dispatch the approval request in package checks.
+            using var script = File.OpenRead(SharingPreparation.Script);
+            var request = SharingPreparation.Request(Guid.NewGuid(), script);
+            if (!request.UseShellExecute || request.Verb != "runas" ||
+                !string.Equals(request.FileName, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase)) return 1;
             ApplicationConfiguration.Initialize();
             using var icon = SignalArtwork.TrayIcon(SystemInformation.SmallIconSize);
             using var panel = new SharingWindow(new WifiRadio().EnsureAsync);

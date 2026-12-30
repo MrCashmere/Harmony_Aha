@@ -24,9 +24,11 @@ No. CommShare keeps the pairing under your Windows account. Right-click the blue
 Get-FileHash .\CommShare.exe -Algorithm SHA256
 ```
 
-### Why does Windows PowerShell need administrator privileges?
+### Why does CommShare need administrator privileges?
 
-CommShare uses Windows PowerShell to start the sharing engine. The engine needs administrator privileges to configure a virtual adapter, routes and temporary firewall rules.
+The sharing engine needs to configure a virtual adapter, routes and temporary firewall rules. Windows asks you to approve `CommShare.exe`. Once approved, CommShare runs its packaged preparation script through Windows PowerShell. The tray panel keeps its original privileges.
+
+The official Npcap installer requests its own approval during driver installation.
 
 The first time you connect, Windows prompts you when you click **开始共享** (Start sharing). If you’ve already paired a phone, you may see the prompt at launch. Use your current Windows account for approval. If you cancel, click **开始共享** to try again.
 
