@@ -3,7 +3,7 @@ using System.Text.Json;
 namespace CommShare.Desktop;
 
 // Animation is for the app's own indicators only. The system slot follows the actual route.
-internal readonly record struct SignalFrame(int? Bars, string? Radio, string? Network, bool Connecting)
+internal readonly record struct SignalFrame(int? Bars, string? Radio, string? Network, bool Connecting, Traffic Activity = Traffic.None)
 {
     internal bool ShowOnTaskbar => !Connecting && Network == "phone";
     internal bool Connected => !Connecting && Network is not null;

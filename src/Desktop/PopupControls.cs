@@ -5,15 +5,116 @@ using System.Runtime.InteropServices;
 
 namespace CommShare.Desktop;
 
-internal static class SignalIcon
+// The program icon and the Windows network glyph have separate lifetimes.
+internal sealed class SignalArtwork : IDisposable
 {
-    internal static Icon Load(bool light, int level, string? radio, Size size)
+    private readonly Bitmap layers;
+
+    private static Stream Resource(string file) =>
+        typeof(SignalArtwork).Assembly.GetManifestResourceStream("CommShare.Assets." + file)
+        ?? throw new InvalidDataException(file);
+
+    internal static Icon TrayIcon(Size size)
     {
-        string suffix = radio is null ? "" : "-" + radio;
-        string name = $"CommShare.Assets.{(light ? "light" : "dark")}-{level}{suffix}.ico";
-        using var stream = typeof(SignalIcon).Assembly.GetManifestResourceStream(name) ?? throw new InvalidDataException(name);
+        using var stream = Resource("communicationshare.ico");
         using var source = new Icon(stream, size);
         return (Icon)source.Clone();
+    }
+
+    internal SignalArtwork()
+    {
+        using var stream = Resource("signal-layers.png");
+        using var sheet = Image.FromStream(stream);
+        layers = new Bitmap(sheet);
+    }
+
+    // The original bars, radio type and activity assets are registered to
+    // the same 98 x 64 viewBox. Trim only the outside padding as one unit.
+    internal void Draw(Graphics g, Rectangle area, Color color, int? bars, string? radio, bool mobile, Traffic activity)
+    {
+        int height = Math.Min(area.Height, (int)Math.Round(area.Width * 50 / 88d));
+        if (height <= 0) return;
+        var target = new Rectangle(area.X, area.Y + (area.Height - height) / 2, area.Width, height);
+        void Layer(int row) => PopupControls.DrawTinted(g, layers, target, color, new Rectangle(10, row * 128 + 14, 176, 100));
+        if (bars.HasValue) Layer(Math.Clamp(bars.Value, 0, 5));
+        int type = radio switch { "2G" => 6, "3G" => 7, "4G" => 8, "5G" => 9, _ => -1 };
+        if (type >= 0) Layer(type);
+        if (mobile) Layer(activity switch
+        {
+            Traffic.Upload => 11,
+            Traffic.Download => 12,
+            Traffic.Upload | Traffic.Download => 13,
+            _ => 10
+        });
+    }
+
+    public void Dispose() => layers.Dispose();
+}
+
+// Animate just the pixels in an existing row. Elapsed time keeps the endpoint
+// independent of timer coalescing during Bluetooth and network callbacks.
+internal sealed class RowTransition : IDisposable
+{
+    private readonly System.Windows.Forms.Timer timer = new() { Interval = 15 };
+    private readonly System.Diagnostics.Stopwatch clock = new();
+    private readonly Control owner;
+    internal float Progress => clock.IsRunning ? Math.Min(1, (float)clock.Elapsed.TotalMilliseconds / 160) : 1;
+
+    internal RowTransition(Control control)
+    {
+        owner = control;
+        timer.Tick += (_, _) =>
+        {
+            if (!owner.Visible || Progress >= 1) Finish();
+            owner.Invalidate();
+        };
+    }
+
+    internal void Start()
+    {
+        if (!owner.Visible || !owner.IsHandleCreated || !UiMotion.Enabled) { Finish(); return; }
+        clock.Restart();
+        timer.Start();
+    }
+
+    internal void Finish() { timer.Stop(); clock.Reset(); }
+    public void Dispose() => timer.Dispose();
+}
+
+internal sealed class ConnectionStatus : Label
+{
+    private readonly RowTransition transition;
+
+    internal ConnectionStatus()
+    {
+        transition = new(this);
+        DoubleBuffered = true;
+        AutoSize = true;
+        UseMnemonic = false;
+        Font = new Font(PopupTheme.Typeface, 8.75f);
+        TextChanged += (_, _) =>
+        {
+            // Rapid engine progress messages share one entrance. Never fade
+            // the line to an empty frame or show stale text after a route change.
+            if (transition.Progress >= 1) transition.Start();
+        };
+        VisibleChanged += (_, _) => { if (!Visible) transition.Finish(); };
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        float progress = UiMotion.EaseOutCubic(transition.Progress);
+        var box = ClientRectangle;
+        box.Y += (int)MathF.Round(LogicalToDeviceUnits(2) * (1 - progress));
+        var ink = UiMotion.Lerp(BackColor, ForeColor, .65f + .35f * progress);
+        TextRenderer.DrawText(e.Graphics, Text, Font, box, ink,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.WordBreak);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) transition.Dispose();
+        base.Dispose(disposing);
     }
 }
 
@@ -59,70 +160,45 @@ internal sealed class SurfaceCard : TableLayoutPanel
 // The radio generation is learned separately. Wi-Fi Direct strength alone never implies 4G/5G.
 internal sealed class RadioBadge : Control
 {
-    private readonly Bitmap[] levels = Enumerable.Range(0, 6).Select(level =>
-    {
-        using var icon = SignalIcon.Load(false, level, null, new Size(64, 64));
-        return icon.ToBitmap();
-    }).ToArray();
+    private readonly SignalArtwork artwork = new();
     private int? bars;
+    private bool mobile;
     private Traffic activity;
 
     internal RadioBadge()
     {
         DoubleBuffered = true;
         TabStop = Visible = false;
-        Font = new Font("Segoe UI", 9f, FontStyle.Bold);
         Margin = Padding.Empty;
-        Size = LogicalToDeviceUnits(new Size(60, 24));
+        Size = LogicalToDeviceUnits(new Size(36, 24));
         Anchor = AnchorStyles.Right;
     }
 
-    internal void UpdateSignal(SignalReading reading, Traffic traffic)
+    internal void UpdateSignal(SignalReading reading, bool onPhone, Traffic traffic)
     {
         string radio = reading.Radio ?? "";
-        bool show = reading.Bars.HasValue || radio.Length != 0 || traffic != Traffic.None;
-        if (Text != radio || bars != reading.Bars || activity != traffic)
+        if (Text != radio || bars != reading.Bars || activity != traffic || mobile != onPhone)
         {
             Text = radio;
             bars = reading.Bars;
+            mobile = onPhone;
             activity = traffic;
             AccessibleName = $"共享链路信号 {radio} " + (bars.HasValue ? $"{bars} 格" : "") +
                 (traffic.HasFlag(Traffic.Upload) ? " 上行" : "") + (traffic.HasFlag(Traffic.Download) ? " 下行" : "");
             Invalidate();
         }
-        Visible = show;
+        Visible = bars.HasValue || radio.Length != 0 || mobile;
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
-        var g = e.Graphics;
-        g.Clear(BackColor);
-        int D(int v) => LogicalToDeviceUnits(v);
-        var color = ForeColor;
-        int end = Width;
-        if (bars is int value)
-        {
-            end -= D(20);
-            PopupControls.DrawTinted(g, levels[value], new Rectangle(end, (Height - D(20)) / 2, D(20), D(20)), color);
-        }
-        if (activity != Traffic.None)
-        {
-            end -= D(14);
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            using var fill = new SolidBrush(color);
-            int y = Height / 2;
-            if (activity.HasFlag(Traffic.Upload))
-                g.FillPolygon(fill, new Point[] { new(end, y), new(end + D(3), y - D(5)), new(end + D(6), y) });
-            if (activity.HasFlag(Traffic.Download))
-                g.FillPolygon(fill, new Point[] { new(end + D(6), y), new(end + D(9), y + D(5)), new(end + D(12), y) });
-        }
-        TextRenderer.DrawText(g, Text, Font, new Rectangle(0, 0, end, Height), color,
-            TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+        e.Graphics.Clear(BackColor);
+        artwork.Draw(e.Graphics, ClientRectangle, ForeColor, bars, Text, mobile, activity);
     }
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) foreach (var image in levels) image.Dispose();
+        if (disposing) artwork.Dispose();
         base.Dispose(disposing);
     }
 }
@@ -131,11 +207,11 @@ internal sealed class DeviceAvatar : Control
 {
     private readonly bool isPhone;
     private readonly Bitmap glyph;
-    private readonly System.Windows.Forms.Timer pulseTimer = new() { Interval = 32 };
+    private readonly System.Windows.Forms.Timer pulseTimer = new() { Interval = 15 };
     private PopupTheme theme = PopupTheme.Dark;
     private bool connected;
     private bool connecting;
-    private float pulsePhase;
+    private readonly System.Diagnostics.Stopwatch pulse = new();
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal PopupTheme Theme
@@ -159,7 +235,6 @@ internal sealed class DeviceAvatar : Control
         pulseTimer.Tick += (_, _) =>
         {
             if (!Visible || !connecting) { pulseTimer.Stop(); return; }
-            pulsePhase = (pulsePhase + 0.14f) % (MathF.PI * 2f);
             Invalidate();
         };
     }
@@ -176,7 +251,10 @@ internal sealed class DeviceAvatar : Control
     private void SyncPulse()
     {
         bool shouldRun = isPhone && connecting && Visible && UiMotion.Enabled;
-        if (pulseTimer.Enabled != shouldRun) pulseTimer.Enabled = shouldRun;
+        if (pulseTimer.Enabled == shouldRun) return;
+        if (shouldRun) pulse.Restart();
+        else pulse.Reset();
+        pulseTimer.Enabled = shouldRun;
     }
 
     protected override void OnVisibleChanged(EventArgs e)
@@ -197,30 +275,19 @@ internal sealed class DeviceAvatar : Control
 
         if (isPhone)
         {
-            int pad = LogicalToDeviceUnits(2);
-            var box = new Rectangle(0, 0, Width - 1 - pad, Height - 1 - pad);
-            using (var bg = new SolidBrush(theme.Tint))
-                g.FillEllipse(bg, box);
-            DrawGlyph(g, box, theme.Accent);
+            DrawGlyph(g, ClientRectangle, theme.Accent);
 
             // Live status indicator dot at bottom-right
             if (connected || connecting)
             {
-                float dot = D(9.0f);
-                float dx = Width - dot - D(1.5f);
-                float dy = Height - dot - D(1.5f);
-                if (connecting)
-                {
-                    float wave = (MathF.Sin(pulsePhase) + 1f) * 0.5f;
-                    float ringGrow = D(2.8f) * wave;
-                    int ringAlpha = (int)MathF.Round(130 * (1f - wave));
-                    using var ring = new SolidBrush(Color.FromArgb(ringAlpha, theme.Accent));
-                    g.FillEllipse(ring, dx - ringGrow, dy - ringGrow, dot + ringGrow * 2f, dot + ringGrow * 2f);
-                }
+                float wave = pulse.IsRunning ? (float)(0.5 - 0.5 * Math.Cos(pulse.Elapsed.TotalSeconds * Math.Tau / 1.25)) : 1;
+                float dot = D(6 + 2 * wave);
+                float dx = Width - D(9) - dot / 2;
+                float dy = Height - D(7) - dot / 2;
                 float cutout = D(2.0f);
                 using (var cut = new SolidBrush(backdrop))
                     g.FillEllipse(cut, dx - cutout, dy - cutout, dot + cutout * 2f, dot + cutout * 2f);
-                using var fill = new SolidBrush(connected ? theme.Success : theme.Accent);
+                using var fill = new SolidBrush(connected ? theme.Success : UiMotion.Lerp(theme.Tint, theme.Accent, .4f + .6f * wave));
                 g.FillEllipse(fill, dx, dy, dot, dot);
             }
         }
@@ -233,7 +300,7 @@ internal sealed class DeviceAvatar : Control
 
     private void DrawGlyph(Graphics g, Rectangle box, Color tint)
     {
-        float scale = Math.Min((float)box.Width / glyph.Width, (float)box.Height / glyph.Height) * (isPhone ? 0.64f : 0.90f);
+        float scale = Math.Min((float)box.Width / glyph.Width, (float)box.Height / glyph.Height) * (isPhone ? 0.86f : 0.90f);
         int width = (int)MathF.Round(glyph.Width * scale);
         int height = (int)MathF.Round(glyph.Height * scale);
         var target = new Rectangle((box.Width - width) / 2, (box.Height - height) / 2, width, height);
@@ -251,6 +318,7 @@ internal sealed class DeviceAvatar : Control
 internal sealed class RouteOption : RadioButton
 {
     private readonly Font hintFont = new(PopupTheme.Typeface, 9f);
+    private readonly RowTransition selection;
     private bool hovering, pressed;
     internal string Route { get; }
 
@@ -266,6 +334,9 @@ internal sealed class RouteOption : RadioButton
         Cursor = Cursors.Hand;
         Height = LogicalToDeviceUnits(route switch { "auto" => 58, "wifi" => 48, _ => 42 });
         Font = new Font(PopupTheme.Typeface, 11f);
+        selection = new(this);
+        CheckedChanged += (_, _) => { if (Checked) selection.Start(); else selection.Finish(); };
+        VisibleChanged += (_, _) => { if (!Visible) selection.Finish(); };
         Click += (_, _) => choose(Route);
     }
 
@@ -300,7 +371,8 @@ internal sealed class RouteOption : RadioButton
             g.DrawRoundedRectangle(focus, Rectangle.Inflate(ClientRectangle, -D(2), -D(2)), new Size(D(16), D(16)));
         }
         int left = D(42);
-        Color color = !Enabled ? theme.Muted : Checked ? theme.Accent : theme.Text;
+        float reveal = UiMotion.EaseOutCubic(selection.Progress);
+        Color color = !Enabled ? theme.Muted : Checked ? UiMotion.Lerp(theme.Text, theme.Accent, reveal) : theme.Text;
         const TextFormatFlags flags = TextFormatFlags.NoPadding | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix;
         int middle = Height / 2 + D(Route switch { "auto" => -3, "phone" => 3, _ => 0 });
         var caption = new Rectangle(left, 0, Width - left - D(42), Height);
@@ -311,7 +383,7 @@ internal sealed class RouteOption : RadioButton
             var sub = new Rectangle(left, middle + D(3), caption.Width, D(18));
             TextRenderer.DrawText(g, AccessibleDescription, hintFont, sub, theme.Muted, flags);
         }
-        TextRenderer.DrawText(g, !Enabled && Route == "wifi" ? "Wi-Fi 未连接" : Text, Font, caption, color, flags);
+        TextRenderer.DrawText(g, Text, Font, caption, color, flags);
         if (Route != "phone")
         {
             using var line = new Pen(theme.Border);
@@ -342,19 +414,25 @@ internal sealed class RouteOption : RadioButton
         g.ResetTransform();
         g.TranslateTransform(Width - D(17), middle);
         g.ScaleTransform(DeviceDpi / 96f, DeviceDpi / 96f);
-        g.DrawLines(pen, new Point[] { new(-7,0), new(-2,5), new(7,-5) });
+        if (reveal <= .34f)
+            g.DrawLine(pen, -7, 0, -7 + 5 * reveal / .34f, 5 * reveal / .34f);
+        else
+        {
+            float edge = (reveal - .34f) / .66f;
+            g.DrawLines(pen, new PointF[] { new(-7,0), new(-2,5), new(-2 + 9 * edge, 5 - 10 * edge) });
+        }
     }
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) hintFont.Dispose();
+        if (disposing) { hintFont.Dispose(); selection.Dispose(); }
         base.Dispose(disposing);
     }
 }
 
 internal static class PopupControls
 {
-    internal static void DrawTinted(Graphics g, Bitmap glyph, Rectangle target, Color tint)
+    internal static void DrawTinted(Graphics g, Bitmap glyph, Rectangle target, Color tint, Rectangle? source = null)
     {
         using var attributes = new ImageAttributes();
         attributes.SetColorMatrix(new ColorMatrix
@@ -363,7 +441,8 @@ internal static class PopupControls
             Matrix40 = tint.R / 255f, Matrix41 = tint.G / 255f, Matrix42 = tint.B / 255f
         });
         g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-        g.DrawImage(glyph, target, 0, 0, glyph.Width, glyph.Height, GraphicsUnit.Pixel, attributes);
+        var crop = source ?? new Rectangle(Point.Empty, glyph.Size);
+        g.DrawImage(glyph, target, crop.X, crop.Y, crop.Width, crop.Height, GraphicsUnit.Pixel, attributes);
     }
 
     internal static void ApplyWindowFrame(Control window, PopupTheme theme, bool smallCorners = false)

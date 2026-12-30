@@ -22,7 +22,7 @@ If you’ll be offline when you first use CommShare, install [Npcap](https://npc
 
 ## Connect when you open the lid
 
-After pairing, right-click the signal icon in the tray and select **无网时连接已配对手机** (Connect to the paired phone when offline). To keep CommShare available after a restart, also select **登录后自动启动** (Start at sign-in). Approve any Windows administrator prompt with your current account.
+After pairing, right-click the blue CommShare icon in the tray and select **无网时连接已配对手机** (Connect to the paired phone when offline). To keep CommShare available after a restart, also select **登录后自动启动** (Start at sign-in). Approve any Windows administrator prompt with your current account.
 
 Leave CommShare running in the tray. When you open the lid, wake the PC or lose connectivity, CommShare gives Windows a moment to reconnect to Wi-Fi. If you’re still offline, it connects to the paired phone in the background. This mode works without a Huawei account and replaces **同账号自动连接** (Same account).
 
@@ -36,9 +36,9 @@ To use your phone right away, click **移动数据** (Mobile data). Keep Wi-Fi o
 
 The check mark shows your selection. The line below the phone name shows the connection your PC is using, which may differ from the phone’s own default network. Select **自动切换** (Automatic) to prefer Wi-Fi again.
 
-When your PC uses the phone connection, ▲ and ▼ beside the signal bars show recent uploads and downloads on that shared connection. They only reflect traffic from this PC.
+When the PC uses mobile data, signal bars appear in the usual Windows Wi-Fi icon position. The arrows at the lower left light up separately as the PC sends and receives data. The original network icon returns when the PC switches back to Wi-Fi.
 
-Sharing continues when you dismiss the panel. Click the signal icon in the system tray or double-click `CommShare.exe` again to reopen it. Click **停止共享** (Stop sharing) to disconnect.
+Sharing continues when you dismiss the panel. Click the blue CommShare icon in the system tray or double-click `CommShare.exe` again to reopen it. Click **停止共享** (Stop sharing) to disconnect.
 
 ---
 

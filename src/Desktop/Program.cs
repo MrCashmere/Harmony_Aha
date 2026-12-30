@@ -8,7 +8,7 @@ internal static class Program
         if (args is ["--check-package"])
         {
             ApplicationConfiguration.Initialize();
-            using var icon = SignalIcon.Load(true, 5, null, SystemInformation.SmallIconSize);
+            using var icon = SignalArtwork.TrayIcon(SystemInformation.SmallIconSize);
             using var panel = new SharingWindow();
             return icon.Handle != 0 && panel.Handle != 0 ? 0 : 1;
         }

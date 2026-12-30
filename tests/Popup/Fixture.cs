@@ -33,6 +33,11 @@ namespace CommShare.Desktop
     {
         private static Guid currentId;
         private static int packets;
+        internal static bool DelayConnection { get; set; }
+        internal static void Progress(string stage) => ProductStorage.WriteJson(
+            Path.Combine(ProductStorage.PreparedSession, $"{currentId:N}.progress.json"), new { stage });
+        internal static void Finish() => ProductStorage.WriteJson(
+            Path.Combine(ProductStorage.PreparedSession, "current.json"), new { id = currentId.ToString("N"), phase = "stopped" });
         internal static void AdvanceCounters()
         {
             packets++;
@@ -51,14 +56,15 @@ namespace CommShare.Desktop
             currentId = id;
             string directory = ProductStorage.PreparedSession;
             ProductStorage.WriteJson(Path.Combine(directory, "current.json"), new { id = id.ToString("N"), phase = "running" });
-            WriteStatus("auto");
+            if (DelayConnection) Progress("bluetooth");
+            else WriteStatus("auto");
         }
         internal void Stop() { }
         internal void SetRoutePreference(string mode)
         {
             if (currentId != Guid.Empty) WriteStatus(mode);
         }
-        private static void WriteStatus(string mode)
+        internal static void WriteStatus(string mode, string? selectionReason = null)
         {
             string active = mode == "wifi" ? "wifi" : "phone";
             string reason = mode == "wifi" ? "manual-wifi" : mode == "phone" ? "manual-phone" : "phone-preferred";
@@ -69,7 +75,7 @@ namespace CommShare.Desktop
                     timeUtc = DateTimeOffset.UtcNow,
                     activeNetwork = active,
                     routePreference = mode,
-                    selectionReason = reason,
+                    selectionReason = selectionReason ?? reason,
                     nat = new { Outbound = packets, Inbound = 2 * packets },
                     wifiConnected = true,
                     wifiDirectRssi = -54

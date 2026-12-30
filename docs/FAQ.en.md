@@ -12,7 +12,7 @@ Sharing requires the [Npcap driver](https://npcap.com/#download). If it’s alre
 
 ### Will I have to pair my phone again after an update?
 
-No. CommShare keeps the pairing under your Windows account. Right-click the signal icon in the system tray, select **退出** (Exit), then replace the old EXE and open the new one.
+No. CommShare keeps the pairing under your Windows account. Right-click the blue CommShare icon in the system tray, select **退出** (Exit), then replace the old EXE and open the new one.
 
 **登录后自动连接** (Connect at sign-in, shown as **登录后自动启动** in offline mode) saves the full path to the EXE. Re-enable it in the tray menu after moving or renaming the file.
 

@@ -6,19 +6,7 @@ internal sealed class TrayApplication : ApplicationContext
     private readonly ShellIndicator network = new();
     private readonly QuickTileChannel tile;
     private readonly AutoConnectCoordinator autoConnect;
-    private readonly Dictionary<(bool Light, int Bars, string? Radio), Icon> icons = new();
-    private SignalFrame frame;
-    private bool light = LightTaskbar();
-    private static bool LightTaskbar() => Microsoft.Win32.Registry.GetValue(
-        @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "SystemUsesLightTheme", 0) is 1;
-
-    private Icon GetIcon()
-    {
-        int level = frame.Bars ?? 0;
-        var key = (light, level, frame.Radio);
-        if (icons.TryGetValue(key, out var cached)) return cached;
-        return icons[key] = SignalIcon.Load(light, level, frame.Radio, SystemInformation.SmallIconSize);
-    }
+    private readonly Icon appIcon = SignalArtwork.TrayIcon(SystemInformation.SmallIconSize);
     private readonly NotifyIcon tray;
     private DateTime dismissedAt;
 
@@ -28,7 +16,7 @@ internal sealed class TrayApplication : ApplicationContext
     internal TrayApplication(bool atLogin, WaitHandle activate)
     {
         connectAtLogin = atLogin;
-        tray = new NotifyIcon { Icon = GetIcon(), Text = "通信共享  未连接", Visible = true };
+        tray = new NotifyIcon { Icon = appIcon, Text = "通信共享  未连接", Visible = true };
         popup = new SharingWindow();
         tile = new QuickTileChannel(extended => extended ? popup.QuickTileWithTraffic : popup.QuickTileState, TileRequested);
         autoConnect = new AutoConnectCoordinator(
@@ -108,9 +96,7 @@ internal sealed class TrayApplication : ApplicationContext
         };
         popup.TrayStatusChanged += (status, label) =>
         {
-            frame = status;
             network.UpdateSignal(status);
-            tray.Icon = GetIcon();
             string text = "通信共享  " + label;
             if (tray.Text != text) tray.Text = text;
         };
@@ -176,8 +162,6 @@ internal sealed class TrayApplication : ApplicationContext
     private void ApplyTheme()
     {
         if (popup.IsDisposed || tray.ContextMenuStrip is not { IsDisposed: false } menu) return;
-        light = LightTaskbar();
-        tray.Icon = GetIcon();
         var colors = PopupTheme.Current;
         if (colors == theme) return;
         theme = colors;
@@ -214,7 +198,7 @@ internal sealed class TrayApplication : ApplicationContext
         tile.Dispose();
         network.Dispose();
         popup.Dispose();
-        foreach (var icon in icons.Values) icon.Dispose();
+        appIcon.Dispose();
         base.ExitThreadCore();
     }
 

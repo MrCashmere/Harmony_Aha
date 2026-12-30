@@ -1,3 +1,22 @@
+Huawei communication sharing tray icon
+Source in the MateBook 320 and handset 207 system images:
+/system/etc/boosternet/communicationshare.png
+SHA-256: c7e40c19ded36ef71ef426478150e9dc254e7fecfd7008e32911fa39462f3e42
+The same 128 x 128 PNG appears in both images. The notification-area ICO
+contains this artwork at standard Windows icon sizes.
+
+Huawei MateBook SceneBoard network indicator
+Source: /system/app/SceneBoard/SceneBoard.hap in the MateBook 320 system image
+SHA-256 of HAP: 21b54a3ae90375ccfdecbd3efc988c4a8249a6db3fdec275e5fa51a004bac6a8
+Entries in resources/base/media/:
+  ic_statusbar_signal_{0,1,2,3,4,5}_lang.svg
+  ic_statusbar_signal_type_{2g,3g,4g,5g}_lang.svg
+  ic_statusbar_signal_{up_down_none,up,down,up_down}.svg
+src/Desktop/Assets/Firmware contains the source files unchanged.
+tools/package_status_icons.py packages the ICO and the signal-layers.png
+alpha masks. The panel and Windows network slot share the original geometry,
+using foreground colors chosen for the displayed background.
+
 Huawei handset SceneBoard status-bar artwork
 Source: HBN-AL00 207.0.0.111(SP10)(C00E111R5P2), SceneBoard.hap
 SHA-256 of HAP: d59090bbad8a5fa213f1b71afffcc51adb6c3d29fedf2588332dff64fa993e25
@@ -9,7 +28,8 @@ label is rendered using Windows Segoe UI Bold. Light and dark variants use the
 same alpha geometry. Origin does not establish
 a license for commercial redistribution.
 
-The tray variants reduce outer padding and raise inactive-bar opacity for small Windows icons.
+The legacy ICO variants reduce outer padding and raise inactive-bar opacity.
+The executable keeps its original light-5.ico file icon.
 The popup phone glyph is rasterized from SceneBoard resources/base/media/ic_public_devices_phone_filled.svg.
 The computer glyph is rasterized from the OpenHarmony device_manager display app's
 entry/src/main/resources/base/media/ic_device_matebook.svg. Tint is applied by CommShare.

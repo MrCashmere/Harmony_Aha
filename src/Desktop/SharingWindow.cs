@@ -22,7 +22,7 @@ internal sealed class SharingWindow : Form
     private readonly Label phone = TextLabel("", 10.5f, true);
     private string? namedAddress;
     private string? phoneName;
-    private readonly Label state = TextLabel("", 8.75f);
+    private readonly ConnectionStatus state = new();
     private readonly RadioBadge radioBadge = new();
     private readonly Label detail = TextLabel("", 8.5f);
     private const string DriverHint = "请先安装 Npcap 网络驱动，再开始共享。";
@@ -41,7 +41,7 @@ internal sealed class SharingWindow : Form
     private readonly PhoneDiscovery discovery = new();
     private readonly TableLayoutPanel page = Stack(0);
     private readonly TableLayoutPanel actions = Stack(0);
-    private readonly Panel viewport = new() { Dock = DockStyle.Fill, AutoScroll = true };
+    private readonly Panel viewport = new() { Dock = DockStyle.Fill };
     private NearbyDevice[] listed = [];
     private Rectangle workArea;
     private bool alignTop, fitPending = true;
@@ -49,9 +49,8 @@ internal sealed class SharingWindow : Form
     private int signalStep;
     private readonly System.Windows.Forms.Timer timer = new() { Interval = 500 };
     private readonly System.Windows.Forms.Timer motionTimer = new() { Interval = 15 };
-    private long motionStartMs;
-    private int motionDurationMs;
-    private Rectangle motionFrom, motionTo;
+    private readonly Stopwatch entrance = new();
+    private Rectangle targetBounds;
     internal long LastShownTick { get; private set; }
     private Process? pairing;
     private readonly SharingGrant grant = new();
@@ -132,16 +131,25 @@ internal sealed class SharingWindow : Form
         installDriver.Height = LogicalToDeviceUnits(36);
         installDriver.Click += async (_, _) => await InstallDriverAsync();
 
-        var identity = Row(SizeType.Absolute, LogicalToDeviceUnits(54), SizeType.Percent, 100);
+        var identity = Row(SizeType.Absolute, LogicalToDeviceUnits(48), SizeType.Percent, 100);
         identity.Controls.Add(phoneIcon, 0, 0);
         var identityText = Stack(0);
         identityText.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+        phone.AutoSize = false;
+        phone.MinimumSize = new Size(0, LogicalToDeviceUnits(20));
+        phone.Height = phone.MinimumSize.Height;
+        phone.TextAlign = ContentAlignment.MiddleLeft;
+        phone.AutoEllipsis = true;
         Add(identityText, phone, bottom: 3);
         Add(identityText, state);
         var info = Row(SizeType.Percent, 100, SizeType.AutoSize, 0);
         info.Anchor = AnchorStyles.Left | AnchorStyles.Right;
         info.Controls.Add(identityText, 0, 0);
+        info.ColumnCount = 3;
+        info.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         info.Controls.Add(radioBadge, 1, 0);
+        info.Controls.Add(renew, 2, 0);
+        renew.Anchor = AnchorStyles.Right;
         identity.Controls.Add(info, 1, 0);
         Add(connection, identity, bottom: 12);
         // Inset the opaque rows past the card corners. Keep 64/48/48 logical pixels including the ends.
@@ -183,9 +191,6 @@ internal sealed class SharingWindow : Form
         actions.Controls.Add(secondary, 1, 0);
         Add(connection, actions);
         Add(page, connection);
-        Add(page, renew);
-        renew.Anchor = AnchorStyles.Right;
-        renew.Margin = new Padding(0, LogicalToDeviceUnits(6), 0, 0);
         renew.Click += (_, _) => Run(() =>
         {
             notice = null;
@@ -214,12 +219,17 @@ internal sealed class SharingWindow : Form
             if (!Visible)
             {
                 motionTimer.Stop();
+                entrance.Reset();
                 confirmingChange = false;
                 discovery.Stop();
                 ScheduleMemoryTrim();
             }
             else if (!HasTarget() && pairing is null && session is null) discovery.Start();
-            if (Visible) Run(RefreshState);
+            if (Visible)
+            {
+                fitPending = true;
+                Run(RefreshState);
+            }
             else SyncTimer(showRoutes: false);
         };
         timer.Tick += (_, _) =>
@@ -457,90 +467,66 @@ internal sealed class SharingWindow : Form
 
     internal void ShowAnimated()
     {
-        motionTimer.Stop();
         LastShownTick = Environment.TickCount64;
-        Run(RefreshState);
-        var target = ComputeTargetBounds();
-        if (target.IsEmpty) target = Bounds;
-        if (!UiMotion.Enabled)
+        if (!Visible)
         {
-            Bounds = target;
+            // Hidden WinForms children report Visible=false. Measure on the first
+            // visible layout, before revealing any pixels or starting the clock.
+            bool animateIn = UiMotion.Enabled;
+            Opacity = animateIn ? 0 : 1;
             Show();
-            SetForegroundWindow(Handle);
-            Activate();
-            return;
+            fitPending = true;
+            FitContent();
+            if (animateIn && !targetBounds.IsEmpty)
+            {
+                entrance.Restart();
+                StepWindowMotion();
+                motionTimer.Start();
+            }
+            else Opacity = 1;
         }
-        int slide = LogicalToDeviceUnits(10);
-        motionFrom = new Rectangle(target.X, target.Y + (alignTop ? -slide : slide), target.Width, target.Height);
-        motionTo = target;
-        motionDurationMs = 160;
-        motionStartMs = Environment.TickCount64;
-        Bounds = motionFrom;
-        Show();
         SetForegroundWindow(Handle);
         Activate();
-        motionTimer.Start();
-    }
-
-    private Rectangle ComputeTargetBounds()
-    {
-        if (workArea.IsEmpty) return Rectangle.Empty;
-        int margin = LogicalToDeviceUnits(16);
-        int width = Math.Min(LogicalToDeviceUnits(PopupWidth), workArea.Width - margin);
-        int maxHeight = workArea.Height - margin;
-        if (width <= 0 || maxHeight <= 0) return Rectangle.Empty;
-        WrapText(page, width - page.Padding.Horizontal);
-        int desiredHeight = page.GetPreferredSize(new Size(width, 0)).Height;
-        if (desiredHeight > maxHeight)
-        {
-            WrapText(page, width - page.Padding.Horizontal - SystemInformation.VerticalScrollBarWidth);
-            desiredHeight = page.GetPreferredSize(new Size(width - SystemInformation.VerticalScrollBarWidth, 0)).Height;
-        }
-        return Placement(new Size(width, Math.Min(desiredHeight, maxHeight)));
     }
 
     private void FitContent()
     {
         if (!fitPending || workArea.IsEmpty || !Visible) return;
-        var bounds = ComputeTargetBounds();
-        if (bounds.IsEmpty) return;
+        int margin = LogicalToDeviceUnits(16);
+        int width = Math.Min(LogicalToDeviceUnits(PopupWidth), workArea.Width - margin);
+        int maxHeight = workArea.Height - margin;
+        if (width <= 0 || maxHeight <= 0) return;
+        WrapText(page, width - page.Padding.Horizontal);
+        int desired = page.GetPreferredSize(new Size(width, 0)).Height;
+        // Only a genuinely short display needs scrolling. Never lay out a full
+        // page against an intermediate animated height.
+        bool overflow = desired > maxHeight;
+        if (overflow)
+            WrapText(page, width - page.Padding.Horizontal - SystemInformation.VerticalScrollBarWidth);
+        if (viewport.AutoScroll && !overflow) viewport.AutoScroll = false;
+        targetBounds = Placement(new Size(width, Math.Min(desired, maxHeight)));
+        if (entrance.IsRunning) StepWindowMotion();
+        else if (Bounds != targetBounds) Bounds = targetBounds;
+        if (!viewport.AutoScroll && overflow) viewport.AutoScroll = true;
         fitPending = false;
-        if (Bounds == bounds) return;
-        if (motionTimer.Enabled && Environment.TickCount64 - LastShownTick < 180)
-        {
-            motionTo = bounds;
-            return;
-        }
-        if (UiMotion.Enabled && Bounds.Width == bounds.Width && Math.Abs(Bounds.Height - bounds.Height) > 1)
-        {
-            motionFrom = Bounds;
-            motionTo = bounds;
-            motionDurationMs = 150;
-            motionStartMs = Environment.TickCount64;
-            if (!motionTimer.Enabled) motionTimer.Start();
-            return;
-        }
-        Bounds = bounds;
     }
 
     private void StepWindowMotion()
     {
         if (!Visible || IsDisposed) { motionTimer.Stop(); return; }
-        float raw = motionDurationMs <= 0 ? 1f : (float)(Environment.TickCount64 - motionStartMs) / motionDurationMs;
-        float ease = UiMotion.EaseOutCubic(raw);
-        int y = (int)MathF.Round(motionFrom.Y + (motionTo.Y - motionFrom.Y) * ease);
-        int h = (int)MathF.Round(motionFrom.Height + (motionTo.Height - motionFrom.Height) * ease);
-        if (IsHandleCreated)
-            SetWindowPos(Handle, 0, motionTo.X, y, motionTo.Width, h, 0x0014); // SWP_NOZORDER | SWP_NOACTIVATE
-        if (raw >= 1f)
+        float t = (float)entrance.Elapsed.TotalMilliseconds / 180f;
+        float eased = UiMotion.EaseOutCubic(t);
+        int offset = (int)MathF.Round(LogicalToDeviceUnits(8) * (1 - eased));
+        var position = targetBounds;
+        position.Offset(0, alignTop ? -offset : offset);
+        if (Bounds != position) Bounds = position;
+        Opacity = eased;
+        if (t >= 1)
         {
             motionTimer.Stop();
-            Bounds = motionTo;
+            entrance.Reset();
         }
     }
-
-    [DllImport("user32.dll")]
-    private static extern bool SetWindowPos(nint hwnd, nint after, int x, int y, int w, int h, int flags);
 
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(nint hWnd);
@@ -621,7 +607,7 @@ internal sealed class SharingWindow : Form
         session = id;
         sessionReadySignaled = false;
         signalStep = 0;
-        animate = SystemInformation.UIEffectsEnabled && SystemInformation.IsMenuAnimationEnabled;
+        animate = UiMotion.Enabled;
         failedSession = false;
         stopping = false;
         reconnecting = reconnect;
@@ -776,7 +762,8 @@ internal sealed class SharingWindow : Form
         pinField.Visible = waitingForPin;
         if (focusPin) pin.Focus();
         renew.Visible = !confirmingChange && paired && !needsPairing && session is null && pairing is null && !grant.Preparing;
-        secondary.Visible = session is null && (!grant.Preparing || pairing is not null);
+        secondary.Visible = session is null;
+        secondary.Enabled = !grant.Preparing || pairing is not null;
         secondary.Text = confirmingChange ? "取消" : pairing is not null ? "取消配对" : known ? "更换手机" : "重新搜索";
         share.Visible = !selecting || nearby.Item1.Length > 0;
         share.Enabled = session is not null ? !stopping : pairing is not null ? waitingForPin :
@@ -788,6 +775,8 @@ internal sealed class SharingWindow : Form
         SignalReading badge = default;
         activity = Traffic.None;
         string routePreference = "auto";
+        string? wifiHint = null;
+        bool mobile = false;
         Color statusColor = theme.Muted;
         share.Tone = confirmingChange ? ButtonTone.Danger : session.HasValue ? ButtonTone.StopAction :
             driverNeeded && !share.Enabled ? ButtonTone.Secondary : ButtonTone.Primary;
@@ -829,6 +818,7 @@ internal sealed class SharingWindow : Form
                 _ => "正在检查网络"
             };
             var frame = SignalFrame.ForSession(ready, cleaning, activeNetwork, signal, signalStep, animate);
+            mobile = frame.ShowOnTaskbar;
             if (showRoutes)
             {
                 badge = signal;
@@ -857,14 +847,17 @@ internal sealed class SharingWindow : Form
                     "adapter" => "正在配置网络",
                     _ => reconnecting ? "正在重新连接" : "正在连接"
                 };
-            detail.Text = notice ?? (showRoutes ? Value(status, "selectionReason") switch
+            wifiHint = showRoutes ? Value(status, "selectionReason") switch
             {
-                "wifi-recovering" => "正在恢复 Wi-Fi",
-                "wifi-limited" or "checking-wifi" => "Wi-Fi 连接受限",
-                _ => ""
-            } : "");
+                "wifi-recovering" => "正在恢复",
+                "checking-wifi" => "正在检查",
+                "wifi-limited" => "连接受限",
+                _ => !lastWifiConnected ? "未连接" : null
+            } : null;
+            detail.Text = notice ?? "";
             string trayText = showRoutes ? readyText : state.Text;
-            UpdateTray(frame, showRoutes && signal.Bars is int bars ? $"{trayText}  信号 {bars} 格" : trayText);
+            UpdateTray(frame with { Activity = activity },
+                showRoutes && signal.Bars is int bars ? $"{trayText}  信号 {bars} 格" : trayText);
         }
         else if (pairing is not null)
         {
@@ -895,17 +888,22 @@ internal sealed class SharingWindow : Form
                 !known && backgroundAccountCandidate is not null ? "已发现同账号手机" : "未连接";
             UpdateTray(default, idleTray);
         }
-        routes.Visible = showRoutes;
-        if (showRoutes)
+        // Keep one stable card for the whole paired lifecycle. A disabled row
+        // cannot submit a route change before the engine acknowledges readiness.
+        bool keepCard = showRoutes || session.HasValue ||
+            (paired && !needsPairing && !driverNeeded && pairing is null && !confirmingChange);
+        routes.Visible = keepCard;
+        if (keepCard)
         {
             foreach (RouteOption option in routes.Controls)
             {
-                option.Enabled = option.Route != "wifi" || lastWifiConnected;
-                option.Checked = routePreference == option.Route;
+                option.Enabled = showRoutes && (option.Route != "wifi" || lastWifiConnected);
+                option.Checked = showRoutes && routePreference == option.Route;
+                if (option.Route == "wifi") option.Text = wifiHint is null ? "Wi-Fi" : "Wi-Fi " + wifiHint;
             }
         }
         phoneIcon.SetConnectionState(isConnected: showRoutes, isConnecting: session.HasValue && !showRoutes && !stopping);
-        radioBadge.UpdateSignal(badge, activity);
+        radioBadge.UpdateSignal(badge, mobile, activity);
         SyncTimer(showRoutes);
         state.ForeColor = statusColor;
         detail.Visible = detail.Text.Length > 0;
@@ -1179,9 +1177,9 @@ internal sealed class SharingWindow : Form
         foreach (Control control in parent.Controls)
         {
             int available = width;
-            if (parent.ColumnCount == 2 && parent.GetColumn(control) == 0 &&
-                parent.GetControlFromPosition(1, 0) is RadioBadge { Visible: true } badge)
-                available -= badge.Width;
+            if (parent.ColumnCount == 3 && parent.GetColumn(control) == 0)
+                foreach (Control trailing in parent.Controls)
+                    if (trailing.Visible && parent.GetColumn(trailing) > 0) available -= trailing.Width;
             if (parent.ColumnCount == 2 && parent.GetColumn(control) == 1 && parent.ColumnStyles[0].SizeType == SizeType.Absolute)
                 available -= (int)parent.ColumnStyles[0].Width;
             if (control is TableLayoutPanel nested) WrapText(nested, available - nested.Padding.Horizontal);

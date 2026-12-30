@@ -17,7 +17,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/account/HmsDiscovery/HmsDiscovery.csproj" />
-    <EmbeddedResource Include="Assets/*.ico" />
+    <EmbeddedResource Include="Assets/communicationshare.ico" />
     <EmbeddedResource Include="Assets/*.png" />
     <ProjectReference Include="../Pairing/HwCommShare.Independent.csproj" />
     <ProjectReference Include="../RawIp/CommShare.RawIp.csproj" />

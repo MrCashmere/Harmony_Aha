@@ -20,8 +20,8 @@ internal sealed class ShellIndicator : IDisposable
     private int transientEmptyCount;
     private Color backColor;
     private SignalFrame frame;
-    private Icon? icon;
-    private (int Level, string? Radio, bool Light, int Size) cached;
+    private readonly SignalArtwork artwork = new();
+    private SignalFrame rendered;
 
     internal bool Visible { get; private set; }
     internal Rectangle Bounds { get; private set; }
@@ -137,15 +137,7 @@ internal sealed class ShellIndicator : IDisposable
             backColor = sampled;
             needRepaint = true;
         }
-        var key = (frame.Bars ?? 0, frame.Radio, light, area.Width);
-        if (icon is null || cached != key)
-        {
-            var next = SignalIcon.Load(light, key.Item1, frame.Radio, area.Size);
-            icon?.Dispose();
-            icon = next;
-            cached = key;
-            needRepaint = true;
-        }
+        needRepaint |= frame != rendered;
 
         Point clientPt = new(area.X, area.Y);
         if (!ScreenToClient(tray, ref clientPt)) { HideWindow(); return; }
@@ -175,9 +167,11 @@ internal sealed class ShellIndicator : IDisposable
             using (var g = Graphics.FromImage(surface))
             {
                 g.Clear(Color.FromArgb(255, sampled.R, sampled.G, sampled.B));
-                if (icon is not null) g.DrawIcon(icon, new Rectangle(0, 0, area.Width, area.Height));
+                artwork.Draw(g, new Rectangle(Point.Empty, area.Size), light ? Color.Black : Color.White,
+                    frame.Bars ?? 0, frame.Radio, frame.ShowOnTaskbar, frame.Activity);
             }
             PushLayeredBitmap(handle, surface, dst);
+            rendered = frame;
         }
 
         Bounds = area;
@@ -234,8 +228,7 @@ internal sealed class ShellIndicator : IDisposable
         disposed = true;
         refresh.Dispose();
         HideAndDestroy();
-        icon?.Dispose();
-        icon = null;
+        artwork.Dispose();
     }
 
     [StructLayout(LayoutKind.Sequential)] private struct NativePoint { public int X, Y; }

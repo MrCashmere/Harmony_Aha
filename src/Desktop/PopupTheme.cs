@@ -8,7 +8,12 @@ internal enum ButtonTone { Primary, Secondary, StopAction, Danger }
 
 internal static class UiMotion
 {
-    internal static bool Enabled => SystemInformation.UIEffectsEnabled;
+    private const uint GetClientAreaAnimation = 0x1042;
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "SystemParametersInfoW")]
+    private static extern bool SystemParametersInfo(uint action, uint parameter, out int value, uint flags);
+
+    internal static bool Enabled => SystemInformation.UIEffectsEnabled &&
+        SystemParametersInfo(GetClientAreaAnimation, 0, out int animate, 0) && animate != 0;
 
     internal static float EaseOutCubic(float t)
     {

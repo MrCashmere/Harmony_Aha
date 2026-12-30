@@ -11,7 +11,7 @@ internal static class PopupChecks
     [STAThread]
     private static void Main(string[] args)
     {
-        if (args is ["--verify-taskbar"])
+        if (args is ["--verify-taskbar"] or ["--verify-taskbar", _])
         {
             ApplicationConfiguration.Initialize();
             if (!ShellLayout.IsNetworkGlyph('\uEC3F') || !ShellLayout.IsNetworkGlyph('\uE839') ||
@@ -20,8 +20,21 @@ internal static class PopupChecks
                 throw new Exception("ShellLayout.IsNetworkGlyph classification failed.");
             var area = ShellLayout.FindNetwork();
             if (area.IsEmpty) throw new Exception("ShellLayout.FindNetwork returned empty bounds on live taskbar.");
+            void SaveGlyph(string name)
+            {
+                if (args.Length < 2) return;
+                Directory.CreateDirectory(args[1]);
+                using var pixels = new Bitmap(area.Width, area.Height);
+                using (var g = Graphics.FromImage(pixels))
+                    g.CopyFromScreen(area.Location, Point.Empty, area.Size);
+                pixels.Save(Path.Combine(args[1], name + ".png"));
+            }
+            var center = new Point(area.Left + area.Width / 2, area.Top + area.Height / 2);
+            nint originalTarget = WindowFromPoint(center);
+            SaveGlyph("native");
             using var indicator = new ShellIndicator();
-            indicator.UpdateSignal(SignalFrame.ForSession(true, false, "phone", new(4, -60, "5G"), 0, false));
+            var phone = SignalFrame.ForSession(true, false, "phone", new(4, -60, "5G"), 0, false);
+            indicator.UpdateSignal(phone);
             var wait = System.Diagnostics.Stopwatch.StartNew();
             while (!indicator.Visible && wait.Elapsed < TimeSpan.FromSeconds(3))
             {
@@ -32,21 +45,19 @@ internal static class PopupChecks
             var actual = indicator.Bounds;
             if (!visible || actual != area)
                 throw new Exception($"ShellIndicator failed to present over taskbar glyph: visible={visible} actual={actual} expected={area}");
-            // Simulate taskbar hover/click raise and verify indicator remains visible over the tray glyph.
-            nint tray = ShellLayout.FindWindow("Shell_TrayWnd", null);
-            SetWindowPos(tray, -1, 0, 0, 0, 0, 0x0013); // HWND_TOPMOST | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE
-            var zWait = System.Diagnostics.Stopwatch.StartNew();
-            while (zWait.Elapsed < TimeSpan.FromMilliseconds(400))
+            foreach (Traffic traffic in new[] { Traffic.None, Traffic.Upload, Traffic.Download, Traffic.Upload | Traffic.Download })
             {
-                Application.DoEvents();
-                Thread.Sleep(25);
+                indicator.UpdateSignal(phone with { Activity = traffic });
+                Pump(360);
+                if (!indicator.Visible || indicator.Bounds != area || WindowFromPoint(center) != originalTarget)
+                    throw new Exception($"Unexpected position or hit target during {traffic}.");
+                SaveGlyph($"mobile-{(byte)traffic}");
             }
-            if (!indicator.Visible)
-                throw new Exception("ShellIndicator failed to remain visible after taskbar raise.");
             indicator.UpdateSignal(SignalFrame.ForSession(true, false, "wifi", new(4, -60, "5G"), 0, false));
-            Application.DoEvents();
+            Present();
             if (indicator.Visible) throw new Exception("ShellIndicator did not hide when switching back to Wi-Fi.");
-            Console.WriteLine($"Taskbar overlay live verification passed: area={area} shownOnPhone=true stayedAboveTray=true hiddenOnWifi=true");
+            SaveGlyph("restored");
+            Console.WriteLine($"Taskbar glyph verified: area={area} fourStates=true nativeHitTarget=true hiddenOnWifi=true");
             return;
         }
         if (args is ["--account-scan"])
@@ -72,6 +83,14 @@ internal static class PopupChecks
         {
             ApplicationConfiguration.Initialize();
             Directory.CreateDirectory(outDir);
+            using (var tray = SignalArtwork.TrayIcon(SystemInformation.SmallIconSize))
+            using (var image = tray.ToBitmap())
+            {
+                var blue = image.GetPixel(image.Width / 2, image.Height / 8);
+                if (blue.B < 175 || blue.B - blue.R < 80)
+                    throw new Exception("Expected the blue communication sharing tray icon.");
+                image.Save(Path.Combine(outDir, "tray.png"), System.Drawing.Imaging.ImageFormat.Png);
+            }
             var captureRoot = ProductStorage.Pairing;
             try
             {
@@ -144,6 +163,7 @@ internal static class PopupChecks
             }
             return;
         }
+        if (args is ["--check-motion-96", _]) Application.SetHighDpiMode(HighDpiMode.DpiUnaware);
         ApplicationConfiguration.Initialize();
         var root = ProductStorage.Pairing;
         try
@@ -157,6 +177,11 @@ internal static class PopupChecks
             if (args is ["--check-wake"])
             {
                 WakeChecks.Run(popup);
+                return;
+            }
+            if (args is ["--check-motion" or "--check-motion-96" or "--record-motion", var folder])
+            {
+                CheckMotion(popup, folder, args[0]);
                 return;
             }
             popup.ConnectSavedPhoneAsync().GetAwaiter().GetResult();
@@ -180,6 +205,96 @@ internal static class PopupChecks
             foreach (string file in Directory.EnumerateFiles(root)) File.Delete(file);
             Directory.Delete(root);
         }
+    }
+
+    private static void CheckMotion(SharingWindow popup, string folder, string mode)
+    {
+        bool record = mode == "--record-motion";
+        Directory.CreateDirectory(folder);
+        SharingGrant.DelayConnection = true;
+        SignalFrame latest = default;
+        popup.TrayStatusChanged += (next, _) => latest = next;
+        popup.ApplyTheme(PopupTheme.Light);
+        popup.FitTo(Screen.PrimaryScreen!.WorkingArea);
+        var viewport = (ScrollableControl)popup.Controls[0];
+        var trace = new List<string> { "timeMs,stage,x,y,width,height,scroll,contentWidth,contentHeight" };
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var sizes = new HashSet<Size>();
+        var routeBounds = new HashSet<Rectangle>();
+        int scrolled = 0, shifted = 0;
+        Point? anchor = null;
+        var card = Descendants(popup).OfType<SurfaceCard>().Single();
+        if (record) Directory.CreateDirectory(Path.Combine(folder, "frames"));
+        void Sample(string phase, int duration)
+        {
+            long end = clock.ElapsedMilliseconds + (record ? Math.Max(duration, 520) : duration);
+            do
+            {
+                Application.DoEvents();
+                DwmFlush();
+                var content = viewport.Controls[0].Size;
+                bool scroll = viewport.VerticalScroll.Visible || viewport.HorizontalScroll.Visible ||
+                    (GetWindowLong(viewport.Handle, -16) & 0x00300000) != 0;
+                if (scroll) scrolled++;
+                sizes.Add(popup.Size);
+                routeBounds.Add(popup.RectangleToClient(card.RectangleToScreen(card.ClientRectangle)));
+                if (anchor.HasValue && popup.Location != anchor.Value) shifted++;
+                trace.Add($"{clock.ElapsedMilliseconds},{phase},{popup.Left},{popup.Top},{popup.Width},{popup.Height},{scroll},{content.Width},{content.Height}");
+                if (record && popup.Opacity == 1 && phase != "open")
+                    CaptureWindow(popup, Path.Combine(folder, "frames", $"{trace.Count - 1:D4}.bmp"));
+                else Thread.Sleep(3);
+            } while (clock.ElapsedMilliseconds < end);
+            // A DPI-unaware process gets virtualized window coordinates, while
+            // CopyFromScreen reads physical pixels. Only record at native DPI.
+            if (mode != "--check-motion-96" && Application.HighDpiMode == HighDpiMode.PerMonitorV2)
+                CaptureWindow(popup, Path.Combine(folder, phase + ".png"));
+            var name = Descendants(popup).OfType<Label>().Single(x => x.Text == "华为手机");
+            if (!name.Visible || name.Height < name.Font.Height || name.Width < name.PreferredWidth)
+                throw new Exception($"Phone name clipped during {phase}: {name.Size}");
+        }
+        popup.ShowAnimated();
+        Sample("open", 350);
+        anchor = popup.Location;
+        if (card.Controls.OfType<RouteOption>().Any(x => x.Enabled))
+            throw new Exception("Paired but idle rows must not send route requests.");
+        if (record) Sample("idle", 550);
+        FindButton(popup, "开始共享").PerformClick();
+        Sample("connect", 255);
+        foreach (var stage in new[] { "authentication", "direct-wait", "phone-join", "verify-dns" })
+        {
+            SharingGrant.Progress(stage);
+            Sample(stage, 190);
+        }
+        SharingGrant.WriteStatus("auto", "checking-wifi");
+        Sample("checking", 270);
+        SharingGrant.WriteStatus("auto");
+        Sample("ready", 310);
+        SharingGrant.WriteStatus("wifi");
+        Sample("wifi", 235);
+        if (latest.ShowOnTaskbar || latest.Network != "wifi") throw new Exception("Wi-Fi slot not restored.");
+        SharingGrant.WriteStatus("phone");
+        Sample("phone", 235);
+        SharingGrant.AdvanceCounters();
+        Sample("bidirectional", 260);
+        if (!latest.ShowOnTaskbar || latest.Activity != (Traffic.Upload | Traffic.Download))
+            throw new Exception("Activity-only updates must reach the original network slot.");
+        FindButton(popup, "停止共享").PerformClick();
+        Sample("stopping", 230);
+        SharingGrant.Finish();
+        Sample("stopped", 300);
+        File.WriteAllLines(Path.Combine(folder, "frames.csv"), trace);
+        Console.WriteLine($"DPI={popup.DeviceDpi}, frames={trace.Count-1}, sizes={sizes.Count}, scrolled={scrolled}, movedAfterOpen={shifted}");
+        if (sizes.Count != 1 || routeBounds.Count != 1 || scrolled != 0 || shifted != 0 || popup.IsSessionActive)
+            throw new Exception("The paired popup must remain stationary and scrollbar-free throughout connection.");
+        // An interrupted entrance must not leave the next popup translucent.
+        popup.Hide();
+        popup.ShowAnimated();
+        Pump(35);
+        popup.Hide();
+        popup.ShowAnimated();
+        Pump(250);
+        if (popup.Opacity != 1 || popup.Location != anchor || popup.Size != sizes.Single())
+            throw new Exception("Interrupted entrance did not settle at the intended position.");
     }
 
     private static IEnumerable<Control> Descendants(Control root)
@@ -216,13 +331,20 @@ internal static class PopupChecks
 
     private static void CaptureWindow(SharingWindow popup, string path)
     {
+        if (Application.HighDpiMode != HighDpiMode.PerMonitorV2 || !popup.Visible || popup.Opacity < 1)
+            throw new InvalidOperationException("Screenshot requires an opaque native-DPI popup.");
         var screen = SystemInformation.VirtualScreen;
         var rect = popup.Bounds;
         rect.Intersect(screen);
+        int inset = popup.LogicalToDeviceUnits(10);
+        foreach (int x in new[] { rect.Left + inset, rect.Right - inset })
+        foreach (int y in new[] { rect.Top + inset, rect.Bottom - inset })
+            if (GetAncestor(WindowFromPoint(new Point(x, y)), 2) != popup.Handle)
+                throw new InvalidOperationException("The popup must be fully visible before capture.");
         using var bmp = new Bitmap(rect.Width, rect.Height);
         using (var g = Graphics.FromImage(bmp))
             g.CopyFromScreen(rect.Location, Point.Empty, rect.Size);
-        bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+        bmp.Save(path, path.EndsWith(".bmp") ? System.Drawing.Imaging.ImageFormat.Bmp : System.Drawing.Imaging.ImageFormat.Png);
     }
 
     private static void Present()
@@ -261,7 +383,6 @@ internal static class PopupChecks
 
     [DllImport("user32.dll")] private static extern int GetWindowLong(nint hwnd, int index);
     [DllImport("user32.dll")] private static extern int SetWindowLong(nint hwnd, int index, int value);
-    [DllImport("user32.dll")] private static extern bool SetWindowPos(nint hwnd, nint after, int x, int y, int w, int h, int flags);
     [DllImport("user32.dll")] private static extern nint WindowFromPoint(Point point);
     [DllImport("user32.dll")] private static extern nint GetAncestor(nint hwnd, uint flags);
     [DllImport("dwmapi.dll")] private static extern int DwmFlush();
