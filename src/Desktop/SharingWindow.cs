@@ -454,11 +454,11 @@ internal sealed class SharingWindow : Form
         {
             await NpcapSetup.InstallAsync(this, text => driverHint.Text = text, lifetime.Token);
         }
-        catch (Win32Exception ex) when (ex.NativeErrorCode == 1223) { driverHint.Text = "已取消安装"; }
-        catch (OperationCanceledException) { if (!IsDisposed) driverHint.Text = "下载已取消或超时，请重试。"; }
-        catch (InvalidDataException) { driverHint.Text = "安装包校验失败，请从 npcap.com 下载安装。"; }
+        catch (Win32Exception ex) when (ex.NativeErrorCode == 1223) { driverHint.Text = DriverText.Current.Cancelled; }
+        catch (OperationCanceledException) { if (!IsDisposed) driverHint.Text = DriverText.Current.Timeout; }
+        catch (InvalidDataException) { driverHint.Text = DriverText.Current.Invalid; }
         catch (Exception ex) when (ex is HttpRequestException or IOException or Win32Exception or UnauthorizedAccessException)
-        { driverHint.Text = "无法安装，请重试或从 npcap.com 下载安装。"; }
+        { driverHint.Text = DriverText.Current.Failed; }
         finally
         {
             OwnsDialog = installingDriver = false;

@@ -173,6 +173,11 @@ internal static partial class PopupChecks
         if (args is ["--check-motion-96" or "--check-discovery-96" or "--check-menu-96", _])
             Application.SetHighDpiMode(HighDpiMode.DpiUnaware);
         ApplicationConfiguration.Initialize();
+        if (args is ["--check-driver", var preview])
+        {
+            CheckDriverDialog(preview);
+            return;
+        }
         if (args is ["--check-menu" or "--check-menu-96", var directory])
         {
             CheckTrayMenu(directory);

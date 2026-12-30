@@ -8,7 +8,7 @@
 
 从[发布页](https://github.com/flypigJ/commshare/releases/latest)下载 `CommShare.exe` 即可。文件里已包含 .NET 运行时和 Wintun。第一次打开时，程序会把运行文件解到当前用户的缓存目录，下载目录里仍然只有一个 EXE。
 
-共享网络还需要 [Npcap](https://npcap.com/#download) 驱动。已安装的可以继续用。点 **安装 Npcap** → **下载并安装** 后，CommShare 会从官网下载并校验安装包。下载或校验失败时，请从官网手动安装，再打开面板。使用限制见 [Npcap 许可](https://github.com/nmap/npcap/blob/master/LICENSE)。
+共享网络还需要 [Npcap](https://npcap.com/#download) 驱动。已安装的可以继续用。点 **安装 Npcap** 后，系统确认框会跟随 Windows 显示语言，支持简体中文、繁体中文和英文。选择 **下载并安装** 后，CommShare 会从官网下载并校验安装包。下载或校验失败时，请从官网手动安装，再打开面板。使用限制见 [Npcap 许可](https://github.com/nmap/npcap/blob/master/LICENSE)。
 
 ### 怎样更新？需要重新配对吗？
 

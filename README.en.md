@@ -14,7 +14,7 @@ Use your Huawei phone’s mobile data on a Windows PC without turning on the pho
 Your Huawei phone must support 通信共享 (communication sharing). You’ll need Bluetooth, Wi-Fi Direct and an x64 PC running Windows 10 (version 2004 or later) or Windows 11. The app is in Chinese.
 
 1. Turn on Bluetooth on both devices. On the phone, enable Wi-Fi, mobile data and 通信共享, then open Bluetooth settings. CommShare tries to turn on the PC’s Wi-Fi when searching for or connecting to a phone.
-2. Double-click `CommShare.exe`. If you see **安装 Npcap** (Install Npcap), click it, choose **下载并安装** (Download and install) and follow the setup wizard.
+2. Double-click `CommShare.exe`. If you see **安装 Npcap** (Install Npcap), click it, choose **Download and install** and follow the setup wizard.
 3. On the PC, select your phone and click **配对** (Pair). Confirm on your phone, enter the six-digit code on the PC and click **确认配对** (Confirm pairing).
 4. Click **开始共享** (Start sharing). If Windows asks for administrator approval, use the account you’re signed in to.
 
