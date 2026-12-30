@@ -12,10 +12,11 @@ internal sealed class SharingWindow : Form
     private const int PopupWidth = 316;
     private const string BluetoothBusy = "蓝牙通道被占用，请重开手机蓝牙";
     private PopupTheme theme = PopupTheme.Current;
-    private readonly SurfaceCard connection = new();
+    private readonly TableLayoutPanel connection = Stack(0);
     private readonly DeviceAvatar phoneIcon = new(phone: true, logicalSize: 42);
-    private readonly DeviceAvatar computerIcon = new(phone: false, logicalSize: 28);
-    private readonly Label model = TextLabel("", 8);
+    private readonly DeviceAvatar computerIcon = new(phone: false, logicalSize: 21);
+    private readonly Label computerName = TextLabel("我的电脑", 9);
+    private readonly ToolTip computerInfo = new();
     private readonly Panel pinField = new() { TabStop = false };
     private bool confirmingChange;
     private readonly Label phone = TextLabel("", 10.5f, true);
@@ -29,9 +30,10 @@ internal sealed class SharingWindow : Form
     private readonly CapsuleButton installDriver = new("安装 Npcap", ButtonTone.Primary);
     private readonly CancellationTokenSource lifetime = new();
     private bool installingDriver;
-    private readonly RouteStrip routes = new();
+    private readonly SurfaceCard routes = new();
+    private readonly MobileTraffic traffic = new();
+    private Traffic activity;
     private readonly ActionChip renew = new("重新配对");
-    private readonly ActionChip autoRoute = new("恢复自动") { Visible = false };
     private readonly ComboBox devices = new() { FlatStyle = FlatStyle.Flat, DrawMode = DrawMode.OwnerDrawFixed, DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "附近的华为手机" };
     private readonly TextBox pin = new() { MaxLength = 6, UseSystemPasswordChar = true, AccessibleName = "六位配对码" };
     private readonly CapsuleButton share = new("配对", ButtonTone.Primary);
@@ -103,36 +105,46 @@ internal sealed class SharingWindow : Form
         page.Layout += (_, _) => fitPending = true;
         viewport.Controls.Add(page);
         Controls.Add(viewport);
-        page.Padding = new Padding(LogicalToDeviceUnits(14));
-        var title = TextLabel("通信共享", 11.5f, true);
-        Add(page, title);
-        title.Margin = new Padding(LogicalToDeviceUnits(2), 0, 0, LogicalToDeviceUnits(10));
+        page.Padding = new Padding(LogicalToDeviceUnits(16));
+        var header = Row(SizeType.Percent, 100, SizeType.AutoSize, 0);
+        var title = TextLabel("通信共享", 15f, true);
+        title.Anchor = AnchorStyles.Left;
+        var computer = WindowsDeviceInfo.Read();
+        string model = computer.MarketingName ?? $"{computer.Manufacturer} {computer.Model}";
+        string description = $"{DisplayName(computer.Name)}\n{DisplayName(model)}".Trim();
+        computerName.AccessibleDescription = description;
+        computerInfo.SetToolTip(computerName, description);
+        computerInfo.SetToolTip(computerIcon, description);
+        computerName.Anchor = AnchorStyles.Left;
+        var device = Row(SizeType.Absolute, LogicalToDeviceUnits(26), SizeType.AutoSize, 0);
+        device.Anchor = AnchorStyles.Right;
+        device.Controls.Add(computerIcon, 0, 0);
+        device.Controls.Add(computerName, 1, 0);
+        header.Controls.Add(title, 0, 0);
+        header.Controls.Add(device, 1, 0);
+        Add(page, header, bottom: 12);
         Add(page, driverHint, bottom: 6);
         Add(page, installDriver, bottom: 12);
         installDriver.Height = LogicalToDeviceUnits(36);
         installDriver.Click += async (_, _) => await InstallDriverAsync();
 
-        connection.Padding = new Padding(LogicalToDeviceUnits(14));
-        connection.CornerRadius = 14;
-        var identity = Row(SizeType.Absolute, LogicalToDeviceUnits(52), SizeType.Percent, 100);
+        var identity = Row(SizeType.Absolute, LogicalToDeviceUnits(54), SizeType.Percent, 100);
         identity.Controls.Add(phoneIcon, 0, 0);
         var identityText = Stack(0);
         identityText.Anchor = AnchorStyles.Left | AnchorStyles.Right;
         Add(identityText, phone, bottom: 3);
-        var statusRow = new FlowLayoutPanel
-        {
-            AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false,
-            Margin = Padding.Empty, Padding = Padding.Empty, BackColor = Color.Transparent
-        };
-        state.Margin = new Padding(0, 0, LogicalToDeviceUnits(6), 0);
-        state.Anchor = AnchorStyles.Left;
-        radioBadge.Anchor = AnchorStyles.Left;
-        statusRow.Controls.Add(state);
-        statusRow.Controls.Add(radioBadge);
-        Add(identityText, statusRow);
-        identity.Controls.Add(identityText, 1, 0);
+        Add(identityText, state);
+        var info = Row(SizeType.Percent, 100, SizeType.AutoSize, 0);
+        info.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+        info.Controls.Add(identityText, 0, 0);
+        info.Controls.Add(radioBadge, 1, 0);
+        identity.Controls.Add(info, 1, 0);
         Add(connection, identity, bottom: 12);
-        routes.Height = LogicalToDeviceUnits(38);
+        // Inset the opaque rows past the card corners. Keep 64/48/48 logical pixels including the ends.
+        routes.Padding = new Padding(LogicalToDeviceUnits(8), LogicalToDeviceUnits(6), LogicalToDeviceUnits(8), LogicalToDeviceUnits(6));
+        Add(routes, new RouteOption("auto", "自动切换", SelectOption));
+        Add(routes, new RouteOption("wifi", "Wi-Fi", SelectOption));
+        Add(routes, new RouteOption("phone", "移动数据", SelectOption));
         Add(connection, routes, bottom: 12);
         Add(connection, detail, bottom: 10);
         pin.TextAlign = HorizontalAlignment.Center;
@@ -156,9 +168,9 @@ internal sealed class SharingWindow : Form
         Add(connection, devices, bottom: 10);
         Add(connection, pinField, bottom: 10);
         actions.ColumnCount = 2;
-        actions.MinimumSize = new Size(0, LogicalToDeviceUnits(36));
+        actions.MinimumSize = new Size(0, LogicalToDeviceUnits(40));
         actions.RowCount = 1;
-        actions.RowStyles.Add(new RowStyle(SizeType.Absolute, LogicalToDeviceUnits(36)));
+        actions.RowStyles.Add(new RowStyle(SizeType.Absolute, LogicalToDeviceUnits(40)));
         actions.ColumnStyles.Clear();
         actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         actions.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -166,38 +178,16 @@ internal sealed class SharingWindow : Form
         actions.Controls.Add(share, 0, 0);
         actions.Controls.Add(secondary, 1, 0);
         Add(connection, actions);
-        Add(page, connection, bottom: 10);
-
-        WindowsDeviceInfo computer = WindowsDeviceInfo.Read();
-        var device = Row(SizeType.Absolute, LogicalToDeviceUnits(36), SizeType.Percent, 100);
-        device.Controls.Add(computerIcon, 0, 0);
-        var deviceText = Stack(0);
-        Add(deviceText, TextLabel(DisplayName(computer.Name), 8.25f, true), bottom: 1);
-        model.Text = DisplayName(computer.MarketingName ?? string.Join(" ", new[] { computer.Manufacturer, computer.Model }
-            .OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase)));
-        if (model.Text.Length > 0) Add(deviceText, model);
-        deviceText.Anchor = AnchorStyles.Left | AnchorStyles.Right;
-        device.Controls.Add(deviceText, 1, 0);
-        var footer = Row(SizeType.Percent, 100, SizeType.AutoSize, 0);
-        device.Anchor = AnchorStyles.Left | AnchorStyles.Right;
-        var footerActions = new FlowLayoutPanel
-        {
-            AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false,
-            Anchor = AnchorStyles.Right, Margin = Padding.Empty, Padding = Padding.Empty
-        };
-        footerActions.Controls.Add(renew);
-        footerActions.Controls.Add(autoRoute);
-        footer.Controls.Add(device, 0, 0);
-        footer.Controls.Add(footerActions, 1, 0);
-        Add(page, footer);
+        Add(page, connection);
+        Add(page, renew);
+        renew.Anchor = AnchorStyles.Right;
+        renew.Margin = new Padding(0, LogicalToDeviceUnits(6), 0, 0);
         renew.Click += (_, _) => Run(() =>
         {
             notice = null;
             StartPairing(reuseTarget: true);
             RefreshState();
         });
-        autoRoute.Click += (_, _) => Run(() => SelectRoute("auto"));
-        routes.RouteSelected += target => Run(() => SelectRoute(target));
         motionTimer.Tick += (_, _) => StepWindowMotion();
         AcceptButton = share;
         share.Click += async (_, _) =>
@@ -255,11 +245,11 @@ internal sealed class SharingWindow : Form
         SuspendLayout();
         BackColor = theme.Canvas;
         ForeColor = theme.Text;
-        connection.Theme = theme;
-        detail.ForeColor = model.ForeColor = driverHint.ForeColor = theme.Muted;
+        connection.BackColor = theme.Canvas;
+        detail.ForeColor = computerName.ForeColor = driverHint.ForeColor = theme.Muted;
         phoneIcon.Theme = computerIcon.Theme = theme;
-        radioBadge.Theme = theme;
-        renew.Theme = autoRoute.Theme = theme;
+        radioBadge.ForeColor = theme.Muted;
+        renew.Theme = theme;
         pinField.BackColor = pin.BackColor = devices.BackColor = theme.Secondary;
         pin.ForeColor = devices.ForeColor = theme.Text;
         share.Theme = secondary.Theme = installDriver.Theme = theme;
@@ -284,6 +274,8 @@ internal sealed class SharingWindow : Form
     internal byte QuickTileState => stopping || grant.Preparing ? (byte)0x50 :
         needsPairing || pairing is not null ? (byte)0x60 : failedSession ? (byte)0x70 :
         trayStatus?.Frame.TileState ?? 0;
+
+    internal byte QuickTileWithTraffic => MobileTraffic.Encode(QuickTileState, activity);
 
     internal void StopFromTile()
     {
@@ -400,6 +392,7 @@ internal sealed class SharingWindow : Form
         if (disposing && !IsDisposed)
         {
             lifetime.Cancel();
+            computerInfo.Dispose();
             lifetime.Dispose();
             sessionWatcher?.Dispose();
             sessionWatcher = null;
@@ -590,6 +583,7 @@ internal sealed class SharingWindow : Form
             grant.SetRoutePreference("phone");
         }
         requestedAt = DateTimeOffset.UtcNow;
+        traffic.Reset();
         session = id;
         sessionReadySignaled = false;
         signalStep = 0;
@@ -656,6 +650,8 @@ internal sealed class SharingWindow : Form
         grant.Stop();
         stopping = true;
     }
+
+    private void SelectOption(string target) => Run(() => SelectRoute(target));
 
     private void SelectRoute(string target)
     {
@@ -755,7 +751,8 @@ internal sealed class SharingWindow : Form
             share.Text = pairing is not null ? "确认配对" : needsPairing ? "重新配对" :
                 !paired ? "配对" : grant.Preparing ? "正在准备…" : failedSession ? "重新连接" : "开始共享";
         bool showRoutes = false;
-        string? liveRadio = null;
+        SignalReading badge = default;
+        activity = Traffic.None;
         string routePreference = "auto";
         Color statusColor = theme.Muted;
         share.Tone = confirmingChange ? ButtonTone.Danger : session.HasValue ? ButtonTone.StopAction :
@@ -800,18 +797,18 @@ internal sealed class SharingWindow : Form
             var frame = SignalFrame.ForSession(ready, cleaning, activeNetwork, signal, signalStep, animate);
             if (showRoutes)
             {
-                statusColor = theme.Success;
-                liveRadio = signal.Radio;
+                badge = signal;
                 if (!sessionReadySignaled)
                 {
                     sessionReadySignaled = true;
                     SessionReady?.Invoke();
                 }
             }
-            routes.ShowNetwork(frame);
+            activity = traffic.Observe(frame.ShowOnTaskbar ? status : null, DateTimeOffset.UtcNow);
             share.Text = cleaning || ready ? "停止共享" : "取消连接";
             share.Enabled = !cleaning;
-            state.Text = cleaning ? "正在停止" : ready ? readyText :
+            string computerRoute = activeNetwork == "mixed" ? "电脑使用多个网络" : "电脑" + readyText;
+            state.Text = cleaning ? "正在停止" : ready ? computerRoute :
                 Value(ProductStorage.ReadJson(Path.Combine(ProductStorage.PreparedSession, $"{id:N}.progress.json")), "stage") switch
                 {
                     "direct-wait" => "正在等待 Wi-Fi 直连释放",
@@ -828,13 +825,12 @@ internal sealed class SharingWindow : Form
                 };
             detail.Text = notice ?? (showRoutes ? Value(status, "selectionReason") switch
             {
-                "manual-phone" => "已手动切换至移动数据",
-                "manual-wifi" => "已手动切换至 Wi-Fi",
                 "wifi-recovering" => "正在恢复 Wi-Fi",
                 "wifi-limited" or "checking-wifi" => "Wi-Fi 连接受限",
                 _ => ""
             } : "");
-            UpdateTray(frame, showRoutes && signal.Bars is int bars ? $"{state.Text}  信号 {bars} 格" : state.Text);
+            string trayText = showRoutes ? readyText : state.Text;
+            UpdateTray(frame, showRoutes && signal.Bars is int bars ? $"{trayText}  信号 {bars} 格" : trayText);
         }
         else if (pairing is not null)
         {
@@ -865,11 +861,17 @@ internal sealed class SharingWindow : Form
                 !known && backgroundAccountCandidate is not null ? "已发现同账号手机" : "未连接";
             UpdateTray(default, idleTray);
         }
-        routes.Visible = session.HasValue;
-        routes.Interactive = showRoutes;
+        routes.Visible = showRoutes;
+        if (showRoutes)
+        {
+            foreach (RouteOption option in routes.Controls)
+            {
+                option.Enabled = option.Route != "wifi" || lastWifiConnected;
+                option.Checked = routePreference == option.Route;
+            }
+        }
         phoneIcon.SetConnectionState(isConnected: showRoutes, isConnecting: session.HasValue && !showRoutes && !stopping);
-        radioBadge.SetRadio(liveRadio);
-        autoRoute.Visible = showRoutes && routePreference is "phone" or "wifi";
+        radioBadge.UpdateSignal(badge, activity);
         SyncTimer(showRoutes);
         state.ForeColor = statusColor;
         detail.Visible = detail.Text.Length > 0;
@@ -1142,6 +1144,9 @@ internal sealed class SharingWindow : Form
         foreach (Control control in parent.Controls)
         {
             int available = width;
+            if (parent.ColumnCount == 2 && parent.GetColumn(control) == 0 &&
+                parent.GetControlFromPosition(1, 0) is RadioBadge { Visible: true } badge)
+                available -= badge.Width;
             if (parent.ColumnCount == 2 && parent.GetColumn(control) == 1 && parent.ColumnStyles[0].SizeType == SizeType.Absolute)
                 available -= (int)parent.ColumnStyles[0].Width;
             if (control is TableLayoutPanel nested) WrapText(nested, available - nested.Padding.Horizontal);
@@ -1153,7 +1158,7 @@ internal sealed class SharingWindow : Form
     private static Label TextLabel(string text, float size, bool bold = false) => new()
     {
         Text = text, AutoSize = true, UseMnemonic = false, Margin = Padding.Empty,
-        Font = new Font("Microsoft YaHei UI", size, bold ? FontStyle.Bold : FontStyle.Regular)
+        Font = new Font(PopupTheme.Typeface, size, bold ? FontStyle.Bold : FontStyle.Regular)
     };
 
 }

@@ -55,25 +55,31 @@ internal static class UiMotion
 internal sealed record PopupTheme(
     Color Canvas, Color Card, Color Text, Color Muted, Color Tint, Color Accent,
     Color Primary, Color OnPrimary, Color Secondary, Color Success, Color Warning, Color Danger,
-    bool IsDark, Color Track, Color TrackActive, Color Border, Color AccentBorder,
+    bool IsDark, Color Border,
     Color DangerTint, Color DangerText, Color WindowBorder)
 {
+    internal static readonly string Typeface = ResolveTypeface();
+
+    private static string ResolveTypeface()
+    {
+        using var font = new Font("HarmonyOS Sans SC", 10f);
+        return font.Name == "HarmonyOS Sans SC" ? font.Name : "Microsoft YaHei UI";
+    }
+
     private static Color Rgb(int rgb) => Color.FromArgb(255, Color.FromArgb(rgb));
 
     internal static readonly PopupTheme Light = new(
-        Canvas: Rgb(0xF5F6F8), Card: Color.White, Text: Rgb(0x18191C), Muted: Rgb(0x5F6570),
-        Tint: Rgb(0xE8F1FF), Accent: Rgb(0x005FB8), Primary: Rgb(0x0067C0), OnPrimary: Color.White,
-        Secondary: Rgb(0xF0F2F5), Success: Rgb(0x0F7B4C), Warning: Rgb(0x9D5D00), Danger: Rgb(0xC42B1C),
-        IsDark: false, Track: Rgb(0xECEEF2), TrackActive: Color.White,
-        Border: Color.FromArgb(22, 0, 0, 0), AccentBorder: Color.FromArgb(64, 0, 95, 184),
+        Canvas: Rgb(0xF1F3F5), Card: Color.White, Text: Rgb(0x191919), Muted: Rgb(0x606269),
+        Tint: Rgb(0xDAE6FF), Accent: Rgb(0x0A59F7), Primary: Rgb(0x0A59F7), OnPrimary: Color.White,
+        Secondary: Rgb(0xE4E7EB), Success: Rgb(0x20A85A), Warning: Rgb(0x995100), Danger: Rgb(0xC42B1C),
+        IsDark: false, Border: Color.FromArgb(25, 0, 0, 0),
         DangerTint: Color.FromArgb(26, 196, 43, 28), DangerText: Rgb(0xC42B1C), WindowBorder: Rgb(0xDCDFE4));
 
     internal static readonly PopupTheme Dark = new(
-        Canvas: Rgb(0x1B1C1F), Card: Rgb(0x25272C), Text: Rgb(0xF3F4F6), Muted: Rgb(0x9CA3AF),
-        Tint: Rgb(0x1F3654), Accent: Rgb(0x60CDFF), Primary: Rgb(0x4CC2FF), OnPrimary: Rgb(0x062038),
-        Secondary: Rgb(0x31343B), Success: Rgb(0x57D9A3), Warning: Rgb(0xFBBF24), Danger: Rgb(0xFF7B7B),
-        IsDark: true, Track: Rgb(0x191B1F), TrackActive: Rgb(0x2D3A4B),
-        Border: Color.FromArgb(24, 255, 255, 255), AccentBorder: Color.FromArgb(90, 96, 205, 255),
+        Canvas: Rgb(0x1C1F24), Card: Rgb(0x31353B), Text: Rgb(0xF3F4F6), Muted: Rgb(0xB3B8C2),
+        Tint: Rgb(0x21385C), Accent: Rgb(0x8EB9FF), Primary: Rgb(0x2461DE), OnPrimary: Color.White,
+        Secondary: Rgb(0x32363E), Success: Rgb(0x5CDA91), Warning: Rgb(0xFFBE48), Danger: Rgb(0xFF8283),
+        IsDark: true, Border: Color.FromArgb(32, 255, 255, 255),
         DangerTint: Color.FromArgb(42, 255, 107, 107), DangerText: Rgb(0xFF8B8B), WindowBorder: Rgb(0x363940));
 
     internal static PopupTheme Current => Registry.GetValue(
@@ -111,8 +117,8 @@ internal sealed class CapsuleButton : Button
         FlatAppearance.BorderSize = 0;
         Cursor = Cursors.Hand;
         Dock = DockStyle.Fill;
-        Font = new Font("Microsoft YaHei UI", 9, FontStyle.Bold);
-        MinimumSize = LogicalToDeviceUnits(new Size(84, 36));
+        Font = new Font(PopupTheme.Typeface, 10.5f);
+        MinimumSize = LogicalToDeviceUnits(new Size(84, 40));
         Margin = Padding.Empty;
         DoubleBuffered = true;
         anim.Tick += (_, _) => StepAnimation();
@@ -167,7 +173,7 @@ internal sealed class CapsuleButton : Button
         float pEase = UiMotion.EaseOutCubic(pressAnim);
         int inset = pEase > 0.05f ? Math.Max(1, (int)MathF.Round(LogicalToDeviceUnits(1) * pEase)) : 0;
         var rect = new Rectangle(inset, inset, Math.Max(2, Width - 1 - inset * 2), Math.Max(2, Height - 1 - inset * 2));
-        int corner = Math.Min(LogicalToDeviceUnits(10) * 2, Math.Min(rect.Width, rect.Height));
+        int corner = Math.Min(rect.Width, rect.Height);
         var radius = new Size(corner, corner);
 
         Color baseFill, hoverFill, fg, hoverFg, borderColor;
@@ -190,7 +196,7 @@ internal sealed class CapsuleButton : Button
                 hoverFill = UiMotion.BlendOver(theme.Card, theme.DangerTint);
                 fg = theme.Text;
                 hoverFg = theme.DangerText;
-                borderColor = UiMotion.Lerp(theme.Border, Color.FromArgb(95, theme.DangerText), hEase);
+                borderColor = Color.Transparent;
                 break;
             default: // Secondary
                 baseFill = theme.Secondary;

@@ -241,6 +241,31 @@ if (!frames.Select(x => x.Bars).SequenceEqual(new int?[] {0,1,2,3,4,5,5,0}) ||
     throw new Exception("Animation, cancellation or actual network selection failed.");
 Console.WriteLine("Passed: connecting animation and verified route indicator.");
 
+var activityTracker = new MobileTraffic();
+var stamp = DateTimeOffset.UtcNow;
+Traffic Sample(int second, int up, int down, int delay = 0) =>
+    activityTracker.Observe(System.Text.Json.JsonSerializer.SerializeToElement(new
+    {
+        timeUtc = stamp.AddSeconds(second), nat = new { Outbound = up, Inbound = down }
+    }), stamp.AddSeconds(second + delay));
+if (Sample(0, 5, 10) != Traffic.None || Sample(1, 6, 10) != Traffic.Upload ||
+    Sample(1, 6, 10) != Traffic.Upload || Sample(2, 6, 11) != Traffic.Download ||
+    Sample(3, 7, 12) != (Traffic.Upload | Traffic.Download) || Sample(4, 7, 12) != Traffic.None ||
+    Sample(5, 0, 20) != Traffic.None || Sample(6, 2, 22, 3) != Traffic.None ||
+    Sample(10, 50, 52) != Traffic.None || activityTracker.Observe(null, stamp) != Traffic.None ||
+    Sample(11, 51, 53) != Traffic.None)
+    throw new Exception("Traffic markers used duplicate, reset, stale or missing counters.");
+foreach (byte b in new byte[] { 0, 1, 2, 3, 4, 5 })
+{
+    byte active = (byte)(0x30 | b);
+    if (MobileTraffic.Encode(active, Traffic.Upload) != (0xb0 | b) ||
+        MobileTraffic.Encode(active, Traffic.Download) != (0x38 | b) ||
+        MobileTraffic.Encode(active, Traffic.Upload | Traffic.Download) != (0xb8 | b) ||
+        MobileTraffic.Encode((byte)(0x20 | b), Traffic.Upload | Traffic.Download) != (0x20 | b))
+        throw new Exception("Traffic flags changed tile mode or signal bars.");
+}
+Console.WriteLine("Passed: mobile activity direction, idle, expiry, reset and tile flags.");
+
 using var listener = new TcpListener(IPAddress.Loopback, 0);
 listener.Start();
 using var client = new TcpClient();

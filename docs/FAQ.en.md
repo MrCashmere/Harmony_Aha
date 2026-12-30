@@ -60,7 +60,7 @@ Stop sharing, click **更换手机** (Change phone) → **清除配对** (Clear 
 | Wi-Fi 直连被占用，请结束投屏或热点 (Wi-Fi Direct busy) | Stop wireless casting, hotspots or direct file transfers. Leave Wi-Fi enabled on both devices and click **重新连接** (Reconnect). |
 | 手机未允许共享移动数据 (Sharing denied) | Check WLAN, mobile data and 通信共享 on the phone. Make sure the phone itself can get online using mobile data. |
 | 其他设备正在使用手机热点 (Hotspot in use) | Disconnect the other devices and turn off the phone’s hotspot. |
-| 使用 Wi-Fi (Using Wi-Fi) | The phone is connected but idle. Click **移动数据** (Mobile data), wait for **使用移动数据** (Using mobile data), then try opening a web page. |
+| 电脑使用 Wi-Fi (Using Wi-Fi) | The phone is connected but idle. Click **移动数据** (Mobile data), wait for **电脑使用移动数据** (Using mobile data), then try opening a web page. |
 
 CommShare uses Bluetooth for discovery and authentication, then Wi-Fi Direct to carry IPv4 traffic. A VPN, proxy or IPv6 connection may use a different network from the one shown in the panel.
 

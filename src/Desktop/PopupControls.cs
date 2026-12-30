@@ -20,20 +20,12 @@ internal static class SignalIcon
 internal sealed class SurfaceCard : TableLayoutPanel
 {
     private PopupTheme theme = PopupTheme.Dark;
-    private int cornerRadius = 14;
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal PopupTheme Theme
     {
         get => theme;
         set { theme = value; BackColor = value.Card; Invalidate(); }
-    }
-
-    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
-    internal int CornerRadius
-    {
-        get => cornerRadius;
-        set { cornerRadius = value; Invalidate(); }
     }
 
     internal SurfaceCard()
@@ -51,7 +43,7 @@ internal sealed class SurfaceCard : TableLayoutPanel
     {
         base.OnPaint(e);
         if (Parent is null || Width <= 2 || Height <= 2) return;
-        int d = Math.Min(LogicalToDeviceUnits(cornerRadius * 2), Math.Min(Width, Height) - 1);
+        int d = Math.Min(LogicalToDeviceUnits(32), Math.Min(Width, Height) - 1);
         var bounds = new Rectangle(0, 0, Width - 1, Height - 1);
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         using (var corners = new GraphicsPath(FillMode.Alternate))
@@ -61,67 +53,77 @@ internal sealed class SurfaceCard : TableLayoutPanel
             using var exterior = new SolidBrush(Parent.BackColor);
             e.Graphics.FillPath(exterior, corners);
         }
-        using var border = new Pen(theme.Border, 1f);
-        e.Graphics.DrawRoundedRectangle(border, bounds, new Size(d, d));
     }
 }
 
+// The radio generation is learned separately. Wi-Fi Direct strength alone never implies 4G/5G.
 internal sealed class RadioBadge : Control
 {
-    private PopupTheme theme = PopupTheme.Dark;
-
-    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
-    internal PopupTheme Theme
+    private readonly Bitmap[] levels = Enumerable.Range(0, 6).Select(level =>
     {
-        get => theme;
-        set { if (theme != value) { theme = value; Invalidate(); } }
-    }
+        using var icon = SignalIcon.Load(false, level, null, new Size(64, 64));
+        return icon.ToBitmap();
+    }).ToArray();
+    private int? bars;
+    private Traffic activity;
 
     internal RadioBadge()
     {
         DoubleBuffered = true;
-        TabStop = false;
-        Visible = false;
-        Font = new Font("Segoe UI", 7.5f, FontStyle.Bold);
+        TabStop = Visible = false;
+        Font = new Font("Segoe UI", 9f, FontStyle.Bold);
         Margin = Padding.Empty;
+        Size = LogicalToDeviceUnits(new Size(60, 24));
+        Anchor = AnchorStyles.Right;
     }
 
-    internal void SetRadio(string? radio)
+    internal void UpdateSignal(SignalReading reading, Traffic traffic)
     {
-        string next = radio?.Trim() ?? "";
-        bool show = next.Length > 0;
-        if (Text == next && Visible == show) return;
-        Text = next;
-        if (show) UpdateSize();
+        string radio = reading.Radio ?? "";
+        bool show = reading.Bars.HasValue || radio.Length != 0 || traffic != Traffic.None;
+        if (Text != radio || bars != reading.Bars || activity != traffic)
+        {
+            Text = radio;
+            bars = reading.Bars;
+            activity = traffic;
+            AccessibleName = $"共享链路信号 {radio} " + (bars.HasValue ? $"{bars} 格" : "") +
+                (traffic.HasFlag(Traffic.Upload) ? " 上行" : "") + (traffic.HasFlag(Traffic.Download) ? " 下行" : "");
+            Invalidate();
+        }
         Visible = show;
-        Invalidate();
-    }
-
-    private void UpdateSize()
-    {
-        var text = TextRenderer.MeasureText(Text, Font, Size.Empty, TextFormatFlags.NoPadding);
-        Size = new Size(text.Width + LogicalToDeviceUnits(10), text.Height + LogicalToDeviceUnits(3));
-    }
-
-    protected override void OnDpiChangedAfterParent(EventArgs e)
-    {
-        base.OnDpiChangedAfterParent(e);
-        if (Text.Length > 0) UpdateSize();
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
-        g.Clear(theme.Card);
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        var rect = new Rectangle(0, 0, Math.Max(2, Width - 1), Math.Max(2, Height - 1));
-        int d = Math.Min(LogicalToDeviceUnits(10), Math.Min(rect.Width, rect.Height));
-        using (var fill = new SolidBrush(theme.Tint))
-            g.FillRoundedRectangle(fill, rect, new Size(d, d));
-        using (var pen = new Pen(theme.AccentBorder, 1f))
-            g.DrawRoundedRectangle(pen, rect, new Size(d, d));
-        TextRenderer.DrawText(g, Text, Font, ClientRectangle, theme.Accent,
-            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        g.Clear(BackColor);
+        int D(int v) => LogicalToDeviceUnits(v);
+        var color = ForeColor;
+        int end = Width;
+        if (bars is int value)
+        {
+            end -= D(20);
+            PopupControls.DrawTinted(g, levels[value], new Rectangle(end, (Height - D(20)) / 2, D(20), D(20)), color);
+        }
+        if (activity != Traffic.None)
+        {
+            end -= D(14);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using var fill = new SolidBrush(color);
+            int y = Height / 2;
+            if (activity.HasFlag(Traffic.Upload))
+                g.FillPolygon(fill, new Point[] { new(end, y), new(end + D(3), y - D(5)), new(end + D(6), y) });
+            if (activity.HasFlag(Traffic.Download))
+                g.FillPolygon(fill, new Point[] { new(end + D(6), y), new(end + D(9), y + D(5)), new(end + D(12), y) });
+        }
+        TextRenderer.DrawText(g, Text, Font, new Rectangle(0, 0, end, Height), color,
+            TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) foreach (var image in levels) image.Dispose();
+        base.Dispose(disposing);
     }
 }
 
@@ -186,7 +188,7 @@ internal sealed class DeviceAvatar : Control
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
-        var backdrop = isPhone ? theme.Card : theme.Canvas;
+        var backdrop = theme.Canvas;
         g.Clear(backdrop);
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
@@ -197,12 +199,8 @@ internal sealed class DeviceAvatar : Control
         {
             int pad = LogicalToDeviceUnits(2);
             var box = new Rectangle(0, 0, Width - 1 - pad, Height - 1 - pad);
-            int radius = Math.Min(LogicalToDeviceUnits(24), Math.Min(box.Width, box.Height));
             using (var bg = new SolidBrush(theme.Tint))
-                g.FillRoundedRectangle(bg, box, new Size(radius, radius));
-            using (var border = new Pen(theme.AccentBorder, 1f))
-                g.DrawRoundedRectangle(border, box, new Size(radius, radius));
-
+                g.FillEllipse(bg, box);
             DrawGlyph(g, box, theme.Accent);
 
             // Live status indicator dot at bottom-right
@@ -229,19 +227,13 @@ internal sealed class DeviceAvatar : Control
         else
         {
             var box = new Rectangle(0, 0, Width - 1, Height - 1);
-            int radius = Math.Min(LogicalToDeviceUnits(14), Math.Min(box.Width, box.Height));
-            using (var bg = new SolidBrush(theme.Secondary))
-                g.FillRoundedRectangle(bg, box, new Size(radius, radius));
-            using (var border = new Pen(theme.Border, 1f))
-                g.DrawRoundedRectangle(border, box, new Size(radius, radius));
-
             DrawGlyph(g, box, theme.Muted);
         }
     }
 
     private void DrawGlyph(Graphics g, Rectangle box, Color tint)
     {
-        float scale = Math.Min((float)box.Width / glyph.Width, (float)box.Height / glyph.Height) * 0.64f;
+        float scale = Math.Min((float)box.Width / glyph.Width, (float)box.Height / glyph.Height) * (isPhone ? 0.64f : 0.90f);
         int width = (int)MathF.Round(glyph.Width * scale);
         int height = (int)MathF.Round(glyph.Height * scale);
         var target = new Rectangle((box.Width - width) / 2, (box.Height - height) / 2, width, height);
@@ -255,280 +247,107 @@ internal sealed class DeviceAvatar : Control
     }
 }
 
-internal sealed class RouteStrip : Control
+// The check mark follows the confirmed preference, not the current Internet route.
+internal sealed class RouteOption : RadioButton
 {
-    private readonly System.Windows.Forms.Timer animTimer = new() { Interval = 16 };
-    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
-    internal PopupTheme Theme { get; set; } = PopupTheme.Dark;
-    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
-    internal bool Interactive { get; set; }
-    internal event Action<string>? RouteSelected;
+    private readonly Font hintFont = new(PopupTheme.Typeface, 9f);
+    private bool hovering, pressed;
+    internal string Route { get; }
 
-    private SignalFrame current;
-    private int hoveredSlot = -1;
-    private int pressedSlot = -1;
-    private bool pillInitialized;
-    private float pillPos = 1f;
-    private float pillFrom = 1f;
-    private float pillTarget = 1f;
-    private float pillProgress = 1f;
-    private float hoverWifi, hoverPhone, pressAnim;
-    private readonly Bitmap[] signalLevels = Enumerable.Range(0, 6).Select(level =>
+    internal RouteOption(string route, string label, Action<string> choose)
     {
-        using var icon = SignalIcon.Load(false, level, null, new Size(64, 64));
-        return icon.ToBitmap();
-    }).ToArray();
-
-    internal RouteStrip()
-    {
+        Route = route;
+        Text = label;
+        AccessibleName = label;
+        if (route == "auto") AccessibleDescription = "优先使用 Wi-Fi";
+        AutoCheck = false;
+        AutoSize = false;
         DoubleBuffered = true;
-        TabStop = false;
-        AccessibleRole = AccessibleRole.StaticText;
-        Font = new Font("Microsoft YaHei UI", 8.75f, FontStyle.Bold);
-        animTimer.Tick += (_, _) => StepAnimation();
+        Cursor = Cursors.Hand;
+        Height = LogicalToDeviceUnits(route switch { "auto" => 58, "wifi" => 48, _ => 42 });
+        Font = new Font(PopupTheme.Typeface, 11f);
+        Click += (_, _) => choose(Route);
     }
 
-    internal void ShowNetwork(SignalFrame frame)
+    protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); hovering = true; Invalidate(); }
+    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hovering = false; Invalidate(); }
+    protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); pressed = e.Button == MouseButtons.Left; Invalidate(); }
+    protected override void OnMouseCaptureChanged(EventArgs e) { base.OnMouseCaptureChanged(e); pressed = false; Invalidate(); }
+
+    protected override bool ProcessDialogKey(Keys keyData)
     {
-        bool wasConnecting = current.Connecting;
-        string? previousNet = current.Network;
-        if (current == frame) return;
-        current = frame;
-
-        float nextTarget = frame.Network == "wifi" ? 0f : 1f;
-        if (!pillInitialized || !Visible || !UiMotion.Enabled)
-        {
-            pillInitialized = true;
-            pillPos = pillFrom = pillTarget = nextTarget;
-            pillProgress = 1f;
-        }
-        else if (MathF.Abs(nextTarget - pillTarget) > 0.01f)
-        {
-            pillFrom = pillPos;
-            pillTarget = nextTarget;
-            pillProgress = 0f;
-            if (!animTimer.Enabled) animTimer.Start();
-        }
-
-        if (previousNet != frame.Network || wasConnecting != frame.Connecting)
-        {
-            AccessibleName = frame.Connecting ? "正在连接手机" : frame.Network switch
-            {
-                "wifi" => "当前使用 Wi-Fi", "phone" => "当前使用移动数据", _ => "由系统选择网络"
-            };
-        }
-        Invalidate();
-    }
-
-    private void KickAnimation()
-    {
-        if (!UiMotion.Enabled)
-        {
-            hoverWifi = hoveredSlot == 0 ? 1f : 0f;
-            hoverPhone = hoveredSlot == 1 ? 1f : 0f;
-            pressAnim = pressedSlot >= 0 ? 1f : 0f;
-            pillPos = pillTarget;
-            pillProgress = 1f;
-            animTimer.Stop();
-            Invalidate();
-            return;
-        }
-        if (Visible && !animTimer.Enabled) animTimer.Start();
-    }
-
-    private void StepAnimation()
-    {
-        if (!Visible) { animTimer.Stop(); return; }
-        bool moving = false;
-        if (pillProgress < 1f)
-        {
-            pillProgress = Math.Min(1f, pillProgress + 0.09f); // ~180 ms at 60 fps
-            pillPos = pillFrom + (pillTarget - pillFrom) * UiMotion.EaseOutCubic(pillProgress);
-            moving = true;
-        }
-        moving |= UiMotion.StepTowards(ref hoverWifi, hoveredSlot == 0 ? 1f : 0f, 0.16f);
-        moving |= UiMotion.StepTowards(ref hoverPhone, hoveredSlot == 1 ? 1f : 0f, 0.16f);
-        moving |= UiMotion.StepTowards(ref pressAnim, pressedSlot >= 0 ? 1f : 0f, 0.28f);
-        Invalidate();
-        if (!moving) animTimer.Stop();
-    }
-
-    protected override void OnVisibleChanged(EventArgs e)
-    {
-        base.OnVisibleChanged(e);
-        if (!Visible)
-        {
-            animTimer.Stop();
-            hoveredSlot = pressedSlot = -1;
-            hoverWifi = hoverPhone = pressAnim = 0f;
-            pillPos = pillTarget;
-            pillProgress = 1f;
-        }
-    }
-
-    protected override void OnMouseMove(MouseEventArgs e)
-    {
-        base.OnMouseMove(e);
-        int next = HitSlot(e.X);
-        if (next != hoveredSlot)
-        {
-            hoveredSlot = next;
-            Cursor = next >= 0 ? Cursors.Hand : Cursors.Default;
-            KickAnimation();
-        }
-    }
-
-    protected override void OnMouseLeave(EventArgs e)
-    {
-        base.OnMouseLeave(e);
-        if (hoveredSlot != -1 || pressedSlot != -1)
-        {
-            hoveredSlot = pressedSlot = -1;
-            Cursor = Cursors.Default;
-            KickAnimation();
-        }
-    }
-
-    protected override void OnMouseDown(MouseEventArgs e)
-    {
-        base.OnMouseDown(e);
-        if (e.Button != MouseButtons.Left) return;
-        int hit = HitSlot(e.X);
-        if (hit >= 0) { pressedSlot = hit; KickAnimation(); }
-    }
-
-    protected override void OnMouseUp(MouseEventArgs e)
-    {
-        base.OnMouseUp(e);
-        if (pressedSlot != -1) { pressedSlot = -1; KickAnimation(); }
-    }
-
-    protected override void OnMouseClick(MouseEventArgs e)
-    {
-        base.OnMouseClick(e);
-        if (e.Button != MouseButtons.Left) return;
-        int hit = HitSlot(e.X);
-        if (hit == 0) RouteSelected?.Invoke("wifi");
-        else if (hit == 1) RouteSelected?.Invoke("phone");
-    }
-
-    private int HitSlot(int x)
-    {
-        if (!Interactive || current.Connecting) return -1;
-        int half = Width / 2;
-        if (half <= LogicalToDeviceUnits(24)) return -1;
-        if (x >= 0 && x < half) return 0;
-        if (x >= half && x < Width) return 1;
-        return -1;
+        if (keyData == Keys.Enter) { PerformClick(); return true; }
+        if (keyData is Keys.Down or Keys.Right or Keys.Up or Keys.Left && Parent is not null)
+            return Parent.SelectNextControl(this, keyData is Keys.Down or Keys.Right, true, false, true);
+        return base.ProcessDialogKey(keyData);
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
+        var theme = ((SurfaceCard)Parent!).Theme;
         var g = e.Graphics;
-        g.Clear(Theme.Card);
+        g.Clear(theme.Card);
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-
-        int D(int value) => LogicalToDeviceUnits(value);
-        if (Width < D(80) || Height < D(20)) return;
-
-        // 1. Recessed segmented track
-        var trackRect = new Rectangle(0, 0, Width - 1, Height - 1);
-        int trackDia = Math.Min(D(20), trackRect.Height);
-        using (var trackBrush = new SolidBrush(Theme.Track))
-            g.FillRoundedRectangle(trackBrush, trackRect, new Size(trackDia, trackDia));
-        using (var trackPen = new Pen(Theme.Border, 1f))
-            g.DrawRoundedRectangle(trackPen, trackRect, new Size(trackDia, trackDia));
-
-        int pad = D(3);
-        float slotWidth = (Width - 1 - pad * 2) / 2f;
-        float slotHeight = Height - 1 - pad * 2;
-        int pillDia = Math.Max(4, Math.Min(D(15), (int)slotHeight));
-
-        // 2. Subtle hover highlight on inactive slot
-        DrawHoverSlot(0, hoverWifi);
-        DrawHoverSlot(1, hoverPhone);
-
-        void DrawHoverSlot(int index, float alpha)
+        int D(int v) => LogicalToDeviceUnits(v);
+        if (Enabled && (hovering || pressed))
         {
-            float activeWeight = index == 0 ? 1f - pillPos : pillPos;
-            float visibleHover = alpha * (1f - activeWeight * 0.85f);
-            if (visibleHover <= 0.02f) return;
-            var r = new Rectangle(
-                (int)MathF.Round(pad + index * slotWidth),
-                pad,
-                (int)MathF.Round(slotWidth),
-                (int)MathF.Round(slotHeight));
-            using var hoverBrush = new SolidBrush(Color.FromArgb((int)(18 * visibleHover), Theme.Text));
-            g.FillRoundedRectangle(hoverBrush, r, new Size(pillDia, pillDia));
+            using var overlay = new SolidBrush(Color.FromArgb(pressed ? 24 : 12, theme.Text));
+            g.FillRoundedRectangle(overlay, Rectangle.Inflate(ClientRectangle, 0, -D(3)), new Size(D(20), D(20)));
         }
-
-        // 3. Sliding active indicator pill (only shown when wifi/phone/connecting is active)
-        bool showPill = current.Connecting || current.Network is "wifi" or "phone";
-        if (showPill)
+        if (Focused && ShowFocusCues)
         {
-            float pressInset = pressedSlot >= 0 ? D(1) * UiMotion.EaseOutCubic(pressAnim) : 0f;
-            float pillX = pad + pillPos * slotWidth + pressInset;
-            var pillRect = new Rectangle(
-                (int)MathF.Round(pillX),
-                (int)MathF.Round(pad + pressInset),
-                Math.Max(4, (int)MathF.Round(slotWidth - pressInset * 2f)),
-                Math.Max(4, (int)MathF.Round(slotHeight - pressInset * 2f)));
-            using (var pillFill = new SolidBrush(Theme.TrackActive))
-                g.FillRoundedRectangle(pillFill, pillRect, new Size(pillDia, pillDia));
-            using (var pillBorder = new Pen(Theme.AccentBorder, 1f))
-                g.DrawRoundedRectangle(pillBorder, pillRect, new Size(pillDia, pillDia));
+            using var focus = new Pen(theme.Accent, D(1));
+            g.DrawRoundedRectangle(focus, Rectangle.Inflate(ClientRectangle, -D(2), -D(2)), new Size(D(16), D(16)));
         }
-
-        // 4. Segment icons & labels with smoothly interpolated active weights
-        float wifiWeight = showPill ? 1f - pillPos : 0f;
-        float phoneWeight = showPill ? pillPos : 0f;
-        DrawSegment(0, "Wi-Fi", wifi: true, weight: wifiWeight, hover: hoverWifi);
-        DrawSegment(1, "移动数据", wifi: false, weight: phoneWeight, hover: hoverPhone);
-
-        void DrawSegment(int index, string label, bool wifi, float weight, float hover)
+        int left = D(42);
+        Color color = !Enabled ? theme.Muted : Checked ? theme.Accent : theme.Text;
+        const TextFormatFlags flags = TextFormatFlags.NoPadding | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix;
+        int middle = Height / 2 + D(Route switch { "auto" => -3, "phone" => 3, _ => 0 });
+        var caption = new Rectangle(left, 0, Width - left - D(42), Height);
+        if (Route == "auto")
         {
-            int left = (int)MathF.Round(pad + index * slotWidth);
-            int width = (int)MathF.Round(slotWidth);
-            var inactiveColor = UiMotion.Lerp(Theme.Muted, Theme.Text, hover * 0.65f);
-            var color = UiMotion.Lerp(inactiveColor, Theme.Accent, weight);
-
-            var textSize = TextRenderer.MeasureText(g, label, Font, Size.Empty, TextFormatFlags.NoPadding);
-            int iconBox = D(18);
-            int gap = D(6);
-            int startX = left + (width - textSize.Width - iconBox - gap) / 2;
-            int centerY = Height / 2;
-
-            if (wifi)
-            {
-                float stroke = Math.Max(1.5f, D(16) / 10f);
-                using var pen = new Pen(color, stroke) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-                using var dotBrush = new SolidBrush(color);
-                float cx = startX + iconBox / 2f;
-                float cy = centerY + D(5);
-                foreach (float rad in new[] { D(45) / 10f, D(78) / 10f, D(110) / 10f })
-                    g.DrawArc(pen, cx - rad, cy - rad, rad * 2f, rad * 2f, 226, 88);
-                float dot = D(28) / 10f;
-                g.FillEllipse(dotBrush, cx - dot / 2f, cy - dot * 0.7f, dot, dot);
-            }
-            else
-            {
-                var icon = signalLevels[current.Bars ?? 0];
-                PopupControls.DrawTinted(g, icon, new Rectangle(startX, centerY - iconBox / 2, iconBox, iconBox), color);
-            }
-
-            TextRenderer.DrawText(g, label, Font, new Point(startX + iconBox + gap, centerY - textSize.Height / 2),
-                color, TextFormatFlags.NoPadding);
+            caption.Height = D(24);
+            caption.Y = middle - D(21);
+            var sub = new Rectangle(left, middle + D(3), caption.Width, D(18));
+            TextRenderer.DrawText(g, AccessibleDescription, hintFont, sub, theme.Muted, flags);
         }
+        TextRenderer.DrawText(g, !Enabled && Route == "wifi" ? "Wi-Fi 未连接" : Text, Font, caption, color, flags);
+        if (Route != "phone")
+        {
+            using var line = new Pen(theme.Border);
+            g.DrawLine(line, left, Height - 1, Width - D(8), Height - 1);
+        }
+        g.TranslateTransform(D(18), middle);
+        g.ScaleTransform(DeviceDpi / 96f, DeviceDpi / 96f);
+        using var pen = new Pen(color, 1.55f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+        if (Route == "wifi")
+        {
+            foreach (int r in new[] { 6, 10, 14 }) g.DrawArc(pen, -r, 7-r, r*2, r*2, 225, 90);
+            using var dot = new SolidBrush(color);
+            g.FillEllipse(dot, -1.6f, 5, 3.2f, 3.2f);
+        }
+        else if (Route == "auto")
+        {
+            g.DrawArc(pen, -10, -5, 10, 10, 145, 125);
+            g.DrawArc(pen, 0, -5, 10, 10, -35, 125);
+            g.DrawLines(pen, new Point[] { new(-5,-5), new(7,-5), new(4,-8) });
+            g.DrawLines(pen, new Point[] { new(5,5), new(-7,5), new(-4,8) });
+        }
+        else
+        {
+            g.DrawLines(pen, new Point[] { new(-3,-8), new(-3,8), new(-7,4) });
+            g.DrawLines(pen, new Point[] { new(3,8), new(3,-8), new(7,-4) });
+        }
+        if (!Checked) return;
+        g.ResetTransform();
+        g.TranslateTransform(Width - D(17), middle);
+        g.ScaleTransform(DeviceDpi / 96f, DeviceDpi / 96f);
+        g.DrawLines(pen, new Point[] { new(-7,0), new(-2,5), new(7,-5) });
     }
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing)
-        {
-            animTimer.Dispose();
-            foreach (var icon in signalLevels) icon.Dispose();
-        }
+        if (disposing) hintFont.Dispose();
         base.Dispose(disposing);
     }
 }

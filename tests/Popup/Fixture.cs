@@ -31,7 +31,13 @@ namespace CommShare.Desktop
 
     internal sealed class SharingGrant : IDisposable
     {
-        private Guid currentId;
+        private static Guid currentId;
+        private static int packets;
+        internal static void AdvanceCounters()
+        {
+            packets++;
+            WriteStatus("phone");
+        }
         internal bool Ready { get; private set; }
         internal bool Preparing => false;
         internal Task PrepareAsync()
@@ -52,7 +58,7 @@ namespace CommShare.Desktop
         {
             if (currentId != Guid.Empty) WriteStatus(mode);
         }
-        private void WriteStatus(string mode)
+        private static void WriteStatus(string mode)
         {
             string active = mode == "wifi" ? "wifi" : "phone";
             string reason = mode == "wifi" ? "manual-wifi" : mode == "phone" ? "manual-phone" : "phone-preferred";
@@ -64,6 +70,7 @@ namespace CommShare.Desktop
                     activeNetwork = active,
                     routePreference = mode,
                     selectionReason = reason,
+                    nat = new { Outbound = packets, Inbound = 2 * packets },
                     wifiConnected = true,
                     wifiDirectRssi = -54
                 });
