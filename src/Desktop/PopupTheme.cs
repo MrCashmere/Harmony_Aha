@@ -122,8 +122,8 @@ internal sealed class CapsuleButton : Button
         FlatAppearance.BorderSize = 0;
         Cursor = Cursors.Hand;
         Dock = DockStyle.Fill;
-        Font = new Font(PopupTheme.Typeface, 10.5f);
-        MinimumSize = LogicalToDeviceUnits(new Size(84, 40));
+        Font = new Font(PopupTheme.Typeface, 9f);
+        MinimumSize = LogicalToDeviceUnits(new Size(68, 32));
         Margin = Padding.Empty;
         DoubleBuffered = true;
         anim.Tick += (_, _) => StepAnimation();
@@ -264,7 +264,7 @@ internal sealed class ActionChip : Control
         DoubleBuffered = true;
         TabStop = true;
         AccessibleRole = AccessibleRole.PushButton;
-        Font = new Font("Microsoft YaHei UI", 8.25f, FontStyle.Regular);
+        Font = new Font(PopupTheme.Typeface, 8f, FontStyle.Regular);
         Margin = Padding.Empty;
         anim.Tick += (_, _) => Step();
         UpdateSize();
@@ -273,7 +273,7 @@ internal sealed class ActionChip : Control
     private void UpdateSize()
     {
         var text = TextRenderer.MeasureText(Text, Font, Size.Empty, TextFormatFlags.NoPadding);
-        Size = new Size(text.Width + LogicalToDeviceUnits(16), Math.Max(text.Height + LogicalToDeviceUnits(8), LogicalToDeviceUnits(24)));
+        Size = new Size(text.Width + LogicalToDeviceUnits(12), Math.Max(text.Height + LogicalToDeviceUnits(6), LogicalToDeviceUnits(22)));
     }
 
     protected override void OnTextChanged(EventArgs e) { base.OnTextChanged(e); UpdateSize(); Invalidate(); }

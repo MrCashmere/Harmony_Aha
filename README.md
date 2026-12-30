@@ -5,15 +5,15 @@
 **[下载 CommShare.exe](https://github.com/flypigJ/commshare/releases/latest/download/CommShare.exe)**（Windows x64） · [版本说明](https://github.com/flypigJ/commshare/releases/latest) · [常见问题](https://github.com/flypigJ/commshare/blob/main/docs/FAQ.md) · [English](README.en.md)
 
 <p>
-  <img src="https://raw.githubusercontent.com/flypigJ/commshare/main/docs/images/wifi.png" width="316" alt="通信共享面板，当前使用 Wi-Fi">
-  <img src="https://raw.githubusercontent.com/flypigJ/commshare/main/docs/images/mobile-data.png" width="316" alt="勾选移动数据，信号格旁显示上行和下行活动">
+  <img src="https://raw.githubusercontent.com/flypigJ/commshare/main/docs/images/wifi.png" width="256" alt="通信共享面板，当前使用 Wi-Fi">
+  <img src="https://raw.githubusercontent.com/flypigJ/commshare/main/docs/images/mobile-data.png" width="256" alt="勾选移动数据，信号格旁显示上行和下行活动">
 </p>
 
 ## 第一次连接
 
 手机要支持「通信共享」。电脑需运行 x64 版 Windows 10（2004 及以上）或 Windows 11，并支持蓝牙和 Wi-Fi 直连（Wi-Fi Direct）。
 
-1. 打开两台设备的蓝牙和 Wi-Fi。在手机上开启移动数据和「通信共享」，然后打开蓝牙设置页。
+1. 打开电脑和手机的蓝牙。在手机上开启 Wi-Fi、移动数据和「通信共享」，然后打开蓝牙设置页。搜索或连接时，CommShare 会尝试自动打开电脑的 Wi-Fi。
 2. 双击 `CommShare.exe`。如果提示缺少驱动，点 **安装 Npcap** → **下载并安装**，按向导完成安装。
 3. 在电脑上选中手机，点 **配对**。在手机上确认后，将六位配对码输入电脑，点 **确认配对**。
 4. 点 **开始共享**。Windows 请求管理员权限时，用当前账户确认。
@@ -30,7 +30,7 @@
 
 ## 切换网络
 
-默认情况下，电脑优先用 Wi-Fi 上网。连上手机后仍显示 **电脑使用 Wi-Fi**，说明手机正在待命。Wi-Fi 无法上网时，CommShare 会尝试切到手机。
+默认情况下，电脑优先用 Wi-Fi 上网。连上手机后仍显示 **电脑使用 Wi-Fi**，说明手机正在待命。Wi-Fi 已连接但无法上网时，CommShare 也会尝试切到手机。自动连接成功和实际切到手机时，Windows 通知中心会收到提示。
 
 想马上用手机流量，点 **移动数据**。请保持 Wi-Fi 开启，电脑还要用它和手机直连。
 

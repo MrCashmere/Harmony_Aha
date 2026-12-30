@@ -24,12 +24,13 @@ internal readonly record struct SignalFrame(int? Bars, string? Radio, string? Ne
 [Flags]
 internal enum Traffic : byte { None = 0, Upload = 0x80, Download = 0x08 }
 
-// Count only packets forwarded through the phone. Repainting the same sample must
-// neither clear activity early nor keep an old indication alive indefinitely.
+// Use payload deltas so that a TCP ACK on a download doesn't light the upload
+// arrow. A desktop update can briefly coexist with an older packet-only engine.
 internal sealed class MobileTraffic
 {
     private DateTimeOffset sample;
     private long outbound, inbound;
+    private bool payload;
     private Traffic last;
 
     internal void Reset()
@@ -43,19 +44,25 @@ internal sealed class MobileTraffic
         if (status is not { ValueKind: JsonValueKind.Object } root ||
             !root.TryGetProperty("timeUtc", out var timestamp) || timestamp.ValueKind != JsonValueKind.String ||
             !timestamp.TryGetDateTimeOffset(out var time) || time > now || now - time > TimeSpan.FromSeconds(2.5) ||
-            !root.TryGetProperty("nat", out var nat) || nat.ValueKind != JsonValueKind.Object ||
-            !Counter(nat, "Outbound", out long sent) || !Counter(nat, "Inbound", out long received))
+            !root.TryGetProperty("nat", out var nat) || nat.ValueKind != JsonValueKind.Object)
+        {
+            Reset();
+            return Traffic.None;
+        }
+        bool bytes = nat.TryGetProperty("OutboundPayloadBytes", out _) || nat.TryGetProperty("InboundPayloadBytes", out _);
+        if (!Counter(nat, bytes ? "OutboundPayloadBytes" : "Outbound", out long sent) ||
+            !Counter(nat, bytes ? "InboundPayloadBytes" : "Inbound", out long received))
         {
             Reset();
             return Traffic.None;
         }
         if (time == sample) return last;
-        bool comparable = sample != default && time > sample && time - sample <= TimeSpan.FromSeconds(3)
+        bool comparable = sample != default && bytes == payload && time > sample && time - sample <= TimeSpan.FromSeconds(3)
             && sent >= outbound && received >= inbound;
         last = Traffic.None;
         if (comparable && sent > outbound) last |= Traffic.Upload;
         if (comparable && received > inbound) last |= Traffic.Download;
-        (sample, outbound, inbound) = (time, sent, received);
+        (sample, outbound, inbound, payload) = (time, sent, received, bytes);
         return last;
     }
 

@@ -18,9 +18,10 @@ internal sealed class InternetSelection
     internal uint? DefaultMetric(AlternativeInternet alternative, long now,
         RoutePreference preference = RoutePreference.Auto, bool wifiConnected = true)
     {
+        if (preference != RoutePreference.Auto) previous = null;
         if (preference == RoutePreference.Phone)
         {
-            preferPhone = true;
+            preferPhone = false;
             Reason = "manual-phone";
             return 0u;
         }
@@ -91,7 +92,7 @@ internal sealed class InternetSelection
         return MatchesProxyName(name) || MatchesProxyName(description);
     }
 
-    internal static Snapshot Inspect(Guid directId, uint tunnel)
+    internal static Snapshot Inspect(Guid directId, uint tunnel, Func<Guid, bool>? restricted = null)
     {
         var defaults = TunnelRoutes.DefaultInterfaces();
         var wifi = new HashSet<uint>();
@@ -117,9 +118,15 @@ internal sealed class InternetSelection
             if (defaults.Contains(index)) candidates[id] = wlan;
         }
         if (candidates.Count == 0) return new(AlternativeInternet.None, wifi, proxyTuns);
+        // A captive portal can coexist with a stale NLM Internet flag. Never
+        // use an unrelated profile to promote the phone over a wired/VPN exit.
+        if (RestrictedWifi(candidates, restricted)) return new(AlternativeInternet.LimitedWifi, wifi, proxyTuns);
         try { return new(Classify(candidates, Connectivity()), wifi, proxyTuns); }
         catch (COMException) { return new(AlternativeInternet.Unknown, wifi, proxyTuns); }
     }
+
+    internal static bool RestrictedWifi(Dictionary<Guid, bool> candidates, Func<Guid, bool>? restricted) =>
+        restricted != null && candidates.Count == 1 && candidates.First() is { Value: true } wlan && restricted(wlan.Key);
 
     internal static AlternativeInternet Classify(Dictionary<Guid, bool> candidates, Dictionary<Guid, int> flags)
     {

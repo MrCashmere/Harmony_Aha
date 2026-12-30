@@ -32,6 +32,11 @@ internal static class Ipv4TransportPacket
         return tuple.SourcePort != 0 && tuple.DestinationPort != 0;
     }
 
+    // TryRead has validated the IPv4 and transport header lengths. A TCP
+    // acknowledgement (including one with options) is not a data transfer.
+    internal static int PayloadLength(ReadOnlySpan<byte> packet) =>
+        packet.Length - 20 - (packet[9] == 17 ? 8 : (packet[32] >> 4) * 4);
+
     internal static byte[] Translate(ReadOnlySpan<byte> input, uint address, ushort port, bool outbound)
     {
         byte[] packet = input.ToArray();

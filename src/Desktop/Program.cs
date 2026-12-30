@@ -9,7 +9,7 @@ internal static class Program
         {
             ApplicationConfiguration.Initialize();
             using var icon = SignalArtwork.TrayIcon(SystemInformation.SmallIconSize);
-            using var panel = new SharingWindow();
+            using var panel = new SharingWindow(new WifiRadio().EnsureAsync);
             return icon.Handle != 0 && panel.Handle != 0 ? 0 : 1;
         }
         bool atLogin = args is [LoginConnection.Argument];

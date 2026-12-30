@@ -21,6 +21,7 @@ internal sealed class AutoConnectCoordinator : IDisposable
     private readonly Action<bool> startAutoSharing;
     private readonly Action<NearbyDevice?> onUnboundCandidate;
     private readonly Action<Action> invokeUi;
+    private readonly Func<CancellationToken, Task<WifiReadiness>> ensureWifi;
     private readonly CancellationTokenSource lifetime = new();
     private CancellationTokenSource? pending;
     private bool recheck, wakePending, suspended, lidClosed;
@@ -39,7 +40,8 @@ internal sealed class AutoConnectCoordinator : IDisposable
         Func<bool> needsUnboundDiscovery,
         Action<bool> startAutoSharing,
         Action<NearbyDevice?> onUnboundCandidate,
-        Action<Action> invokeUi)
+        Action<Action> invokeUi,
+        Func<CancellationToken, Task<WifiReadiness>> ensureWifi)
     {
         policy = new(mode);
         this.canUseSavedPhone = canUseSavedPhone;
@@ -49,6 +51,7 @@ internal sealed class AutoConnectCoordinator : IDisposable
         this.startAutoSharing = startAutoSharing;
         this.onUnboundCandidate = onUnboundCandidate;
         this.invokeUi = invokeUi;
+        this.ensureWifi = ensureWifi;
     }
 
     internal AutoConnectMode Mode => policy.Mode;
@@ -198,16 +201,27 @@ internal sealed class AutoConnectCoordinator : IDisposable
             }
             if (Mode == AutoConnectMode.SameAccount && needsUnboundDiscovery())
             {
+                await ensureWifi(token);
+                if (token.IsCancellationRequested || !needsUnboundDiscovery()) return;
                 await DiscoverUnboundCandidateAsync(token);
                 return;
             }
             if (!CanStart()) return;
             bool requireProof = Mode == AutoConnectMode.SameAccount;
+            if (!requireProof && !await OfflineCheck.ConfirmAsync(waking, WindowsUplink.ReadAsync, token)) return;
+            if (!CanStart()) return;
+            var wifi = await ensureWifi(token);
+            if (wifi == WifiReadiness.Blocked || !CanStart()) return;
             if (requireProof)
             {
                 if (!await PrepareAccountAsync(waking || proximity, token)) return;
             }
-            else if (!await OfflineCheck.ConfirmAsync(waking, WindowsUplink.ReadAsync, token)) return;
+            else if (wifi == WifiReadiness.Enabled)
+            {
+                // The newly enabled station may reconnect to a saved network.
+                await Task.Delay(3000, token);
+                if (!await OfflineCheck.ConfirmAsync(false, WindowsUplink.ReadAsync, token)) return;
+            }
 
             // Remain on the UI thread from the last guard through session creation.
             if (!CanStart()) return;

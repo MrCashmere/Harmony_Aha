@@ -9,6 +9,8 @@ internal sealed class TrayApplication : ApplicationContext
     private readonly Icon appIcon = SignalArtwork.TrayIcon(SystemInformation.SmallIconSize);
     private readonly NotifyIcon tray;
     private DateTime dismissedAt;
+    private Point? menuOrigin;
+    private int popupRequest;
 
     private readonly bool connectAtLogin;
     private readonly RegisteredWaitHandle activation;
@@ -16,8 +18,9 @@ internal sealed class TrayApplication : ApplicationContext
     internal TrayApplication(bool atLogin, WaitHandle activate)
     {
         connectAtLogin = atLogin;
-        tray = new NotifyIcon { Icon = appIcon, Text = "通信共享  未连接", Visible = true };
-        popup = new SharingWindow();
+        tray = new NotifyIcon { Icon = appIcon, Text = "通信共享未连接", Visible = true };
+        var wifi = new WifiRadio();
+        popup = new SharingWindow(wifi.EnsureAsync) { Icon = appIcon };
         tile = new QuickTileChannel(extended => extended ? popup.QuickTileWithTraffic : popup.QuickTileState, TileRequested);
         autoConnect = new AutoConnectCoordinator(
             CommShareSettings.ConnectionMode,
@@ -27,6 +30,7 @@ internal sealed class TrayApplication : ApplicationContext
             needsUnboundDiscovery: () => popup.NeedsUnboundDiscovery,
             startAutoSharing: requireProof => popup.StartAutoSharing(requireProof),
             onUnboundCandidate: candidate => popup.SetBackgroundAccountCandidate(candidate),
+            ensureWifi: wifi.EnsureAsync,
             invokeUi: action =>
             {
                 if (!popup.IsDisposed && popup.IsHandleCreated)
@@ -36,6 +40,8 @@ internal sealed class TrayApplication : ApplicationContext
                 }
             });
         popup.SessionReady += autoConnect.NotifyConnected;
+        popup.NetworkChanged += notice => NetworkNotifications.Show(notice, tray, RequestPopup,
+            HwCommShare.Independent.ProductStorage.Root);
         popup.SessionEnded += autoConnect.NotifySessionEnd;
         popup.ManualStopRequested += autoConnect.NotifyManualStop;
         popup.ManualStartRequested += autoConnect.NotifyManualStart;
@@ -43,7 +49,7 @@ internal sealed class TrayApplication : ApplicationContext
         popup.LidChanged += autoConnect.NotifyLidChanged;
         popup.CheckNetworkBeforeRetry = autoConnect.Mode == AutoConnectMode.Offline;
         var menu = new ContextMenuStrip { ShowImageMargin = false, ShowCheckMargin = true, Padding = new Padding(6) };
-        menu.Items.Add("通信共享", null, (_, _) => ShowPopup());
+        menu.Items.Add("通信共享", null, async (_, _) => await ShowPopupAsync(menuOrigin));
         var offline = new ToolStripMenuItem("无网时连接已配对手机")
         {
             ToolTipText = "开盖、唤醒或断网时自动连接，可能使用手机流量。与同账号自动连接二选一。"
@@ -65,14 +71,12 @@ internal sealed class TrayApplication : ApplicationContext
         tray.ContextMenuStrip = menu;
         _ = menu.Handle;
         _ = popup.Handle;
-        activation = ThreadPool.RegisterWaitForSingleObject(activate, (_, _) =>
-        {
-            try { popup.BeginInvoke(() => { if (!popup.IsDisposed && !popup.OwnsDialog) ShowPopup(); }); }
-            catch (InvalidOperationException) { } // The tray was closed during activation.
-        }, null, Timeout.Infinite, executeOnlyOnce: false);
+        activation = ThreadPool.RegisterWaitForSingleObject(activate, (_, _) => RequestPopup(),
+            null, Timeout.Infinite, executeOnlyOnce: false);
         PopupControls.ApplyWindowFrame(menu, PopupTheme.Current, smallCorners: true);
         menu.Opening += (_, _) =>
         {
+            menuOrigin = Cursor.Position;
             offline.Checked = autoConnect.Mode == AutoConnectMode.Offline;
             offline.Enabled = offline.Checked || popup.CanUseSavedPhone;
             autoAccount.Checked = autoConnect.Mode == AutoConnectMode.SameAccount;
@@ -81,23 +85,24 @@ internal sealed class TrayApplication : ApplicationContext
             login.Enabled = login.Checked || popup.CanUseSavedPhone;
             ApplyTheme();
         };
-        tray.MouseClick += (_, args) =>
+        tray.MouseClick += async (_, args) =>
         {
             if (args.Button != MouseButtons.Left) return;
             if (popup.Visible) popup.Hide();
-            else if ((DateTime.UtcNow - dismissedAt).TotalMilliseconds > SystemInformation.DoubleClickTime) ShowPopup();
+            else if ((DateTime.UtcNow - dismissedAt).TotalMilliseconds > SystemInformation.DoubleClickTime)
+                await ShowPopupAsync(Cursor.Position);
         };
         popup.Deactivate += (_, _) =>
         {
             if (Environment.TickCount64 - popup.LastShownTick < 220) return;
-            if (popup.ContainsFocus || popup.OwnsDialog) return;
+            if (popup.ContainsFocus || popup.OwnsDialog || popup.ChoosingPhone) return;
             popup.Hide();
             dismissedAt = DateTime.UtcNow;
         };
         popup.TrayStatusChanged += (status, label) =>
         {
             network.UpdateSignal(status);
-            string text = "通信共享  " + label;
+            string text = "通信共享" + label;
             if (tray.Text != text) tray.Text = text;
         };
         popup.ReadyToExit += ExitThread;
@@ -126,10 +131,11 @@ internal sealed class TrayApplication : ApplicationContext
     {
         Application.Idle -= PrepareOnLaunch;
         _ = tile.RunAsync();
-        if (!connectAtLogin) ShowPopup();
+        if (!connectAtLogin) await ShowPopupAsync();
+        if (popup.IsDisposed) return;
         if (popup.CanUseSavedPhone && NpcapSetup.Installed)
         {
-            if (connectAtLogin && autoConnect.Mode != AutoConnectMode.Offline) await popup.ConnectSavedPhoneAsync();
+            if (connectAtLogin && autoConnect.Mode != AutoConnectMode.Offline) await popup.ConnectSavedPhoneAsync(atLogin: true);
             else await popup.PrepareSharingAsync();
         }
         else if (connectAtLogin && !NpcapSetup.Installed)
@@ -148,7 +154,7 @@ internal sealed class TrayApplication : ApplicationContext
         }
         if (!start) popup.DeactivateFromTile();
         else if (popup.IsSessionActive || popup.CanUseSavedPhone) await popup.ActivateFromTileAsync();
-        else ShowPopup();
+        else await ShowPopupAsync();
     }
 
     private void ThemeChanged(object sender, Microsoft.Win32.UserPreferenceChangedEventArgs args)
@@ -172,12 +178,30 @@ internal sealed class TrayApplication : ApplicationContext
         popup.ApplyTheme(colors);
     }
 
-    private void ShowPopup()
+    private void RequestPopup()
     {
+        try { popup.BeginInvoke(async () => { if (!popup.IsDisposed && !popup.OwnsDialog) await ShowPopupAsync(); }); }
+        catch (InvalidOperationException) { } // The tray was closed during activation.
+    }
+
+    private async Task ShowPopupAsync(Point? click = null)
+    {
+        int request = ++popupRequest;
+        var tooltip = tray.Text;
+        var fallback = click ?? Cursor.Position;
+        var icon = Rectangle.Empty;
+        try
+        {
+            icon = await Task.Run(() => ShellLayout.FindAppIcon(tooltip, click))
+                .WaitAsync(TimeSpan.FromMilliseconds(click.HasValue ? 50 : 200));
+        }
+        catch (Exception ex) when (ex is TimeoutException or System.Runtime.InteropServices.COMException
+            or InvalidOperationException or UnauthorizedAccessException or ArgumentException or InvalidCastException
+            or System.Runtime.InteropServices.InvalidComObjectException or NotSupportedException) { }
+        if (popup.IsDisposed || popup.OwnsDialog || request != popupRequest) return;
+        if (icon.IsEmpty) icon = new Rectangle(fallback, new Size(1, 1));
         ApplyTheme();
-        var anchor = Cursor.Position;
-        var screen = Screen.FromPoint(anchor);
-        popup.FitTo(screen.WorkingArea, anchor.Y < screen.WorkingArea.Top && screen.WorkingArea.Top > screen.Bounds.Top);
+        popup.FitTo(Screen.FromRectangle(icon).WorkingArea, icon);
         popup.ShowAnimated();
     }
 

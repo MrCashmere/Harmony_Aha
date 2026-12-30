@@ -1,4 +1,4 @@
-"""Package the unmodified Boosternet icon and SceneBoard layers for Windows.
+"""Package the Boosternet icon and SceneBoard layers for Windows.
 
 Run with Pillow and resvg-py. No font substitution or hand-drawn traffic shapes.
 """
@@ -15,7 +15,12 @@ tray = sources / "communicationshare.png"
 if hashlib.sha256(tray.read_bytes()).hexdigest() != "c7e40c19ded36ef71ef426478150e9dc254e7fecfd7008e32911fa39462f3e42":
     raise ValueError("Unexpected communicationshare.png")
 
-with Image.open(tray) as icon:
+with Image.open(tray) as original:
+    # Fit the firmware mark to ~2/3 of the Windows tile (22 px at 200%).
+    # Scale both axes equally and retain the original rounded silhouette.
+    rgba = original.convert("RGBA")
+    icon = rgba.resize(rgba.size, Image.Resampling.LANCZOS, box=(10, 10, 118, 118))
+    icon.putalpha(rgba.getchannel("A"))
     icon.save(assets / "communicationshare.ico", sizes=[(s, s) for s in (16, 20, 24, 28, 32, 40, 48, 64, 128)])
 
 # Keep the original shared 98 x 64 coordinate system. Row order matches SignalArtwork.

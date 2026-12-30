@@ -24,7 +24,8 @@ public static class PhoneInternetSession
 
     internal static async Task<PhoneInternetResult> RunPreparedAsync(VerifiedRawLink link, Task<WintunAdapter> prepared,
         string statusPath, string stopPath, CancellationToken cancellation, Action<object>? observe,
-        Func<Guid, int?>? readWifiDirectRssi, Action? ready = null, NpcapSession? preparedCapture = null)
+        Func<Guid, int?>? readWifiDirectRssi, Action? ready = null, NpcapSession? preparedCapture = null,
+        Func<Guid, bool>? restrictedWifi = null)
     {
         statusPath = Path.GetFullPath(statusPath); stopPath = Path.GetFullPath(stopPath);
         if (string.Equals(statusPath, stopPath, StringComparison.OrdinalIgnoreCase))
@@ -46,11 +47,11 @@ public static class PhoneInternetSession
         string routePath = Path.ChangeExtension(stopPath, ".route");
         FileSystemWatcher? routeWatcher = null;
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-        void Status(string phase, string? error = null, bool bestEffort = false)
+        void Status(string phase, string? error = null, bool bestEffort = false, NatCounters? sample = null)
         {
             var value = new { timeUtc = DateTimeOffset.UtcNow, phase, processId = Environment.ProcessId,
                 interfaceIndex = tun?.InterfaceIndex, adapterId = tun?.Id, tunnelAddress = tun?.Address.ToString(),
-                nat = forwarder?.Counters ?? counters, hostResetsObserved = forwarder?.HostResetsObserved ?? resets,
+                nat = sample ?? forwarder?.Counters ?? counters, hostResetsObserved = forwarder?.HostResetsObserved ?? resets,
                 removed, released, stopRequested, linkLost, wifiDirectRssi, error, ipv4Only = true,
                 activeNetwork, routePreference = routePreferenceText, wifiConnected, selectionReason = selection.Reason, selectionError, defaultRouteOnOwnedAdapter = tun?.DefaultMetric.HasValue == true && phase == "ready", otherInterfaceDnsChanged = false,
                 otherInterfaceMetricsChanged = false, fullCommunicationSharingReady = false };
@@ -119,17 +120,18 @@ public static class PhoneInternetSession
             }
             catch { }
             bool initialized = false;
-            long nextSelection = 0, nextSample = 0;
-            bool settleRecheck = false;
+            long nextSelection = 0, nextSample = 0, nextHeartbeat = 0;
+            bool settleRecheck = false, previouslyActive = false;
             while (!File.Exists(stopPath))
             {
                 cancellation.ThrowIfCancellationRequested();
                 if (pump.IsCompleted) await pump;
-                if (Environment.TickCount64 >= nextSelection)
+                bool selected = Environment.TickCount64 >= nextSelection;
+                if (selected)
                 {
                     try
                     {
-                        var snapshot = InternetSelection.Inspect(link.InterfaceId, tun.InterfaceIndex);
+                        var snapshot = InternetSelection.Inspect(link.InterfaceId, tun.InterfaceIndex, restrictedWifi);
                         wifiConnected = snapshot.Wifi.Count > 0;
                         var pref = ReadRoutePreference(routePath);
                         if (pref == RoutePreference.Wifi && !wifiConnected)
@@ -174,9 +176,21 @@ public static class PhoneInternetSession
                     wifiDirectRssi = readWifiDirectRssi?.Invoke(link.InterfaceId);
                     nextSample = Environment.TickCount64 + 5000;
                 }
-                Status("ready", bestEffort: true);
+                // Observe data in shorter intervals without polling routes or
+                // rewriting the status file at that rate on an idle connection.
+                var current = forwarder.Counters;
+                bool active = activeNetwork == "phone" && (current.OutboundPayloadBytes != counters.OutboundPayloadBytes ||
+                    current.InboundPayloadBytes != counters.InboundPayloadBytes);
+                if (selected || active || previouslyActive || Environment.TickCount64 >= nextHeartbeat)
+                {
+                    Status("ready", bestEffort: true, sample: current);
+                    nextHeartbeat = Environment.TickCount64 + 1000;
+                    previouslyActive = active;
+                    counters = current;
+                }
                 using var wake = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-                int waitMs = Math.Clamp((int)(nextSelection - Environment.TickCount64), 100, 1000);
+                int waitMs = Math.Clamp((int)(Math.Min(nextSelection, nextHeartbeat) - Environment.TickCount64),
+                    100, activeNetwork == "phone" ? 320 : 1000);
                 wake.CancelAfter(waitMs);
                 try
                 {

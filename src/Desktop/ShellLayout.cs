@@ -37,6 +37,41 @@ internal sealed class ShellLayout : IDisposable
         return ui.NetworkGlyph();
     }
 
+    internal static Rectangle FindAppIcon(string tooltip, Point? click)
+    {
+        using var ui = new ShellLayout();
+        if (click is { } point)
+        {
+            // The overflow flyout is a separate window. Its icon can disappear
+            // before this query completes, in which case keep the click point.
+            var node = ui.Keep(ui.automation.FromPoint(point));
+            for (int i = 0; i < 5 && node != null; i++, node = ui.Keep(ui.walker.Parent(node)))
+            {
+                if (node.Property(NameId) as string != tooltip) continue;
+                var bounds = Bounds(node);
+                if (bounds.Contains(point)) return bounds;
+            }
+            return Rectangle.Empty;
+        }
+        var tray = FindWindow("Shell_TrayWnd", null);
+        if (tray == 0 || !GetWindowRect(tray, out var box)) return Rectangle.Empty;
+        var bar = Rectangle.FromLTRB(box.Left, box.Top, box.Right, box.Bottom);
+        var row = ui.FindRepeater(ui.Keep(ui.automation.FromHandle(tray)), 0);
+        var overflow = Rectangle.Empty;
+        if (row != null)
+        {
+            foreach (var button in ui.Children(row))
+            {
+                var bounds = Bounds(button);
+                if (bounds.IsEmpty || !bar.Contains(bounds)) continue;
+                if (button.Property(NameId) as string == tooltip) return bounds;
+                if (button.Property(ClassId) is string kind && kind.Contains("Chevron", StringComparison.Ordinal))
+                    overflow = bounds;
+            }
+        }
+        return !overflow.IsEmpty ? overflow : ui.NetworkGlyph();
+    }
+
     internal static nint ActivePanel()
     {
         var hwnd = GetForegroundWindow();

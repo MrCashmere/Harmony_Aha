@@ -356,7 +356,7 @@ try
                                             verifiedLink, preparedAdapter!, options["internet-status"], options["internet-stop-file"],
                                             ct, Record, NativeWlanReadOnly.WifiDirectRssi,
                                             () => { internetReady = true; Progress("ready"); _ = Task.Run(() => MemoryTrimmer.TrimWorkingSet(compactLoh: true)); },
-                                            preparedCapture: ownedCapture);
+                                            preparedCapture: ownedCapture, restrictedWifi: WifiConnectivity.IsRestricted);
                                         report["phoneInternetSession"] = internet;
                                         internetStopRequested = internet.StopRequested;
                                         internetSharingCompleted = internet.OwnedAdapterRemoved && internet.AllReservationsReleased;
@@ -419,7 +419,7 @@ try
                                         if(internetSharing)
                                         {
                                             probeStage="phone-internet";Progress("adapter");internetSharingStarted=true;
-                                            var internet=await PhoneInternetSession.RunPreparedAsync(raw.Link??throw new IOException("Verified raw link is unavailable."),preparedAdapter!,options["internet-status"],options["internet-stop-file"],ct,Record,NativeWlanReadOnly.WifiDirectRssi, () => { internetReady = true; Progress("ready"); _ = Task.Run(() => MemoryTrimmer.TrimWorkingSet(compactLoh: true)); });
+                                            var internet=await PhoneInternetSession.RunPreparedAsync(raw.Link??throw new IOException("Verified raw link is unavailable."),preparedAdapter!,options["internet-status"],options["internet-stop-file"],ct,Record,NativeWlanReadOnly.WifiDirectRssi, () => { internetReady = true; Progress("ready"); _ = Task.Run(() => MemoryTrimmer.TrimWorkingSet(compactLoh: true)); }, restrictedWifi: WifiConnectivity.IsRestricted);
                                             report["phoneInternetSession"]=internet;
                                             internetStopRequested = internet.StopRequested;
                                             internetSharingCompleted=internet.OwnedAdapterRemoved&&internet.AllReservationsReleased;

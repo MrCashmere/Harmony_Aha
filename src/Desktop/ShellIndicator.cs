@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 
@@ -18,7 +19,7 @@ internal sealed class ShellIndicator : IDisposable
     private bool disposed;
     private bool popupFallback;
     private int transientEmptyCount;
-    private Color backColor;
+    private (Color Top, Color Bottom) background;
     private SignalFrame frame;
     private readonly SignalArtwork artwork = new();
     private SignalFrame rendered;
@@ -92,7 +93,7 @@ internal sealed class ShellIndicator : IDisposable
             {
                 transientEmptyCount = 0;
                 if (!ShellLayout.Hit(area, tray)) { HideWindow(); return; }
-                Present(area, tray);
+                Present(IconBounds(area), tray);
                 return;
             }
             // Ride through brief single-frame XAML hover/state animations without blinking,
@@ -115,26 +116,29 @@ internal sealed class ShellIndicator : IDisposable
         finally { locating = false; }
     }
 
+    // The firmware glyph is wider than the native square. Grow into the
+    // padding on both sides without moving the original Wi-Fi button center.
+    internal static Rectangle IconBounds(Rectangle slot) =>
+        Rectangle.Inflate(slot, (int)Math.Round(slot.Width / 8d), 0);
+
     private void Present(Rectangle area, nint tray)
     {
         // Sample only the native taskbar's padding, outside the network glyph.
         var dc = GetDC(0);
         if (dc == 0) { HideWindow(); return; }
-        uint background;
+        uint top, bottom;
         try
         {
-            background = GetPixel(dc, area.Left + area.Width / 2, area.Top - 2);
-            if (background == uint.MaxValue)
-                background = GetPixel(dc, area.Left + area.Width / 2, area.Bottom + 1);
+            top = GetPixel(dc, area.Left + area.Width / 2, area.Top - 1);
+            bottom = GetPixel(dc, area.Left + area.Width / 2, area.Bottom);
         }
         finally { ReleaseDC(0, dc); }
-        if (background == uint.MaxValue) { HideWindow(); return; }
-        var sampled = ColorTranslator.FromWin32((int)background);
-        bool light = sampled.GetBrightness() > .5f;
+        if (top == uint.MaxValue || bottom == uint.MaxValue) { HideWindow(); return; }
+        var sampled = (ColorTranslator.FromWin32((int)top), ColorTranslator.FromWin32((int)bottom));
         bool needRepaint = Bounds != area || !Visible;
-        if (backColor != sampled)
+        if (background != sampled)
         {
-            backColor = sampled;
+            background = sampled;
             needRepaint = true;
         }
         needRepaint |= frame != rendered;
@@ -166,9 +170,12 @@ internal sealed class ShellIndicator : IDisposable
             using var surface = new Bitmap(area.Width, area.Height, PixelFormat.Format32bppArgb);
             using (var g = Graphics.FromImage(surface))
             {
-                g.Clear(Color.FromArgb(255, sampled.R, sampled.G, sampled.B));
+                var brushBounds = new Rectangle(0, -1, area.Width, area.Height + 2);
+                using var brush = new LinearGradientBrush(brushBounds, background.Top, background.Bottom, LinearGradientMode.Vertical);
+                g.FillRectangle(brush, brushBounds);
+                bool light = background.Top.GetBrightness() + background.Bottom.GetBrightness() > 1;
                 artwork.Draw(g, new Rectangle(Point.Empty, area.Size), light ? Color.Black : Color.White,
-                    frame.Bars ?? 0, frame.Radio, frame.ShowOnTaskbar, frame.Activity);
+                    frame.Bars ?? 0, frame.Radio, frame.ShowOnTaskbar, frame.Activity, taskbar: true);
             }
             PushLayeredBitmap(handle, surface, dst);
             rendered = frame;

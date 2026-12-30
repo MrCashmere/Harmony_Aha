@@ -30,9 +30,11 @@ internal sealed class SignalArtwork : IDisposable
 
     // The original bars, radio type and activity assets are registered to
     // the same 98 x 64 viewBox. Trim only the outside padding as one unit.
-    internal void Draw(Graphics g, Rectangle area, Color color, int? bars, string? radio, bool mobile, Traffic activity)
+    internal void Draw(Graphics g, Rectangle area, Color color, int? bars, string? radio, bool mobile, Traffic activity,
+        bool taskbar = false)
     {
-        int height = Math.Min(area.Height, (int)Math.Round(area.Width * 50 / 88d));
+        int height = taskbar ? (int)Math.Round(area.Height * .875) :
+            Math.Min(area.Height, (int)Math.Round(area.Width * 50 / 88d));
         if (height <= 0) return;
         var target = new Rectangle(area.X, area.Y + (area.Height - height) / 2, area.Width, height);
         void Layer(int row) => PopupControls.DrawTinted(g, layers, target, color, new Rectangle(10, row * 128 + 14, 176, 100));
@@ -91,7 +93,7 @@ internal sealed class ConnectionStatus : Label
         DoubleBuffered = true;
         AutoSize = true;
         UseMnemonic = false;
-        Font = new Font(PopupTheme.Typeface, 8.75f);
+        Font = new Font(PopupTheme.Typeface, 8.25f);
         TextChanged += (_, _) =>
         {
             // Rapid engine progress messages share one entrance. Never fade
@@ -144,7 +146,7 @@ internal sealed class SurfaceCard : TableLayoutPanel
     {
         base.OnPaint(e);
         if (Parent is null || Width <= 2 || Height <= 2) return;
-        int d = Math.Min(LogicalToDeviceUnits(32), Math.Min(Width, Height) - 1);
+        int d = Math.Min(LogicalToDeviceUnits(22), Math.Min(Width, Height) - 1);
         var bounds = new Rectangle(0, 0, Width - 1, Height - 1);
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         using (var corners = new GraphicsPath(FillMode.Alternate))
@@ -170,7 +172,7 @@ internal sealed class RadioBadge : Control
         DoubleBuffered = true;
         TabStop = Visible = false;
         Margin = Padding.Empty;
-        Size = LogicalToDeviceUnits(new Size(36, 24));
+        Size = LogicalToDeviceUnits(new Size(30, 20));
         Anchor = AnchorStyles.Right;
     }
 
@@ -275,19 +277,19 @@ internal sealed class DeviceAvatar : Control
 
         if (isPhone)
         {
-            DrawGlyph(g, ClientRectangle, theme.Accent);
+            DrawGlyph(g, ClientRectangle, theme.Muted);
 
             // Live status indicator dot at bottom-right
             if (connected || connecting)
             {
                 float wave = pulse.IsRunning ? (float)(0.5 - 0.5 * Math.Cos(pulse.Elapsed.TotalSeconds * Math.Tau / 1.25)) : 1;
-                float dot = D(6 + 2 * wave);
-                float dx = Width - D(9) - dot / 2;
-                float dy = Height - D(7) - dot / 2;
+                float dot = D(5 + 2 * wave);
+                float dx = Width - D(7) - dot / 2;
+                float dy = Height - D(6) - dot / 2;
                 float cutout = D(2.0f);
                 using (var cut = new SolidBrush(backdrop))
                     g.FillEllipse(cut, dx - cutout, dy - cutout, dot + cutout * 2f, dot + cutout * 2f);
-                using var fill = new SolidBrush(connected ? theme.Success : UiMotion.Lerp(theme.Tint, theme.Accent, .4f + .6f * wave));
+                using var fill = new SolidBrush(connected ? theme.Success : UiMotion.Lerp(theme.Canvas, theme.Muted, .4f + .6f * wave));
                 g.FillEllipse(fill, dx, dy, dot, dot);
             }
         }
@@ -317,7 +319,7 @@ internal sealed class DeviceAvatar : Control
 // The check mark follows the confirmed preference, not the current Internet route.
 internal sealed class RouteOption : RadioButton
 {
-    private readonly Font hintFont = new(PopupTheme.Typeface, 9f);
+    private readonly Font hintFont = new(PopupTheme.Typeface, 8.25f);
     private readonly RowTransition selection;
     private bool hovering, pressed;
     internal string Route { get; }
@@ -332,8 +334,9 @@ internal sealed class RouteOption : RadioButton
         AutoSize = false;
         DoubleBuffered = true;
         Cursor = Cursors.Hand;
-        Height = LogicalToDeviceUnits(route switch { "auto" => 58, "wifi" => 48, _ => 42 });
-        Font = new Font(PopupTheme.Typeface, 11f);
+        // 9 pt = 12 effective pixels, matching the Win+A tile captions.
+        Height = LogicalToDeviceUnits(route switch { "auto" => 44, "wifi" => 36, _ => 32 });
+        Font = new Font(PopupTheme.Typeface, 9f);
         selection = new(this);
         CheckedChanged += (_, _) => { if (Checked) selection.Start(); else selection.Finish(); };
         VisibleChanged += (_, _) => { if (!Visible) selection.Finish(); };
@@ -370,17 +373,17 @@ internal sealed class RouteOption : RadioButton
             using var focus = new Pen(theme.Accent, D(1));
             g.DrawRoundedRectangle(focus, Rectangle.Inflate(ClientRectangle, -D(2), -D(2)), new Size(D(16), D(16)));
         }
-        int left = D(42);
+        int left = D(32);
         float reveal = UiMotion.EaseOutCubic(selection.Progress);
         Color color = !Enabled ? theme.Muted : Checked ? UiMotion.Lerp(theme.Text, theme.Accent, reveal) : theme.Text;
         const TextFormatFlags flags = TextFormatFlags.NoPadding | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix;
-        int middle = Height / 2 + D(Route switch { "auto" => -3, "phone" => 3, _ => 0 });
-        var caption = new Rectangle(left, 0, Width - left - D(42), Height);
+        int middle = Height / 2 + D(Route switch { "auto" => -2, "phone" => 2, _ => 0 });
+        var caption = new Rectangle(left, 0, Width - left - D(34), Height);
         if (Route == "auto")
         {
-            caption.Height = D(24);
-            caption.Y = middle - D(21);
-            var sub = new Rectangle(left, middle + D(3), caption.Width, D(18));
+            caption.Height = D(18);
+            caption.Y = middle - D(17);
+            var sub = new Rectangle(left, middle + D(1), caption.Width, D(16));
             TextRenderer.DrawText(g, AccessibleDescription, hintFont, sub, theme.Muted, flags);
         }
         TextRenderer.DrawText(g, Text, Font, caption, color, flags);
@@ -389,8 +392,8 @@ internal sealed class RouteOption : RadioButton
             using var line = new Pen(theme.Border);
             g.DrawLine(line, left, Height - 1, Width - D(8), Height - 1);
         }
-        g.TranslateTransform(D(18), middle);
-        g.ScaleTransform(DeviceDpi / 96f, DeviceDpi / 96f);
+        g.TranslateTransform(D(13), middle);
+        g.ScaleTransform(DeviceDpi / 96f * .8f, DeviceDpi / 96f * .8f);
         using var pen = new Pen(color, 1.55f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
         if (Route == "wifi")
         {
@@ -412,8 +415,8 @@ internal sealed class RouteOption : RadioButton
         }
         if (!Checked) return;
         g.ResetTransform();
-        g.TranslateTransform(Width - D(17), middle);
-        g.ScaleTransform(DeviceDpi / 96f, DeviceDpi / 96f);
+        g.TranslateTransform(Width - D(13), middle);
+        g.ScaleTransform(DeviceDpi / 96f * .8f, DeviceDpi / 96f * .8f);
         if (reveal <= .34f)
             g.DrawLine(pen, -7, 0, -7 + 5 * reveal / .34f, 5 * reveal / .34f);
         else

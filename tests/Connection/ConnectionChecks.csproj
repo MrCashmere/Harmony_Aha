@@ -28,6 +28,7 @@
     <Compile Include="../../src/Identity/ProductStorage.cs" />
     <Compile Include="../../src/Protocol/DeviceManagerProtocol.cs" />
     <Compile Include="../../src/Engine/WifiAvailability.cs" />
+    <Compile Include="../../src/Desktop/WifiRadio.cs" />
     <Compile Include="../../src/Engine/SharingEnd.cs" />
   </ItemGroup>
 </Project>

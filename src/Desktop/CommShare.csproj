@@ -10,12 +10,13 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <Version>0.1.26</Version>
-    <ApplicationIcon>Assets/light-5.ico</ApplicationIcon>
+    <ApplicationIcon>Assets/communicationshare.ico</ApplicationIcon>
     <SatelliteResourceLanguages>zh-Hans</SatelliteResourceLanguages>
     <Product>CommShare</Product>
     <Description>Windows 手机通信共享</Description>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../common/WifiConnectivity.cs" />
     <ProjectReference Include="../../src/account/HmsDiscovery/HmsDiscovery.csproj" />
     <EmbeddedResource Include="Assets/communicationshare.ico" />
     <EmbeddedResource Include="Assets/*.png" />

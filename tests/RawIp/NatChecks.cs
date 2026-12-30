@@ -53,6 +53,18 @@ internal static class NatChecks
         Check(nat.Outbound(multicast) is null, "multicast rejected");
         byte[] syn = PacketCodec.ExtractIpv4(PacketCodec.TcpProbeFrame(mac, peer, tunnel, server, 31000, 123, 0, 2))!;
         byte[] mappedSyn = nat.Outbound(syn)!;
+        Check(nat.Counters is { OutboundPayloadBytes: 12, InboundPayloadBytes: 6 },
+            "only accepted UDP payload counts, not invalid packets or the TCP SYN");
+        byte[] ack = syn.ToArray();
+        ack[33] = 0x10;
+        Ipv4TransportPacket.TranslateInPlace(ack, BinaryPrimitives.ReadUInt32BigEndian(tunnel.GetAddressBytes()), 31000, true);
+        Check(nat.Outbound(ack) != null && nat.Counters is { Outbound: 6, OutboundPayloadBytes: 12 },
+            "a real TCP acknowledgment counts as a packet but does not trigger an upload");
+        byte[] data = [.. ack, 42, 43, 44, 45];
+        data[3] = (byte)data.Length;
+        Ipv4TransportPacket.TranslateInPlace(data, BinaryPrimitives.ReadUInt32BigEndian(tunnel.GetAddressBytes()), 31000, true);
+        Check(nat.Outbound(data) != null && nat.Counters is { OutboundPayloadBytes: 16, InboundPayloadBytes: 6 },
+            "an ACK carrying application data triggers only upload");
         Check(mappedSyn is not null && ChecksumsValid(mappedSyn) && nat.Counters.PeakActive == 4, "TCP and UDP share an application port without collision");
         Check(nat.Outbound(Udp(tunnel, server, 33000, 53, 5)) is null && nat.Counters.CapacityDrops == 1, "capacity enforced before allocating sockets");
         byte[] reply = PacketCodec.ExtractIpv4(PacketCodec.TcpProbeFrame(mac, peer, physical, server, SourcePort(mappedSyn!), 124, 99, 0x14))!;

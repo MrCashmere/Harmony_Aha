@@ -6,7 +6,7 @@ namespace CommShare;
 
 // Run on an unlocked Windows desktop. DrawToBitmap repaints the controls and
 // hides the missing pixels produced by the second native ShowWindow.
-internal static class PopupChecks
+internal static partial class PopupChecks
 {
     [STAThread]
     private static void Main(string[] args)
@@ -18,8 +18,12 @@ internal static class PopupChecks
                 !ShellLayout.IsNetworkGlyph('\uF384') || !ShellLayout.IsNetworkGlyph('\uEB60') ||
                 ShellLayout.IsNetworkGlyph('\uE74F'))
                 throw new Exception("ShellLayout.IsNetworkGlyph classification failed.");
-            var area = ShellLayout.FindNetwork();
-            if (area.IsEmpty) throw new Exception("ShellLayout.FindNetwork returned empty bounds on live taskbar.");
+            var slot = ShellLayout.FindNetwork();
+            if (slot.IsEmpty) throw new Exception("ShellLayout.FindNetwork returned empty bounds on live taskbar.");
+            var area = ShellIndicator.IconBounds(slot);
+            if (!area.Contains(slot) || area.Width <= slot.Width || area.Width > slot.Width * 1.33 ||
+                area.Left + area.Right != slot.Left + slot.Right || area.Height != slot.Height)
+                throw new Exception("Enlarged signal must stay centered in the Wi-Fi slot.");
             void SaveGlyph(string name)
             {
                 if (args.Length < 2) return;
@@ -53,6 +57,9 @@ internal static class PopupChecks
                     throw new Exception($"Unexpected position or hit target during {traffic}.");
                 SaveGlyph($"mobile-{(byte)traffic}");
             }
+            indicator.UpdateSignal(phone with { Radio = null, Activity = Traffic.Download });
+            Pump(360);
+            SaveGlyph("mobile-no-radio");
             indicator.UpdateSignal(SignalFrame.ForSession(true, false, "wifi", new(4, -60, "5G"), 0, false));
             Present();
             if (indicator.Visible) throw new Exception("ShellIndicator did not hide when switching back to Wi-Fi.");
@@ -95,11 +102,11 @@ internal static class PopupChecks
             try
             {
                 File.WriteAllText(ProductStorage.TargetFile, "synthetic");
-                File.WriteAllText(ProductStorage.TargetNameFile, "测试手机 Alpha 01");
+                File.WriteAllText(ProductStorage.TargetNameFile, "华为 Pura 80 Pro");
                 File.WriteAllText(Path.Combine(captureRoot, "identity.dpapi"), "");
                 File.WriteAllText(Path.Combine(captureRoot, "binding.dpapi"), "");
                 NpcapSetup.Installed = false;
-                using var popup = new SharingWindow();
+                using var popup = new SharingWindow(_ => Task.FromResult(WifiReadiness.Unchanged));
                 popup.ApplyTheme(PopupTheme.Dark);
                 popup.FitTo(Screen.PrimaryScreen!.WorkingArea);
                 popup.ShowAnimated();
@@ -163,15 +170,25 @@ internal static class PopupChecks
             }
             return;
         }
-        if (args is ["--check-motion-96", _]) Application.SetHighDpiMode(HighDpiMode.DpiUnaware);
+        if (args is ["--check-motion-96" or "--check-discovery-96", _]) Application.SetHighDpiMode(HighDpiMode.DpiUnaware);
         ApplicationConfiguration.Initialize();
         var root = ProductStorage.Pairing;
         try
         {
+            if (args is ["--check-notices" or "--check-notices-native"])
+            {
+                NotificationChecks.Run(root, args[0] == "--check-notices-native");
+                return;
+            }
             File.WriteAllText(ProductStorage.TargetFile, "synthetic");
             File.WriteAllText(Path.Combine(root, "identity.dpapi"), "");
             File.WriteAllText(Path.Combine(root, "binding.dpapi"), "");
-            using var popup = new SharingWindow();
+            if (args is ["--check-discovery" or "--check-discovery-96", var path])
+            {
+                CheckDiscovery(path, args[0] == "--check-discovery");
+                return;
+            }
+            using var popup = new SharingWindow(_ => Task.FromResult(WifiReadiness.Unchanged));
             const int ExtendedStyle = -20, NoActivate = 0x08000000;
             SetWindowLong(popup.Handle, ExtendedStyle, GetWindowLong(popup.Handle, ExtendedStyle) | NoActivate);
             if (args is ["--check-wake"])
@@ -274,6 +291,13 @@ internal static class PopupChecks
         if (latest.ShowOnTaskbar || latest.Network != "wifi") throw new Exception("Wi-Fi slot not restored.");
         SharingGrant.WriteStatus("phone");
         Sample("phone", 235);
+        foreach (var direction in new[] { Traffic.Upload, Traffic.Download, Traffic.None })
+        {
+            SharingGrant.AdvanceCounters(direction);
+            Sample("transfer-" + direction, 240);
+            if (latest.Activity != direction || (popup.QuickTileWithTraffic & 0x88) != (byte)direction)
+                throw new Exception($"Wrong taskbar or quick tile direction for {direction}.");
+        }
         SharingGrant.AdvanceCounters();
         Sample("bidirectional", 260);
         if (!latest.ShowOnTaskbar || latest.Activity != (Traffic.Upload | Traffic.Download))
@@ -329,9 +353,9 @@ internal static class PopupChecks
         Present();
     }
 
-    private static void CaptureWindow(SharingWindow popup, string path)
+    private static void CaptureWindow(Control popup, string path)
     {
-        if (Application.HighDpiMode != HighDpiMode.PerMonitorV2 || !popup.Visible || popup.Opacity < 1)
+        if (Application.HighDpiMode != HighDpiMode.PerMonitorV2 || !popup.Visible || popup is Form { Opacity: < 1 })
             throw new InvalidOperationException("Screenshot requires an opaque native-DPI popup.");
         var screen = SystemInformation.VirtualScreen;
         var rect = popup.Bounds;

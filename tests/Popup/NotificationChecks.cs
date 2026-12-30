@@ -1,0 +1,105 @@
+using Microsoft.Win32;
+using Windows.UI.Notifications;
+using static CommShare.Desktop.NetworkNotice;
+
+namespace CommShare.Desktop;
+
+internal static class NotificationChecks
+{
+    private static void CheckIconSizes()
+    {
+        foreach (int size in new[] { 32, 16, 20, 24, 28, 40, 48, 64, 128 })
+        {
+            using var icon = SignalArtwork.TrayIcon(new Size(size, size));
+            using var image = icon.ToBitmap();
+            var mark = Rectangle.Empty;
+            for (int y = 0; y < size; y++)
+            for (int x = 0; x < size; x++)
+            {
+                var pixel = image.GetPixel(x, y);
+                // Halfway between the blue tile (red ~66) and white mark.
+                if (pixel.A < 128 || pixel.R < 160) continue;
+                var point = new Rectangle(x, y, 1, 1);
+                mark = mark.IsEmpty ? point : Rectangle.Union(mark, point);
+            }
+            // Match the visual weight of neighbouring tray icons without
+            // stretching the signal glyph or expanding the rounded tile.
+            if (image.Size != new Size(size, size) || image.GetPixel(0, 0).A > 20 ||
+                Math.Abs(mark.Width - Math.Round(size * .67)) > 1 ||
+                Math.Abs(mark.Height - Math.Round(size * .65)) > 1 ||
+                Math.Abs(mark.Left + mark.Right - size) > 2 || Math.Abs(mark.Top + mark.Bottom - size) > 2)
+                throw new Exception($"Unexpected {size}px tray icon. Image={image.Size}, signal={mark}");
+        }
+        Console.WriteLine("Passed: centered app icon at all nine tray and notification sizes.");
+    }
+
+    internal static void Run(string directory, bool native)
+    {
+        CheckIconSizes();
+        var state = new NetworkNoticeTracker();
+        void Expect(NetworkNotice expected, string network, string reason, string preference = "auto")
+        {
+            var actual = state.Ready(network, preference, reason);
+            if (actual != expected) throw new Exception($"Notification for {reason}: {actual}, expected {expected}");
+        }
+        state.Begin(SharingTrigger.Manual);
+        Expect(None, "phone", "no-default");
+        Expect(None, "phone", "manual-phone", "phone");
+        state.Begin(SharingTrigger.Automatic);
+        Expect(Connected, "wifi", "wifi-online");
+        Expect(None, "wifi", "checking-wifi");
+        Expect(None, "mixed", "wifi-limited");
+        Expect(Fallback, "phone", "wifi-limited");
+        Expect(None, "phone", "wifi-limited");
+        Expect(None, "unknown", "system");
+        Expect(None, "phone", "wifi-recovering");
+        Expect(None, "phone", "wifi-limited");
+        Expect(None, "wifi", "wifi-online");
+        Expect(Fallback, "phone", "no-default");
+        state.Begin(SharingTrigger.Retry);
+        Expect(Connected, "phone", "no-default");
+        Expect(None, "wifi", "wifi-online");
+        state.Begin(SharingTrigger.Offline);
+        Expect(Connected | Fallback, "phone", "no-default");
+        Expect(None, "phone", "wifi-limited");
+        Console.WriteLine("Passed: manual, auto-ready, actual fallback, recovery, retry and combined notifications.");
+        if (!native) return;
+
+        string id = "CommShare.Checks." + Guid.NewGuid().ToString("N");
+        var toast = NetworkNotifications.CreateToast(Connected | Fallback);
+        toast.SuppressPopup = true;
+        try
+        {
+            var notifier = NetworkNotifications.CreateNotifier(id, directory);
+            toast.Activated += (_, _) => { };
+            Exception? failure = null;
+            toast.Failed += (_, args) => failure = args.ErrorCode;
+            notifier.Show(toast);
+            for (int i = 0; i < 50; i++)
+            {
+                Application.DoEvents();
+                Thread.Sleep(80);
+                if (failure != null) throw failure;
+                var item = ToastNotificationManager.History.GetHistory(id)
+                    .FirstOrDefault(t => t.Group == toast.Group && t.Tag == toast.Tag);
+                if (item == null) continue;
+                var xml = item.Content.GetXml();
+                if (!xml.Contains(NetworkNotifications.Connected) || !xml.Contains(NetworkNotifications.Fallback))
+                    throw new Exception("Unexpected notification text.");
+                using var key = Registry.CurrentUser.OpenSubKey(@"Software\Classes\AppUserModelId\" + id);
+                using var saved = new Bitmap((string)key!.GetValue("IconUri")!);
+                using var icon = SignalArtwork.TrayIcon(saved.Size);
+                using var source = icon.ToBitmap();
+                if (saved.GetPixel(32, 8) != source.GetPixel(32, 8)) throw new Exception("Notification icon mismatch.");
+                Console.WriteLine("Passed: silent native Windows notification read back by group and tag with both lines and app icon.");
+                return;
+            }
+            throw new Exception("Windows did not retain the test notification.");
+        }
+        finally
+        {
+            try { ToastNotificationManager.History.Remove(toast.Tag, toast.Group, id); }
+            finally { Registry.CurrentUser.DeleteSubKey(@"Software\Classes\AppUserModelId\" + id, false); }
+        }
+    }
+}

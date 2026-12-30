@@ -33,14 +33,18 @@ namespace CommShare.Desktop
     {
         private static Guid currentId;
         private static int packets;
+        private static long sent, received;
         internal static bool DelayConnection { get; set; }
         internal static void Progress(string stage) => ProductStorage.WriteJson(
             Path.Combine(ProductStorage.PreparedSession, $"{currentId:N}.progress.json"), new { stage });
         internal static void Finish() => ProductStorage.WriteJson(
             Path.Combine(ProductStorage.PreparedSession, "current.json"), new { id = currentId.ToString("N"), phase = "stopped" });
-        internal static void AdvanceCounters()
+        internal static void AdvanceCounters(Traffic data = Traffic.Upload | Traffic.Download)
         {
+            // Packets flow both ways even in a one-way transfer (TCP ACKs).
             packets++;
+            if ((data & Traffic.Upload) != 0) sent += 256;
+            if ((data & Traffic.Download) != 0) received += 2048;
             WriteStatus("phone");
         }
         internal bool Ready { get; private set; }
@@ -54,6 +58,7 @@ namespace CommShare.Desktop
         internal void Start(Guid id, bool requireAccountProof = false)
         {
             currentId = id;
+            sent = received = packets = 0;
             string directory = ProductStorage.PreparedSession;
             ProductStorage.WriteJson(Path.Combine(directory, "current.json"), new { id = id.ToString("N"), phase = "running" });
             if (DelayConnection) Progress("bluetooth");
@@ -66,7 +71,7 @@ namespace CommShare.Desktop
         }
         internal static void WriteStatus(string mode, string? selectionReason = null)
         {
-            string active = mode == "wifi" ? "wifi" : "phone";
+            string active = mode == "wifi" || selectionReason == "wifi-online" ? "wifi" : "phone";
             string reason = mode == "wifi" ? "manual-wifi" : mode == "phone" ? "manual-phone" : "phone-preferred";
             ProductStorage.WriteJson(Path.Combine(ProductStorage.PreparedSession, $"{currentId:N}.status.json"),
                 new
@@ -76,7 +81,7 @@ namespace CommShare.Desktop
                     activeNetwork = active,
                     routePreference = mode,
                     selectionReason = selectionReason ?? reason,
-                    nat = new { Outbound = packets, Inbound = 2 * packets },
+                    nat = new { Outbound = packets, Inbound = 2 * packets, OutboundPayloadBytes = sent, InboundPayloadBytes = received },
                     wifiConnected = true,
                     wifiDirectRssi = -54
                 });

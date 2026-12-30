@@ -9,41 +9,45 @@ namespace CommShare.Desktop;
 
 internal sealed class SharingWindow : Form
 {
-    private const int PopupWidth = 316;
+    private const int PopupWidth = 256;
     private const string BluetoothBusy = "蓝牙通道被占用，请重开手机蓝牙";
     private PopupTheme theme = PopupTheme.Current;
     private readonly TableLayoutPanel connection = Stack(0);
-    private readonly DeviceAvatar phoneIcon = new(phone: true, logicalSize: 42);
-    private readonly DeviceAvatar computerIcon = new(phone: false, logicalSize: 21);
-    private readonly Label computerName = TextLabel("我的电脑", 9);
+    private readonly DeviceAvatar phoneIcon = new(phone: true, logicalSize: 32);
+    private readonly DeviceAvatar computerIcon = new(phone: false, logicalSize: 17);
+    private readonly Label computerName = TextLabel("我的电脑", 8.25f);
     private readonly ToolTip computerInfo = new();
     private readonly Panel pinField = new() { TabStop = false };
     private bool confirmingChange;
-    private readonly Label phone = TextLabel("", 10.5f, true);
+    private readonly Label phone = TextLabel("", 9f, true);
     private string? namedAddress;
     private string? phoneName;
     private readonly ConnectionStatus state = new();
     private readonly RadioBadge radioBadge = new();
     private readonly Label detail = TextLabel("", 8.5f);
     private const string DriverHint = "请先安装 Npcap 网络驱动，再开始共享。";
-    private readonly Label driverHint = TextLabel(DriverHint, 8.75f);
+    private readonly Label driverHint = TextLabel(DriverHint, 8.25f);
     private readonly CapsuleButton installDriver = new("安装 Npcap", ButtonTone.Primary);
     private readonly CancellationTokenSource lifetime = new();
     private bool installingDriver;
     private readonly SurfaceCard routes = new();
     private readonly MobileTraffic traffic = new();
+    private readonly NetworkNoticeTracker notifications = new();
     private Traffic activity;
     private readonly ActionChip renew = new("重新配对");
-    private readonly ComboBox devices = new() { FlatStyle = FlatStyle.Flat, DrawMode = DrawMode.OwnerDrawFixed, DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "附近的华为手机" };
+    private readonly DevicePicker devices = new();
     private readonly TextBox pin = new() { MaxLength = 6, UseSystemPasswordChar = true, AccessibleName = "六位配对码" };
     private readonly CapsuleButton share = new("配对", ButtonTone.Primary);
     private readonly CapsuleButton secondary = new("更换手机", ButtonTone.Secondary);
-    private readonly PhoneDiscovery discovery = new();
+    private readonly IPhoneDiscovery discovery;
+    private readonly Func<CancellationToken, Task<WifiReadiness>> ensureWifi;
+    private CancellationTokenSource? preparingSearch;
+    private bool wifiBlocked, checkingWifi;
     private readonly TableLayoutPanel page = Stack(0);
     private readonly TableLayoutPanel actions = Stack(0);
     private readonly Panel viewport = new() { Dock = DockStyle.Fill };
-    private NearbyDevice[] listed = [];
-    private Rectangle workArea;
+    private readonly PopupResizeSurface resize = new();
+    private Rectangle workArea, iconBounds;
     private bool alignTop, fitPending = true;
     private bool animate;
     private int signalStep;
@@ -83,14 +87,18 @@ internal sealed class SharingWindow : Form
     internal event Action? ReadyToExit;
     internal event Action<string?, bool, bool>? SessionEnded;
     internal event Action? SessionReady;
+    internal event Action<NetworkNotice>? NetworkChanged;
     internal event Action? ManualStopRequested;
     internal event Action? ManualStartRequested;
     internal event Action? PairingCompleted;
     internal event Action<bool>? LidChanged;
     internal bool OwnsDialog { get; private set; }
+    internal bool ChoosingPhone => devices.DroppedDown;
 
-    internal SharingWindow()
+    internal SharingWindow(Func<CancellationToken, Task<WifiReadiness>> ensureWifi, IPhoneDiscovery? discovery = null)
     {
+        this.ensureWifi = ensureWifi;
+        this.discovery = discovery ?? new PhoneDiscovery();
         StartPosition = FormStartPosition.Manual;
         ShowInTaskbar = false;
         FormBorderStyle = FormBorderStyle.None;
@@ -108,9 +116,10 @@ internal sealed class SharingWindow : Form
         page.Layout += (_, _) => fitPending = true;
         viewport.Controls.Add(page);
         Controls.Add(viewport);
-        page.Padding = new Padding(LogicalToDeviceUnits(16));
+        Controls.Add(resize);
+        page.Padding = new Padding(LogicalToDeviceUnits(12));
         var header = Row(SizeType.Percent, 100, SizeType.AutoSize, 0);
-        var title = TextLabel("通信共享", 15f, true);
+        var title = TextLabel("通信共享", 11.25f, true);
         title.Anchor = AnchorStyles.Left;
         var computer = WindowsDeviceInfo.Read();
         string model = computer.MarketingName ?? $"{computer.Manufacturer} {computer.Model}";
@@ -119,28 +128,28 @@ internal sealed class SharingWindow : Form
         computerInfo.SetToolTip(computerName, description);
         computerInfo.SetToolTip(computerIcon, description);
         computerName.Anchor = AnchorStyles.Left;
-        var device = Row(SizeType.Absolute, LogicalToDeviceUnits(26), SizeType.AutoSize, 0);
+        var device = Row(SizeType.Absolute, LogicalToDeviceUnits(21), SizeType.AutoSize, 0);
         device.Anchor = AnchorStyles.Right;
         device.Controls.Add(computerIcon, 0, 0);
         device.Controls.Add(computerName, 1, 0);
         header.Controls.Add(title, 0, 0);
         header.Controls.Add(device, 1, 0);
-        Add(page, header, bottom: 12);
+        Add(page, header, bottom: 8);
         Add(page, driverHint, bottom: 6);
-        Add(page, installDriver, bottom: 12);
-        installDriver.Height = LogicalToDeviceUnits(36);
+        Add(page, installDriver, bottom: 8);
+        installDriver.Height = LogicalToDeviceUnits(32);
         installDriver.Click += async (_, _) => await InstallDriverAsync();
 
-        var identity = Row(SizeType.Absolute, LogicalToDeviceUnits(48), SizeType.Percent, 100);
+        var identity = Row(SizeType.Absolute, LogicalToDeviceUnits(36), SizeType.Percent, 100);
         identity.Controls.Add(phoneIcon, 0, 0);
         var identityText = Stack(0);
         identityText.Anchor = AnchorStyles.Left | AnchorStyles.Right;
         phone.AutoSize = false;
-        phone.MinimumSize = new Size(0, LogicalToDeviceUnits(20));
+        phone.MinimumSize = new Size(0, LogicalToDeviceUnits(17));
         phone.Height = phone.MinimumSize.Height;
         phone.TextAlign = ContentAlignment.MiddleLeft;
         phone.AutoEllipsis = true;
-        Add(identityText, phone, bottom: 3);
+        Add(identityText, phone, bottom: 1);
         Add(identityText, state);
         var info = Row(SizeType.Percent, 100, SizeType.AutoSize, 0);
         info.Anchor = AnchorStyles.Left | AnchorStyles.Right;
@@ -151,38 +160,28 @@ internal sealed class SharingWindow : Form
         info.Controls.Add(renew, 2, 0);
         renew.Anchor = AnchorStyles.Right;
         identity.Controls.Add(info, 1, 0);
-        Add(connection, identity, bottom: 12);
-        // Inset the opaque rows past the card corners. Keep 64/48/48 logical pixels including the ends.
-        routes.Padding = new Padding(LogicalToDeviceUnits(8), LogicalToDeviceUnits(6), LogicalToDeviceUnits(8), LogicalToDeviceUnits(6));
+        Add(connection, identity, bottom: 8);
+        // Inset the opaque rows past the card corners. The first row includes a secondary line.
+        routes.Padding = new Padding(LogicalToDeviceUnits(6), LogicalToDeviceUnits(4), LogicalToDeviceUnits(6), LogicalToDeviceUnits(4));
         Add(routes, new RouteOption("auto", "自动切换", SelectOption));
         Add(routes, new RouteOption("wifi", "Wi-Fi", SelectOption));
         Add(routes, new RouteOption("phone", "移动数据", SelectOption));
-        Add(connection, routes, bottom: 12);
-        Add(connection, detail, bottom: 10);
+        Add(connection, routes, bottom: 8);
+        Add(connection, detail, bottom: 8);
         pin.TextAlign = HorizontalAlignment.Center;
-        pin.Font = new Font("Segoe UI", 12, FontStyle.Bold);
+        pin.Font = new Font("Segoe UI", 11, FontStyle.Bold);
         pin.BorderStyle = BorderStyle.None;
-        pinField.Height = LogicalToDeviceUnits(38);
+        pinField.Height = LogicalToDeviceUnits(32);
         pinField.Padding = new Padding(LogicalToDeviceUnits(10), (pinField.Height - pin.PreferredHeight) / 2, LogicalToDeviceUnits(10), 0);
         pin.Dock = DockStyle.Top;
         pinField.Controls.Add(pin);
         PopupControls.RoundSurface(pinField, 10, () => theme.Border);
-        devices.ItemHeight = LogicalToDeviceUnits(32);
-        devices.DrawItem += (_, e) =>
-        {
-            bool selected = e.State.HasFlag(DrawItemState.Selected);
-            e.Graphics.Clear(selected ? theme.Tint : theme.Secondary);
-            if (e.Index < 0 || e.Index >= devices.Items.Count) return;
-            TextRenderer.DrawText(e.Graphics, devices.GetItemText(devices.Items[e.Index]), devices.Font,
-                Rectangle.Inflate(e.Bounds, -LogicalToDeviceUnits(6), 0), selected ? theme.Accent : theme.Text,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-        };
-        Add(connection, devices, bottom: 10);
-        Add(connection, pinField, bottom: 10);
+        Add(connection, devices, bottom: 8);
+        Add(connection, pinField, bottom: 8);
         actions.ColumnCount = 2;
-        actions.MinimumSize = new Size(0, LogicalToDeviceUnits(40));
+        actions.MinimumSize = new Size(0, LogicalToDeviceUnits(32));
         actions.RowCount = 1;
-        actions.RowStyles.Add(new RowStyle(SizeType.Absolute, LogicalToDeviceUnits(40)));
+        actions.RowStyles.Add(new RowStyle(SizeType.Absolute, LogicalToDeviceUnits(32)));
         actions.ColumnStyles.Clear();
         actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         actions.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -202,7 +201,7 @@ internal sealed class SharingWindow : Form
         share.Click += async (_, _) =>
         {
             pendingTilePhoneRoute = false;
-            if (!confirmingChange && session is null && pairing is null && HasPairing() && !needsPairing && !grant.Ready)
+            if (!confirmingChange && session is null && pairing is null && HasPairing() && !needsPairing)
             {
                 await ConnectSavedPhoneAsync();
                 return;
@@ -210,7 +209,7 @@ internal sealed class SharingWindow : Form
             Run(PrimaryAction);
         };
         secondary.Click += (_, _) => Run(SecondaryAction);
-        devices.SelectedIndexChanged += (_, _) =>
+        devices.SelectionChanged += () =>
         {
             if (devices.Visible) share.Enabled = devices.SelectedItem is NearbyDevice;
         };
@@ -220,11 +219,13 @@ internal sealed class SharingWindow : Form
             {
                 motionTimer.Stop();
                 entrance.Reset();
+                resize.Finish(clear: true);
+                targetBounds = Rectangle.Empty;
                 confirmingChange = false;
-                discovery.Stop();
+                StopDiscovery();
                 ScheduleMemoryTrim();
             }
-            else if (!HasTarget() && pairing is null && session is null) discovery.Start();
+            else if (!HasTarget() && pairing is null && session is null) StartDiscovery();
             if (Visible)
             {
                 fitPending = true;
@@ -284,6 +285,7 @@ internal sealed class SharingWindow : Form
 
     internal void ApplyTheme(PopupTheme colors)
     {
+        if (theme != colors) resize.Finish(clear: true);
         theme = colors;
         SuspendLayout();
         BackColor = theme.Canvas;
@@ -293,8 +295,9 @@ internal sealed class SharingWindow : Form
         phoneIcon.Theme = computerIcon.Theme = theme;
         radioBadge.ForeColor = theme.Muted;
         renew.Theme = theme;
-        pinField.BackColor = pin.BackColor = devices.BackColor = theme.Secondary;
-        pin.ForeColor = devices.ForeColor = theme.Text;
+        devices.Theme = theme;
+        pinField.BackColor = pin.BackColor = theme.Secondary;
+        pin.ForeColor = theme.Text;
         share.Theme = secondary.Theme = installDriver.Theme = theme;
         routes.Theme = theme;
         ResumeLayout(true);
@@ -307,7 +310,7 @@ internal sealed class SharingWindow : Form
         string.Join(' ', text.Replace('\u00B7', ' ').Split(' ', StringSplitOptions.RemoveEmptyEntries));
 
     internal bool CanUseSavedPhone => !IsDisposed && !quitWhenStopped && !needsPairing &&
-        !confirmingChange && pairing is null && HasPairing();
+        !confirmingChange && !checkingWifi && pairing is null && HasPairing();
 
     internal bool IsSessionActive => session.HasValue;
     internal bool IsGrantReady => grant.Ready;
@@ -360,7 +363,7 @@ internal sealed class SharingWindow : Form
         Run(() =>
         {
             notice = null;
-            StartSharing(reconnect: false, requireAccountProof: requireAccountProof);
+            StartSharing(requireAccountProof ? SharingTrigger.Automatic : SharingTrigger.Offline, requireAccountProof);
             RefreshState();
         });
     }
@@ -373,11 +376,57 @@ internal sealed class SharingWindow : Form
             Run(RefreshState);
     }
 
-    internal async Task ConnectSavedPhoneAsync()
+    internal async Task ConnectSavedPhoneAsync(bool atLogin = false)
     {
         if (!CanUseSavedPhone || session.HasValue || grant.Preparing) return;
         if (!grant.Ready) await PrepareSharingAsync();
-        if (CanUseSavedPhone && !session.HasValue && grant.Ready) Run(PrimaryAction);
+        if (!CanUseSavedPhone || session.HasValue || !grant.Ready) return;
+        checkingWifi = true;
+        WifiReadiness wifi;
+        try { wifi = await ensureWifi(lifetime.Token); }
+        catch (OperationCanceledException) { return; }
+        finally { checkingWifi = false; }
+        if (!CanUseSavedPhone || session.HasValue || !grant.Ready) return;
+        if (wifi == WifiReadiness.Blocked)
+        {
+            notice = "请开启电脑 Wi-Fi";
+            pendingTilePhoneRoute = false;
+            Run(RefreshState);
+            return;
+        }
+        if (atLogin) Run(() => { StartSharing(SharingTrigger.Automatic); RefreshState(); });
+        else Run(PrimaryAction);
+    }
+
+    private void StopDiscovery()
+    {
+        preparingSearch?.Cancel();
+        preparingSearch = null;
+        discovery.Stop();
+    }
+
+    private async void StartDiscovery()
+    {
+        StopDiscovery();
+        wifiBlocked = false;
+        using var search = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        preparingSearch = search;
+        try
+        {
+            var wifi = await ensureWifi(search.Token);
+            if (search.IsCancellationRequested || !Visible || HasTarget() || pairing != null || session != null) return;
+            wifiBlocked = wifi == WifiReadiness.Blocked;
+            discovery.Start();
+        }
+        catch (OperationCanceledException) { }
+        finally
+        {
+            if (preparingSearch == search)
+            {
+                preparingSearch = null;
+                if (!IsDisposed && Visible) Run(RefreshState);
+            }
+        }
     }
 
     internal async Task PrepareSharingAsync()
@@ -448,10 +497,11 @@ internal sealed class SharingWindow : Form
         base.Dispose(disposing);
     }
 
-    internal void FitTo(Rectangle area, bool top = false)
+    internal void FitTo(Rectangle area, Rectangle? icon = null)
     {
         workArea = area;
-        alignTop = top;
+        iconBounds = icon ?? new Rectangle(area.Left + area.Width / 2, area.Bottom, 1, 1);
+        alignTop = iconBounds.Top + iconBounds.Height / 2 < area.Top + area.Height / 2;
         fitPending = true;
         if (Visible) FitContent();
         else Bounds = Placement(Size);
@@ -460,8 +510,11 @@ internal sealed class SharingWindow : Form
     private Rectangle Placement(Size size)
     {
         int gap = LogicalToDeviceUnits(8);
-        int x = Math.Max(workArea.Left, workArea.Right - size.Width - gap);
-        int y = alignTop ? workArea.Top + gap : Math.Max(workArea.Top, workArea.Bottom - size.Height - gap);
+        int center = iconBounds.Left + iconBounds.Width / 2;
+        int x = Math.Clamp(center - size.Width / 2, workArea.Left + gap,
+            Math.Max(workArea.Left + gap, workArea.Right - size.Width - gap));
+        int y = alignTop ? iconBounds.Bottom + gap : iconBounds.Top - size.Height - gap;
+        y = Math.Clamp(y, workArea.Top + gap, Math.Max(workArea.Top + gap, workArea.Bottom - size.Height - gap));
         return new Rectangle(new Point(x, y), size);
     }
 
@@ -504,9 +557,26 @@ internal sealed class SharingWindow : Form
         if (overflow)
             WrapText(page, width - page.Padding.Horizontal - SystemInformation.VerticalScrollBarWidth);
         if (viewport.AutoScroll && !overflow) viewport.AutoScroll = false;
-        targetBounds = Placement(new Size(width, Math.Min(desired, maxHeight)));
-        if (entrance.IsRunning) StepWindowMotion();
-        else if (Bounds != targetBounds) Bounds = targetBounds;
+        var next = Placement(new Size(width, Math.Min(desired, maxHeight)));
+        bool heightChange = targetBounds.Width == width && targetBounds.Height != next.Height;
+        bool canAnimate = !overflow && UiMotion.Enabled;
+        targetBounds = next;
+        if (heightChange && canAnimate && page.Size == next.Size && Opacity == 1 &&
+            resize.Begin(page, actions.Height + page.Padding.Bottom + LogicalToDeviceUnits(5)))
+        {
+            entrance.Restart();
+            motionTimer.Start();
+        }
+        else if (entrance.IsRunning && canAnimate) StepWindowMotion();
+        else
+        {
+            motionTimer.Stop();
+            entrance.Reset();
+            if (!canAnimate) resize.Finish(clear: true);
+            if (Bounds != next) Bounds = next;
+            if (canAnimate && !session.HasValue && page.Size == next.Size)
+                resize.Remember(page);
+        }
         if (!viewport.AutoScroll && overflow) viewport.AutoScroll = true;
         fitPending = false;
     }
@@ -514,6 +584,23 @@ internal sealed class SharingWindow : Form
     private void StepWindowMotion()
     {
         if (!Visible || IsDisposed) { motionTimer.Stop(); return; }
+        if (resize.Running)
+        {
+            float elapsed = Math.Min(1, (float)entrance.Elapsed.TotalMilliseconds / 220f);
+            float progress = elapsed * elapsed * (3 - 2 * elapsed);
+            int height = resize.StartHeight + (int)MathF.Round((targetBounds.Height - resize.StartHeight) * progress);
+            var bounds = Placement(new Size(targetBounds.Width, height));
+            if (Bounds != bounds) Bounds = bounds;
+            resize.Advance(progress);
+            if (elapsed >= 1)
+            {
+                motionTimer.Stop();
+                entrance.Reset();
+                resize.Finish();
+                viewport.Refresh();
+            }
+            return;
+        }
         float t = (float)entrance.Elapsed.TotalMilliseconds / 180f;
         float eased = UiMotion.EaseOutCubic(t);
         int offset = (int)MathF.Round(LogicalToDeviceUnits(8) * (1 - eased));
@@ -549,12 +636,17 @@ internal sealed class SharingWindow : Form
         if (!reuseTarget)
         {
             if (devices.SelectedItem is not NearbyDevice target) return;
+            if (!discovery.Snapshot().Devices.Any(item => item.Address == target.Address))
+            {
+                RefreshState();
+                return;
+            }
             Directory.CreateDirectory(ProductStorage.Pairing);
             File.WriteAllText(ProductStorage.TargetFile, target.Address);
             try { File.WriteAllText(ProductStorage.TargetNameFile, DisplayName(target.Name)); } catch { }
         }
         if (!HasTarget()) return;
-        discovery.Stop();
+        StopDiscovery();
         cancelledPairing = false;
         resumeAfterPairing = needsPairing && failedSession && grant.Ready;
         pinSubmitted = false;
@@ -591,7 +683,7 @@ internal sealed class SharingWindow : Form
         }
     }
 
-    private void StartSharing(bool reconnect = false, bool requireAccountProof = false)
+    private void StartSharing(SharingTrigger trigger = SharingTrigger.Manual, bool requireAccountProof = false)
     {
         EnsureSessionWatcher();
         Guid id = Guid.NewGuid();
@@ -603,6 +695,7 @@ internal sealed class SharingWindow : Form
             grant.SetRoutePreference("phone");
         }
         requestedAt = DateTimeOffset.UtcNow;
+        notifications.Begin(trigger);
         traffic.Reset();
         session = id;
         sessionReadySignaled = false;
@@ -610,7 +703,7 @@ internal sealed class SharingWindow : Form
         animate = UiMotion.Enabled;
         failedSession = false;
         stopping = false;
-        reconnecting = reconnect;
+        reconnecting = trigger == SharingTrigger.Retry;
     }
 
     private void EnsureSessionWatcher()
@@ -701,7 +794,7 @@ internal sealed class SharingWindow : Form
         if (!HasTarget())
         {
             notice = null;
-            discovery.Start();
+            StartDiscovery();
             RefreshState();
             return;
         }
@@ -717,7 +810,7 @@ internal sealed class SharingWindow : Form
             File.Delete(Path.Combine(ProductStorage.Pairing, name));
         needsPairing = failedSession = false;
         notice = null;
-        discovery.Start();
+        StartDiscovery();
         RefreshState();
     }
 
@@ -748,6 +841,8 @@ internal sealed class SharingWindow : Form
         if (known && Visible && namedAddress is null)
         {
             namedAddress = File.ReadAllText(ProductStorage.TargetFile).Trim();
+            if (File.Exists(ProductStorage.TargetNameFile))
+                phoneName = DisplayName(File.ReadAllText(ProductStorage.TargetNameFile).Trim());
             _ = ReadPhoneNameAsync(namedAddress);
         }
         if (!known) { namedAddress = null; phoneName = null; }
@@ -755,19 +850,22 @@ internal sealed class SharingWindow : Form
         string? outcome = pairing is null ? null : Value(ProductStorage.ReadJson(attempt!.Report + ".progress.json"), "outcome");
         bool waitingForPin = outcome == "WaitingForPin" && !pinSubmitted;
         bool selecting = !known && pairing is null && session is null;
-        var nearby = selecting && Visible ? discovery.Snapshot() : (Array.Empty<NearbyDevice>(), false, false);
-        if (selecting && Visible) UpdateDevices(nearby.Item1);
-        devices.Visible = selecting && nearby.Item1.Length > 0;
+        var nearby = selecting && Visible && preparingSearch == null
+            ? discovery.Snapshot()
+            : (Devices: Array.Empty<NearbyDevice>(), Searching: preparingSearch != null, Failed: false);
+        devices.Visible = selecting;
+        if (selecting && Visible)
+            devices.SetOptions(nearby.Devices, nearby.Devices.Length != 0 ? "请选择手机" :
+                nearby.Failed ? "请开启电脑蓝牙" : "请打开手机蓝牙设置");
         bool focusPin = waitingForPin && !pin.Visible && Visible;
         pinField.Visible = waitingForPin;
         if (focusPin) pin.Focus();
-        renew.Visible = !confirmingChange && paired && !needsPairing && session is null && pairing is null && !grant.Preparing;
+        renew.Visible = !confirmingChange && paired && !needsPairing && session is null && pairing is null && !grant.Preparing && !checkingWifi;
         secondary.Visible = session is null;
-        secondary.Enabled = !grant.Preparing || pairing is not null;
+        secondary.Enabled = !grant.Preparing && !checkingWifi || pairing is not null;
         secondary.Text = confirmingChange ? "取消" : pairing is not null ? "取消配对" : known ? "更换手机" : "重新搜索";
-        share.Visible = !selecting || nearby.Item1.Length > 0;
         share.Enabled = session is not null ? !stopping : pairing is not null ? waitingForPin :
-            needsPairing || (!grant.Preparing && (paired ? !driverNeeded : devices.SelectedItem is NearbyDevice));
+            needsPairing || (!grant.Preparing && !checkingWifi && (paired ? !driverNeeded : devices.SelectedItem is NearbyDevice));
         if (!session.HasValue && !confirmingChange)
             share.Text = pairing is not null ? "确认配对" : needsPairing ? "重新配对" :
                 !paired ? "配对" : grant.Preparing ? "正在准备…" : failedSession ? "重新连接" : "开始共享";
@@ -822,6 +920,8 @@ internal sealed class SharingWindow : Form
             if (showRoutes)
             {
                 badge = signal;
+                var notification = notifications.Ready(activeNetwork, routePreference, Value(status, "selectionReason"));
+                if (notification != NetworkNotice.None) NetworkChanged?.Invoke(notification);
                 if (!sessionReadySignaled)
                 {
                     sessionReadySignaled = true;
@@ -857,7 +957,7 @@ internal sealed class SharingWindow : Form
             detail.Text = notice ?? "";
             string trayText = showRoutes ? readyText : state.Text;
             UpdateTray(frame with { Activity = activity },
-                showRoutes && signal.Bars is int bars ? $"{trayText}  信号 {bars} 格" : trayText);
+                showRoutes && signal.Bars is int bars ? $"{trayText}，信号{bars}格" : trayText);
         }
         else if (pairing is not null)
         {
@@ -876,12 +976,12 @@ internal sealed class SharingWindow : Form
         }
         else
         {
-            state.Text = needsPairing ? paired ? "需要重新验证" : "配对未完成" :
+            state.Text = checkingWifi ? "正在检查 Wi-Fi" : needsPairing ? paired ? "需要重新验证" : "配对未完成" :
                 failedSession ? "未连接" :
                 paired ? grant.Preparing ? "正在准备" : driverNeeded ? "等待安装 Npcap" : "已配对" :
-                nearby.Item1.Length > 0 ? "选择手机" : nearby.Item2 ? "正在搜索" : "未找到手机";
-            detail.Text = notice ?? (selecting && nearby.Item1.Length == 0 ?
-                nearby.Item3 ? "请开启电脑蓝牙" : "请打开手机蓝牙设置" : "");
+                wifiBlocked ? "请开启电脑 Wi-Fi" : nearby.Devices.Length > 0 ? "选择手机" :
+                nearby.Searching ? "正在搜索" : "未找到手机";
+            detail.Text = notice ?? "";
             if (needsPairing || failedSession) statusColor = theme.Warning;
             else if (paired && grant.Ready) statusColor = theme.Accent;
             string idleTray = needsPairing || failedSession ? state.Text :
@@ -956,23 +1056,6 @@ internal sealed class SharingWindow : Form
             UnauthorizedAccessException or IOException or InvalidOperationException) { }
     }
 
-    private void UpdateDevices(NearbyDevice[] nearby)
-    {
-        if (devices.DroppedDown || listed.SequenceEqual(nearby)) return;
-        string? previous = (devices.SelectedItem as NearbyDevice)?.Address;
-        devices.BeginUpdate();
-        try
-        {
-            devices.Items.Clear();
-            devices.Items.AddRange(nearby);
-            int selected = Array.FindIndex(nearby, item => item.Address == previous);
-            if (selected < 0 && nearby.Length > 0 && (nearby.Length == 1 || nearby[0].AccountCandidate)) selected = 0;
-            devices.SelectedIndex = selected;
-            listed = nearby;
-        }
-        finally { devices.EndUpdate(); }
-    }
-
     private void UpdateTray(SignalFrame frame, string label)
     {
         if (trayStatus == (frame, label)) return;
@@ -1006,7 +1089,7 @@ internal sealed class SharingWindow : Form
             if (resumeAfterPairing && grant.Ready)
             {
                 notice = null;
-                StartSharing(reconnect: true);
+                StartSharing(SharingTrigger.Retry);
             }
             return;
         }
@@ -1060,7 +1143,7 @@ internal sealed class SharingWindow : Form
         if (phase == "failed" && transient && !CheckNetworkBeforeRetry && !needsPairing && !stopping &&
             !reconnecting && !quitWhenStopped && grant.Ready)
         {
-            StartSharing(reconnect: true, requireAccountProof: sessionRequiresAccountProof);
+            StartSharing(SharingTrigger.Retry, sessionRequiresAccountProof);
             return;
         }
         int? phoneResult = report is JsonElement { ValueKind: JsonValueKind.Object } data &&

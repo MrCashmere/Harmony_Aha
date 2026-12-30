@@ -157,6 +157,11 @@ int natChecks = NatChecks.Run();
 var wlan = Guid.NewGuid();
 var wired = Guid.NewGuid();
 var candidates = new Dictionary<Guid, bool> { [wlan] = true };
+Require(InternetSelection.RestrictedWifi(candidates, id => id == wlan) &&
+    !InternetSelection.RestrictedWifi(candidates, id => id == wired) &&
+    !InternetSelection.RestrictedWifi(new() { [wired] = false }, _ => true) &&
+    !InternetSelection.RestrictedWifi(new() { [wired] = false, [wlan] = true }, _ => true),
+    "Only an explicitly restricted, sole WLAN default can override stale Internet status");
 var policy = new InternetSelection();
 Require(InternetSelection.Classify([], []) == AlternativeInternet.None, "No usable alternative default");
 Require(InternetSelection.Classify(candidates, new() { [wired] = 0x40 }) == AlternativeInternet.Unknown,
@@ -189,6 +194,9 @@ Require(policy.DefaultMetric(AlternativeInternet.None, 15000, RoutePreference.Wi
     "Manual Wi-Fi preference falls back to phone when Wi-Fi disconnects");
 Require(policy.DefaultMetric(AlternativeInternet.Online, 16000, RoutePreference.Auto, wifiConnected: true) is null && policy.Reason == "wifi-online",
     "Restoring auto preference returns to automatic Wi-Fi selection");
+Require(policy.DefaultMetric(limited, 17000) == 256 && policy.DefaultMetric(limited, 22000, RoutePreference.Wifi) is null &&
+    policy.DefaultMetric(limited, 23000) == 256 && policy.DefaultMetric(limited, 27000) == 0,
+    "Manual selection breaks the automatic observation window");
 Require(InternetSelection.IsLocalProxyTun((System.Net.NetworkInformation.NetworkInterfaceType)53, "Meta", "Meta Tunnel", [IPAddress.Parse("198.18.0.1")]),
     "Clash Meta Fake-IP TUN is recognized as local proxy shim");
 Require(InternetSelection.IsLocalProxyTun((System.Net.NetworkInformation.NetworkInterfaceType)53, "sing-tun", "sing-box Tunnel", [IPAddress.Parse("172.19.0.1")]),

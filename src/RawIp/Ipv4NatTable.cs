@@ -10,7 +10,11 @@ public interface INatPortReservation : IDisposable
 }
 
 public sealed record NatCounters(long Created, long Expired, long Outbound, long Inbound,
-    long InvalidPackets, long UnmatchedReplies, long CapacityDrops, int Active, int Quarantined, int PeakActive);
+    long InvalidPackets, long UnmatchedReplies, long CapacityDrops, int Active, int Quarantined, int PeakActive)
+{
+    public long OutboundPayloadBytes { get; init; }
+    public long InboundPayloadBytes { get; init; }
+}
 
 /// <summary>One session, one pump owner. Only TCP/UDP without fragments or IPv4 options.</summary>
 public sealed class Ipv4NatTable : IDisposable
@@ -46,6 +50,7 @@ public sealed class Ipv4NatTable : IDisposable
     private ushort nextIcmpId = 0x4000;
     private bool disposed;
     private long created, expired, sent, received, invalid, unmatched, capacityDrops;
+    private long sentPayload, receivedPayload;
     private int peak;
     private long nextSweep = long.MaxValue;
 
@@ -58,7 +63,11 @@ public sealed class Ipv4NatTable : IDisposable
         this.reserve = reserve ?? (protocol => new SocketReservation(physical, protocol));
     }
 
-    public NatCounters Counters => new(created, expired, sent, received, invalid, unmatched, capacityDrops, outbound.Count, retired.Count, peak);
+    public NatCounters Counters => new(created, expired, sent, received, invalid, unmatched, capacityDrops, outbound.Count, retired.Count, peak)
+    {
+        OutboundPayloadBytes = sentPayload,
+        InboundPayloadBytes = receivedPayload
+    };
     internal (byte Protocol, ushort Port)[] ReservedPorts => outbound.Values.Concat(retired.Select(r => r.Entry))
         .Select(e => (e.Flow.Protocol, e.Reservation.Port)).ToArray();
 
@@ -95,6 +104,7 @@ public sealed class Ipv4NatTable : IDisposable
         }
         Touch(entry, packet);
         sent++;
+        sentPayload += Ipv4TransportPacket.PayloadLength(packet);
         Ipv4TransportPacket.TranslateInPlace(packet, physical, entry.Reservation.Port, true);
         return true;
     }
@@ -117,6 +127,7 @@ public sealed class Ipv4NatTable : IDisposable
         { unmatched++; return false; }
         Touch(entry, packet);
         received++;
+        receivedPayload += Ipv4TransportPacket.PayloadLength(packet);
         Ipv4TransportPacket.TranslateInPlace(packet, tunnel, entry.Flow.ApplicationPort, false);
         return true;
     }

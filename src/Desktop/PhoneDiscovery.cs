@@ -14,7 +14,15 @@ internal sealed record NearbyDevice(string Name, string Address)
     public override string ToString() => AccountCandidate ? $"[同账号] {Name}" : Name;
 }
 
-internal sealed class PhoneDiscovery : IDisposable
+internal interface IPhoneDiscovery : IDisposable
+{
+    void SeedAccountCandidate(NearbyDevice? candidate);
+    void Start();
+    void Stop();
+    (NearbyDevice[] Devices, bool Searching, bool Failed) Snapshot();
+}
+
+internal sealed class PhoneDiscovery : IPhoneDiscovery
 {
     private const string AddressProperty = "System.Devices.Aep.DeviceAddress";
     private const string PresentProperty = "System.Devices.Aep.IsPresent";
@@ -38,12 +46,12 @@ internal sealed class PhoneDiscovery : IDisposable
     private AccountMatches? matches;
     private NearbyDevice? preDiscoveredAccountPhone;
 
-    internal void SeedAccountCandidate(NearbyDevice? candidate)
+    public void SeedAccountCandidate(NearbyDevice? candidate)
     {
         lock (gate) preDiscoveredAccountPhone = candidate;
     }
 
-    internal void Start()
+    public void Start()
     {
         Stop();
         var limit = new CancellationTokenSource(TimeSpan.FromSeconds(28));
@@ -99,7 +107,7 @@ internal sealed class PhoneDiscovery : IDisposable
         }
     }
 
-    internal (NearbyDevice[] Devices, bool Searching, bool Failed) Snapshot()
+    public (NearbyDevice[] Devices, bool Searching, bool Failed) Snapshot()
     {
         if (Stopwatch.GetElapsedTime(startedAt) >= TimeSpan.FromSeconds(30)) Stop();
         lock (gate)
@@ -162,7 +170,7 @@ internal sealed class PhoneDiscovery : IDisposable
         return new NearbyDevice(name.Replace('\u00B7', ' ').Trim(), formatted);
     }
 
-    internal void Stop()
+    public void Stop()
     {
         DeviceWatcher[] previous;
         CancellationTokenSource? limit;

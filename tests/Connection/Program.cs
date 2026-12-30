@@ -134,6 +134,15 @@ using (var stop = new CancellationTokenSource())
     catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
 }
 
+int switches = 0;
+Task<bool> PowerOn(int index, CancellationToken _) => Task.FromResult(++switches == 1 && index == 1);
+if (await WifiRadio.EnableAsync([RadioState.Off, RadioState.On], PowerOn, default) != WifiReadiness.Unchanged ||
+    await WifiRadio.EnableAsync([RadioState.Disabled], PowerOn, default) != WifiReadiness.Blocked ||
+    await WifiRadio.EnableAsync([RadioState.Unknown], PowerOn, default) != WifiReadiness.Unchanged ||
+    await WifiRadio.EnableAsync([RadioState.Disabled, RadioState.Off], PowerOn, default) != WifiReadiness.Enabled ||
+    await WifiRadio.EnableAsync([RadioState.Off], PowerOn, default) != WifiReadiness.Blocked || switches != 2)
+    throw new Exception("Only a switchable, powered-off Wi-Fi radio may be enabled.");
+Console.WriteLine("Passed: Wi-Fi already on, policy-disabled, unknown, off and access refused.");
 if (!WifiAvailability.AllOff([RadioState.Off, RadioState.Disabled]) ||
     WifiAvailability.AllOff([RadioState.Off, RadioState.On]) ||
     WifiAvailability.AllOff([RadioState.Unknown]) || WifiAvailability.AllOff([]))
@@ -255,6 +264,18 @@ if (Sample(0, 5, 10) != Traffic.None || Sample(1, 6, 10) != Traffic.Upload ||
     Sample(10, 50, 52) != Traffic.None || activityTracker.Observe(null, stamp) != Traffic.None ||
     Sample(11, 51, 53) != Traffic.None)
     throw new Exception("Traffic markers used duplicate, reset, stale or missing counters.");
+Traffic Bytes(int index, int up, int down)
+{
+    var time = stamp.AddMilliseconds(320 * index);
+    var status = JsonSerializer.SerializeToElement(new { timeUtc = time,
+        nat = new { Outbound = index, Inbound = index, OutboundPayloadBytes = up, InboundPayloadBytes = down } });
+    return activityTracker.Observe(status, time);
+}
+activityTracker.Reset();
+if (Bytes(0, 0, 0) != Traffic.None || Bytes(1, 0, 128) != Traffic.Download ||
+    Bytes(2, 256, 128) != Traffic.Upload || Bytes(3, 257, 129) != (Traffic.Upload | Traffic.Download) ||
+    Bytes(4, 257, 129) != Traffic.None)
+    throw new Exception("Packet counters in both directions must not mask one-way data.");
 foreach (byte b in new byte[] { 0, 1, 2, 3, 4, 5 })
 {
     byte active = (byte)(0x30 | b);

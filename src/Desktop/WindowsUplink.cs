@@ -12,7 +12,7 @@ internal static class WindowsUplink
         {
             // No owned Direct link or tunnel exists yet. Use the same Windows
             // route and proxy-TUN classification as the running session.
-            var network = InternetSelection.Inspect(Guid.Empty, 0);
+            var network = InternetSelection.Inspect(Guid.Empty, 0, WifiConnectivity.IsRestricted);
             return network.Alternative switch
             {
                 AlternativeInternet.Online => UplinkState.Online,

@@ -51,9 +51,19 @@ CommShare checks Windows network status without scanning for hotspots. It waits 
 
 Clicking **停止共享** (Stop sharing) pauses automatic reconnection. Click **开始共享** (Start sharing) to reconnect.
 
+### Why did the PC switch to my phone while Wi-Fi was still connected?
+
+In **自动切换** (Automatic) mode, CommShare checks the Wi-Fi adapter itself. If Wi-Fi is the only regular default route and Windows reports local access or a captive portal for about four seconds, CommShare tries to use the phone. It returns to Wi-Fi after about two seconds of stable recovery. To sign in to a hotel or campus network, select **Wi-Fi** manually.
+
+An automatic connection notification means the phone is available. A switch notification means the PC is using it. Windows may combine both messages in one notification. Banner visibility follows your Windows notification settings and Do Not Disturb.
+
+The arrows track TCP and UDP payload sent and received through the phone. TCP acknowledgements alone do not light the upload arrow. Both arrows light up if both directions carry data in the same sampling interval.
+
 ### My phone doesn’t appear or pairing fails
 
 Unlock the phone and leave its Bluetooth settings open. Check that Bluetooth is enabled on your PC, then click **重新搜索** (Search again). If the panel says the Bluetooth channel is busy, turn your phone’s Bluetooth off and back on.
+
+CommShare tries to enable Wi-Fi on the PC before discovery and connection. If Windows denies access or a hardware switch disables Wi-Fi, turn it on manually and try again.
 
 After a timeout, use the new six-digit code shown on your phone. If you see **手机未接受原配对** (Phone rejected the previous pairing), check that you’ve selected the right device before you click **重新配对** (Pair again). If you see **手机不支持此配对方式** (Pairing method unsupported), include the phone model and OS version when reporting the issue.
 
