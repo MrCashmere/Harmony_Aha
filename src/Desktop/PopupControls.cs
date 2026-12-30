@@ -8,7 +8,8 @@ namespace CommShare.Desktop;
 // The program icon and the Windows network glyph have separate lifetimes.
 internal sealed class SignalArtwork : IDisposable
 {
-    private readonly Bitmap layers;
+    private readonly Bitmap layers = LoadGlyph("signal-layers.png");
+    private readonly Bitmap labels = LoadGlyph("cellular-labels.png");
 
     private static Stream Resource(string file) =>
         typeof(SignalArtwork).Assembly.GetManifestResourceStream("CommShare.Assets." + file)
@@ -28,10 +29,10 @@ internal sealed class SignalArtwork : IDisposable
         return new Bitmap(image);
     }
 
-    internal SignalArtwork() => layers = LoadGlyph("signal-layers.png");
+    // This display choice does not change the phone's reported access technology.
+    internal static string? RadioLabel(string? radio) => radio == "5G" ? "5A" : radio;
 
-    // The original bars, radio type and activity assets are registered to
-    // the same 98 x 64 viewBox. Trim only the outside padding as one unit.
+    // Keep the MateBook bars and traffic arrows registered to the same viewBox.
     internal void Draw(Graphics g, Rectangle area, Color color, int? bars, string? radio, bool mobile, Traffic activity,
         bool taskbar = false)
     {
@@ -41,8 +42,15 @@ internal sealed class SignalArtwork : IDisposable
         var target = new Rectangle(area.X, area.Y + (area.Height - height) / 2, area.Width, height);
         void Layer(int row) => PopupControls.DrawTinted(g, layers, target, color, new Rectangle(10, row * 128 + 14, 176, 100));
         if (bars.HasValue) Layer(Math.Clamp(bars.Value, 0, 5));
-        int type = radio switch { "2G" => 6, "3G" => 7, "4G" => 8, "5G" => 9, _ => -1 };
-        if (type >= 0) Layer(type);
+        int row = RadioLabel(radio) switch { "2G" => 0, "3G" => 1, "4G" => 2, "5A" => 3, _ => -1 };
+        if (row >= 0)
+        {
+            // Fit the entire handset symbol above the arrows without stretching
+            // the lettering to the different aspect ratio of the Windows slot.
+            int width = (int)Math.Round(Math.Min(target.Width * .45, target.Height * .8));
+            var box = new Rectangle(target.X, target.Y, width, (int)Math.Round(width * 80d / 128));
+            PopupControls.DrawTinted(g, labels, box, color, new Rectangle(0, row * 80, 128, 80));
+        }
         if (mobile) Layer(activity switch
         {
             Traffic.Upload => 11,
@@ -52,7 +60,11 @@ internal sealed class SignalArtwork : IDisposable
         });
     }
 
-    public void Dispose() => layers.Dispose();
+    public void Dispose()
+    {
+        labels.Dispose();
+        layers.Dispose();
+    }
 }
 
 // Animate just the pixels in an existing row. Elapsed time keeps the endpoint
@@ -101,9 +113,14 @@ internal class CenteredLabel : Label
 
     protected override void OnPaint(PaintEventArgs e) => DrawCaption(e.Graphics, ClientRectangle, ForeColor);
 
-    protected void DrawCaption(Graphics graphics, Rectangle box, Color ink) =>
-        TextRenderer.DrawText(graphics, Text, Font, box, ink, TextFormatFlags.HorizontalCenter |
-            TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.WordBreak);
+    protected void DrawCaption(Graphics graphics, Rectangle box, Color ink)
+    {
+        var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix;
+        flags |= TextAlign == ContentAlignment.MiddleLeft
+            ? TextFormatFlags.Left | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis
+            : TextFormatFlags.HorizontalCenter | TextFormatFlags.NoPadding | TextFormatFlags.WordBreak;
+        TextRenderer.DrawText(graphics, Text, Font, box, ink, flags);
+    }
 }
 
 internal sealed class ConnectionStatus : CenteredLabel
@@ -204,7 +221,7 @@ internal sealed class RadioBadge : Control
             bars = reading.Bars;
             mobile = onPhone;
             activity = traffic;
-            AccessibleName = $"共享链路信号 {radio} " + (bars.HasValue ? $"{bars} 格" : "") +
+            AccessibleName = $"共享链路信号 {SignalArtwork.RadioLabel(radio)} " + (bars.HasValue ? $"{bars} 格" : "") +
                 (traffic.HasFlag(Traffic.Upload) ? " 上行" : "") + (traffic.HasFlag(Traffic.Download) ? " 下行" : "");
             Invalidate();
         }

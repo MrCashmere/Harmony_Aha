@@ -14,7 +14,8 @@ internal sealed class SharingWindow : Form
     private PopupTheme theme = PopupTheme.Current;
     private readonly TableLayoutPanel connection = Stack(0);
     private readonly PhoneAvatar phoneIcon = new();
-    private readonly TableLayoutPanel identity = Stack(0);
+    private readonly CenteredLabel title = new("通信共享", 11.25f, true);
+    private readonly Panel identity = new() { TabStop = false };
     private readonly Panel pinField = new() { TabStop = false };
     private bool confirmingChange;
     private readonly Label phone = new()
@@ -31,6 +32,8 @@ internal sealed class SharingWindow : Form
     private bool installingDriver;
     private readonly SurfaceCard routes = new();
     private readonly MobileTraffic traffic = new();
+    private LinkUsage? linkUsage;
+    internal QuickPanelState QuickPanel { get; private set; } = QuickPanelState.Empty;
     private readonly NetworkNoticeTracker notifications = new();
     private Traffic activity;
     private readonly ActionChip renew = new("重新配对");
@@ -118,29 +121,12 @@ internal sealed class SharingWindow : Form
         Controls.Add(viewport);
         Controls.Add(resize);
         page.Padding = new Padding(LogicalToDeviceUnits(12));
-        var title = new CenteredLabel("通信共享", 11.25f, true);
         Add(page, title, bottom: 4);
         title.Click += (_, _) => devices.Collapse();
-        // The handset stays on the same axis as the title and both actions.
-        // Only the caption line grows to include an optional link or signal.
-        identity.Padding = new Padding(0, LogicalToDeviceUnits(PhoneAvatar.TopInset), 0, 0);
-        Add(identity, phoneIcon);
-        phoneIcon.Anchor = AnchorStyles.None;
-        Add(identity, phone);
-        // Before discovery the label is empty. Reserve the line even then,
-        // otherwise WinForms can measure its AutoSize row as zero.
-        phone.Dock = DockStyle.Fill;
-        identity.RowStyles[identity.GetRow(phone)] = new RowStyle(SizeType.Absolute, LogicalToDeviceUnits(PhoneAvatar.NameHeight));
-        var caption = Stack(0);
-        caption.ColumnCount = 3;
-        caption.ColumnStyles.Clear();
-        for (int i = 0; i < caption.ColumnCount; i++) caption.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        state.MinimumSize = new Size(0, LogicalToDeviceUnits(PhoneAvatar.CaptionHeight));
-        caption.Controls.Add(state, 0, 0);
-        caption.Controls.Add(radioBadge, 1, 0);
-        caption.Controls.Add(renew, 2, 0);
-        Add(identity, caption);
-        caption.Anchor = AnchorStyles.None;
+        state.AutoSize = false;
+        radioBadge.Anchor = AnchorStyles.Left | AnchorStyles.Top;
+        identity.Controls.AddRange([phoneIcon, phone, state, radioBadge, renew]);
+        identity.SizeChanged += (_, _) => ArrangePhone();
         Add(connection, identity, bottom: 6);
         Add(connection, devices, bottom: 6);
         // Inset the opaque rows past the card corners. The first row includes a secondary line.
@@ -321,6 +307,13 @@ internal sealed class SharingWindow : Form
 
     internal byte QuickTileWithTraffic => MobileTraffic.Encode(QuickTileState, activity);
 
+    internal void SelectQuickRoute(string target)
+    {
+        if (!QuickPanel.Ready || target is not ("auto" or "wifi" or "phone") ||
+            (target == "wifi" && !QuickPanel.WifiAvailable)) return;
+        SelectOption(target);
+    }
+
     internal void StopFromTile()
     {
         if (session.HasValue && !stopping)
@@ -339,16 +332,18 @@ internal sealed class SharingWindow : Form
             return;
         }
         if (!CanUseSavedPhone || grant.Preparing) return;
+        if (!NpcapSetup.Installed && (!Visible || !await TryInstallDriverAsync())) return;
         pendingTilePhoneRoute = true;
-        await ConnectSavedPhoneAsync();
+        try { await ConnectSavedPhoneAsync(); }
+        finally { pendingTilePhoneRoute = false; }
     }
 
     internal void DeactivateFromTile()
     {
         if (!session.HasValue || stopping) return;
-        if (sessionReadySignaled && lastWifiConnected)
+        if (QuickPanel.OffRoute is { } route)
         {
-            Run(() => SelectRoute("auto"));
+            Run(() => SelectRoute(route));
             return;
         }
         StopFromTile();
@@ -704,6 +699,7 @@ internal sealed class SharingWindow : Form
         requestedAt = DateTimeOffset.UtcNow;
         notifications.Begin(trigger);
         traffic.Reset();
+        linkUsage = null;
         session = id;
         sessionReadySignaled = false;
         signalStep = 0;
@@ -816,18 +812,63 @@ internal sealed class SharingWindow : Form
             SameAccountTrustStore.ExpectedFileName, SameAccountTrustStore.VerifiedPeerFileName, RfcommChannelCache.FileName })
             File.Delete(Path.Combine(ProductStorage.Pairing, name));
         needsPairing = failedSession = false;
+        linkUsage = null;
         notice = null;
         StartDiscovery();
         RefreshState();
+    }
+
+    private void ArrangePhone()
+    {
+        int D(int dip) => LogicalToDeviceUnits(dip);
+        int width = identity.ClientSize.Width;
+        if (width <= 0) return;
+        if (session.HasValue)
+        {
+            // Keep one horizontal row through connection, routing and stopping.
+            int left = D(36), textWidth = Math.Max(1, width - left - D(34));
+            phoneIcon.Location = Point.Empty;
+            phone.Bounds = new Rectangle(left, 0, textWidth, D(17));
+            state.Bounds = new Rectangle(left, D(18), textWidth, D(14));
+            radioBadge.Location = new Point(width - radioBadge.Width, (identity.Height - radioBadge.Height) / 2);
+        }
+        else
+        {
+            int y = D(PhoneAvatar.TopInset + PhoneAvatar.Side);
+            phoneIcon.Location = new Point((width - phoneIcon.Width) / 2, D(PhoneAvatar.TopInset));
+            phone.Bounds = new Rectangle(0, y, width, D(PhoneAvatar.NameHeight));
+            y += phone.Height;
+            int link = renew.Visible ? renew.Width : 0;
+            int textWidth = Math.Clamp(state.PreferredWidth, 1, Math.Max(1, width - link));
+            state.Bounds = new Rectangle((width - textWidth - link) / 2, y, textWidth, D(PhoneAvatar.CaptionHeight));
+            renew.Location = new Point(state.Right, y + (state.Height - renew.Height) / 2);
+        }
+    }
+
+    private void LayoutSession(bool active)
+    {
+        int D(int dip) => LogicalToDeviceUnits(dip);
+        int actionHeight = D(active ? ActionButton.StopHeight : ActionButton.RowHeight);
+        var alignment = active ? ContentAlignment.MiddleLeft : ContentAlignment.MiddleCenter;
+        title.TextAlign = phone.TextAlign = state.TextAlign = alignment;
+        title.Margin = new Padding(0, 0, 0, D(active ? 8 : 4));
+        identity.Margin = new Padding(0, 0, 0, D(active ? 8 : 6));
+        identity.Height = D(active ? PhoneAvatar.Side :
+            PhoneAvatar.TopInset + PhoneAvatar.Side + PhoneAvatar.NameHeight + PhoneAvatar.CaptionHeight);
+        actions.MinimumSize = new Size(0, actionHeight);
+        actions.RowStyles[0].Height = actionHeight;
+        ArrangePhone();
     }
 
     private void RefreshState()
     {
         page.SuspendLayout();
         connection.SuspendLayout();
+        identity.SuspendLayout();
         try { UpdateControls(); }
         finally
         {
+            identity.ResumeLayout(false);
             connection.ResumeLayout(true);
             page.ResumeLayout(true);
         }
@@ -844,11 +885,11 @@ internal sealed class SharingWindow : Form
         bool driverNeeded = paired && !session.HasValue && (installingDriver || !NpcapSetup.Installed);
         bool preparing = grant.Preparing || checkingWifi;
         needsPairing = known && (!paired || needsPairing);
+        if (known && phoneName is null && File.Exists(ProductStorage.TargetNameFile))
+            phoneName = DisplayName(File.ReadAllText(ProductStorage.TargetNameFile).Trim());
         if (known && Visible && namedAddress is null)
         {
             namedAddress = File.ReadAllText(ProductStorage.TargetFile).Trim();
-            if (File.Exists(ProductStorage.TargetNameFile))
-                phoneName = DisplayName(File.ReadAllText(ProductStorage.TargetNameFile).Trim());
             _ = ReadPhoneNameAsync(namedAddress);
         }
         if (!known) { namedAddress = null; phoneName = null; }
@@ -900,6 +941,7 @@ internal sealed class SharingWindow : Form
         if (session is Guid id)
         {
             var status = ProductStorage.ReadJson(Path.Combine(ProductStorage.PreparedSession, $"{id:N}.status.json"));
+            linkUsage = LinkUsage.Read(status) ?? linkUsage;
             string? phase = Value(status, "phase");
             bool ready = phase == "ready" && status!.Value.TryGetProperty("timeUtc", out var time) &&
                 time.TryGetDateTimeOffset(out var updated) && DateTimeOffset.UtcNow - updated < TimeSpan.FromSeconds(15);
@@ -1021,9 +1063,14 @@ internal sealed class SharingWindow : Form
         }
         phoneIcon.SetConnectionState(isConnected: showRoutes, isConnecting: session.HasValue && !showRoutes && !stopping);
         radioBadge.UpdateSignal(badge, mobile, activity);
+        LayoutSession(session.HasValue);
         SyncTimer(showRoutes);
         state.ForeColor = statusColor;
         detail.Visible = detail.Text.Length > 0;
+        QuickPanel = new QuickPanelState(known ? phone.Text : "", session.HasValue, showRoutes,
+            preparing || installingDriver || stopping, needsPairing || !paired || pairing is not null,
+            lastWifiConnected, routePreference, trayStatus?.Frame ?? default, linkUsage,
+            notice ?? (session.HasValue ? state.Text : needsPairing ? "需要重新配对" : paired ? "未连接" : "请先配对手机"));
     }
 
     private void SyncTimer(bool showRoutes)
@@ -1034,7 +1081,9 @@ internal sealed class SharingWindow : Form
             if (timer.Enabled) timer.Stop();
             return;
         }
-        int desired = showRoutes ? (Visible ? 1000 : 2000) : session.HasValue || pairing is not null ? 180 : 500;
+        int desired = !showRoutes ? (session.HasValue || pairing is not null ? 180 : 500) :
+            trayStatus?.Frame.ShowOnTaskbar == true ? traffic.RefreshIn(DateTimeOffset.UtcNow) :
+            Visible ? 1000 : 2000;
         if (timer.Interval != desired) timer.Interval = desired;
         if (!timer.Enabled) timer.Start();
     }
@@ -1140,6 +1189,10 @@ internal sealed class SharingWindow : Form
 
     private void FinishSession(string? phase, string? action, string? recovery)
     {
+        if (Visible && !resize.Running && UiMotion.Enabled) resize.Remember(page);
+        // The engine can write its last byte counts after the final ready frame.
+        linkUsage = LinkUsage.Read(ProductStorage.ReadJson(Path.Combine(ProductStorage.PreparedSession,
+            $"{session:N}.status.json"))) ?? linkUsage;
         var report = ProductStorage.ReadJson(Path.Combine(ProductStorage.PreparedSession, $"{session:N}.report.json"));
         string? failedAt = Value(report, "failureStage");
         if (failedAt is null && report is { ValueKind: JsonValueKind.Object } json &&
@@ -1166,6 +1219,11 @@ internal sealed class SharingWindow : Form
         int? phoneResult = report is JsonElement { ValueKind: JsonValueKind.Object } data &&
             data.TryGetProperty("phoneResult", out var code) && code.ValueKind == JsonValueKind.Number &&
             code.TryGetInt32(out int number) ? number : null;
+        // The phone can reject negotiation when its Wi-Fi is off. Neither
+        // that rejection nor a join timeout proves the phone's radio state.
+        bool checkPhoneWifi = !cancelled && !needsPairing && action == "sharing" &&
+            (failedAt == "direct-rejected" && phoneResult == -426114923 ||
+             failedAt is "interface-timeout" or "phone-join");
         stopping = false;
         notice = cancelled ? null : action switch
         {
@@ -1190,9 +1248,9 @@ internal sealed class SharingWindow : Form
                 "bluetooth-busy" => BluetoothBusy,
                 "bluetooth-lost" => "手机蓝牙连接已断开",
                 "bluetooth" => "请检查手机蓝牙",
+                _ when checkPhoneWifi => NetworkNotifications.PhoneWifiHint,
                 "interface-timeout" => "手机未响应 Wi-Fi 直连请求",
                 "interface-exchange" or "phone-join" => "Wi-Fi 直连失败",
-                "direct-rejected" when phoneResult == -426114923 => "请检查手机 WLAN、移动数据和通信共享",
                 "mobile-rejected" when phoneResult == 1 => "手机未允许共享移动数据",
                 "mobile-rejected" when phoneResult == 2 => "请关闭手机热点",
                 "mobile-rejected" when phoneResult == 3 => "其他设备正在使用手机热点",
@@ -1203,6 +1261,8 @@ internal sealed class SharingWindow : Form
             }
         };
         if (recovery == "restore-timeout") notice = "请重新连接 Wi-Fi";
+        else if (checkPhoneWifi && !Visible && !quitWhenStopped && notifications.ShouldNotifyPhoneWifi())
+            NetworkChanged?.Invoke(NetworkNotice.CheckPhoneWifi);
         SessionEnded?.Invoke(failedAt ?? action, needsPairing, cancelled);
         if (!Visible) ScheduleMemoryTrim();
     }

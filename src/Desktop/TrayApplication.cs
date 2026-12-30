@@ -5,6 +5,7 @@ internal sealed class TrayApplication : ApplicationContext
     private readonly SharingWindow popup;
     private readonly ShellIndicator network = new();
     private readonly QuickTileChannel tile;
+    private readonly QuickSettingsHost quick;
     private readonly AutoConnectCoordinator autoConnect;
     private readonly Icon appIcon = SignalArtwork.TrayIcon(SystemInformation.SmallIconSize);
     private readonly NotifyIcon tray;
@@ -23,6 +24,7 @@ internal sealed class TrayApplication : ApplicationContext
         var wifi = new WifiRadio();
         popup = new SharingWindow(grant, wifi.EnsureAsync) { Icon = appIcon };
         tile = new QuickTileChannel(extended => extended ? popup.QuickTileWithTraffic : popup.QuickTileState, TileRequested);
+        quick = new QuickSettingsHost(HwCommShare.Independent.ProductStorage.Root, () => popup.QuickPanel, QuickRequested);
         autoConnect = new AutoConnectCoordinator(
             CommShareSettings.ConnectionMode,
             canUseSavedPhone: () => popup.CanUseSavedPhone,
@@ -115,6 +117,7 @@ internal sealed class TrayApplication : ApplicationContext
     {
         Application.Idle -= PrepareOnLaunch;
         _ = tile.RunAsync();
+        if (!File.Exists(Path.Combine(AppContext.BaseDirectory, "QuickSettings", "runtime-manifest.json"))) quick.Start();
         if (!connectAtLogin) await ShowPopupAsync();
         if (popup.IsDisposed) return;
         if (connectAtLogin && popup.IsGrantReady && popup.CanUseSavedPhone && autoConnect.Mode != AutoConnectMode.Offline)
@@ -132,9 +135,30 @@ internal sealed class TrayApplication : ApplicationContext
             return;
         }
         if (!start) popup.DeactivateFromTile();
-        else if (popup.IsSessionActive || (popup.CanUseSavedPhone && NpcapSetup.Installed))
-            await popup.ActivateFromTileAsync();
+        else if (popup.IsSessionActive || popup.CanUseSavedPhone)
+        {
+            if (!popup.IsSessionActive && !NpcapSetup.Installed) await ShowPopupAsync();
+            if (!popup.IsDisposed && !popup.OwnsDialog) await popup.ActivateFromTileAsync();
+        }
         else await ShowPopupAsync();
+    }
+
+    private void QuickRequested(QuickAction action)
+    {
+        if (popup.IsDisposed || popup.OwnsDialog) return;
+        var status = popup.QuickPanel;
+        switch (action)
+        {
+            case QuickAction.Toggle: TileRequested(!status.Mobile && !status.Connecting); break;
+            case QuickAction.Automatic: popup.SelectQuickRoute("auto"); break;
+            case QuickAction.Wifi: popup.SelectQuickRoute("wifi"); break;
+            case QuickAction.Phone: popup.SelectQuickRoute("phone"); break;
+            case QuickAction.StartStop:
+                if (status.Started) popup.StopFromTile();
+                else TileRequested(true);
+                break;
+            case QuickAction.Details: RequestPopup(); break;
+        }
     }
 
     private void ThemeChanged(object sender, Microsoft.Win32.UserPreferenceChangedEventArgs args)
@@ -148,6 +172,7 @@ internal sealed class TrayApplication : ApplicationContext
     private void ApplyTheme()
     {
         if (popup.IsDisposed || menu.IsDisposed) return;
+        quick.Panel?.RefreshTheme();
         var colors = PopupTheme.Current;
         if (colors == theme) return;
         theme = colors;
@@ -196,6 +221,7 @@ internal sealed class TrayApplication : ApplicationContext
         menu.Dispose();
         tray.Dispose();
         autoConnect.Dispose();
+        quick.Dispose();
         tile.Dispose();
         network.Dispose();
         popup.Dispose();

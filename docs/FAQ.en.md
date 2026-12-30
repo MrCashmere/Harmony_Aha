@@ -78,6 +78,7 @@ Stop sharing, click **更换手机** (Change phone) → **清除配对** (Clear 
 | Panel message | What to try |
 | --- | --- |
 | Wi-Fi 直连被占用，请结束投屏或热点 (Wi-Fi Direct busy) | Stop wireless casting, hotspots or direct file transfers. Leave Wi-Fi enabled on both devices and click **重新连接** (Reconnect). |
+| 请检查手机 Wi-Fi 是否已开启 (Check Wi-Fi on the phone) | Enable WLAN on your phone. You can leave it disconnected from a router. If Wi-Fi is on, check mobile data and 通信共享. A refusal or a Wi-Fi Direct timeout can trigger this suggestion, but neither reveals the phone’s switch state. |
 | 手机未允许共享移动数据 (Sharing denied) | Check WLAN, mobile data and 通信共享 on the phone. Make sure the phone itself can get online using mobile data. |
 | 其他设备正在使用手机热点 (Hotspot in use) | Disconnect the other devices and turn off the phone’s hotspot. |
 | 电脑使用 Wi-Fi (Using Wi-Fi) | The phone is connected but idle. Click **移动数据** (Mobile data), wait for **电脑使用移动数据** (Using mobile data), then try opening a web page. |

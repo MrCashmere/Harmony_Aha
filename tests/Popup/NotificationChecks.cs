@@ -62,6 +62,14 @@ internal static class NotificationChecks
         state.Begin(SharingTrigger.Offline);
         Expect(Connected | Fallback, "phone", "no-default");
         Expect(None, "phone", "wifi-limited");
+        if (!state.ShouldNotifyPhoneWifi()) throw new Exception("Missing initial phone Wi-Fi hint.");
+        state.Begin(SharingTrigger.Offline);
+        if (state.ShouldNotifyPhoneWifi()) throw new Exception("Repeated a hint on automatic retry.");
+        state.Begin(SharingTrigger.Manual);
+        if (!state.ShouldNotifyPhoneWifi()) throw new Exception("New manual attempt suppressed its hint.");
+        var hint = NetworkNotifications.CreateToast(CheckPhoneWifi);
+        if (hint.Tag != "phone-wifi" || !hint.Content.GetXml().Contains("请检查手机 Wi-Fi 是否已开启"))
+            throw new Exception("Missing phone Wi-Fi guidance in the Windows notification.");
         Console.WriteLine("Passed: manual, auto-ready, actual fallback, recovery, retry and combined notifications.");
         if (!native) return;
 

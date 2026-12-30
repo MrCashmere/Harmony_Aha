@@ -44,6 +44,13 @@ namespace CommShare.Desktop
             Path.Combine(ProductStorage.PreparedSession, $"{currentId:N}.progress.json"), new { stage });
         internal static void Finish() => ProductStorage.WriteJson(
             Path.Combine(ProductStorage.PreparedSession, "current.json"), new { id = currentId.ToString("N"), phase = "stopped" });
+        internal static void Fail(string stage, int? phoneResult, string action = "sharing")
+        {
+            ProductStorage.WriteJson(Path.Combine(ProductStorage.PreparedSession, $"{currentId:N}.report.json"),
+                new { failureStage = stage, phoneResult });
+            ProductStorage.WriteJson(Path.Combine(ProductStorage.PreparedSession, "current.json"),
+                new { id = currentId.ToString("N"), phase = "failed", action });
+        }
         internal static void AdvanceCounters(Traffic data = Traffic.Upload | Traffic.Download)
         {
             // Packets flow both ways even in a one-way transfer (TCP ACKs).

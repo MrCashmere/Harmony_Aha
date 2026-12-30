@@ -24,20 +24,51 @@ internal readonly record struct SignalFrame(int? Bars, string? Radio, string? Ne
 [Flags]
 internal enum Traffic : byte { None = 0, Upload = 0x80, Download = 0x08 }
 
+// The NAT table is private to the phone link. Computer Wi-Fi and Ethernet
+// bypass it. These are payload bytes, not carrier-billed bytes or packet counts.
+internal readonly record struct LinkUsage(long Uploaded, long Downloaded)
+{
+    private static readonly string[] Units = ["B", "KB", "MB", "GB", "TB", "PB", "EB"];
+
+    internal static LinkUsage? Read(JsonElement? status)
+    {
+        if (status is not { ValueKind: JsonValueKind.Object } root ||
+            !root.TryGetProperty("nat", out var nat) || nat.ValueKind != JsonValueKind.Object ||
+            !MobileTraffic.Counter(nat, "OutboundPayloadBytes", out long sent) ||
+            !MobileTraffic.Counter(nat, "InboundPayloadBytes", out long received)) return null;
+        return new(sent, received);
+    }
+
+    internal static string Format(decimal bytes)
+    {
+        int unit = 0;
+        while (bytes >= 1024 && unit < Units.Length - 1) { bytes /= 1024; unit++; }
+        return $"{bytes:0.##} {Units[unit]}";
+    }
+
+    internal string Total => Format((decimal)Uploaded + Downloaded);
+}
+
 // Use payload deltas so that a TCP ACK on a download doesn't light the upload
 // arrow. A desktop update can briefly coexist with an older packet-only engine.
 internal sealed class MobileTraffic
 {
-    private DateTimeOffset sample;
+    private const int IntervalMs = 1000;
+    private DateTimeOffset sample, publishedAt;
     private long outbound, inbound;
     private bool payload;
-    private Traffic last;
+    private Traffic pending, last;
 
     internal void Reset()
     {
-        sample = default;
-        last = Traffic.None;
+        sample = publishedAt = default;
+        pending = last = Traffic.None;
     }
+
+    // A file notification or an early WM_TIMER must not postpone a pending
+    // direction for another whole second. Reuse the popup's one UI timer.
+    internal int RefreshIn(DateTimeOffset now) => publishedAt == default ? IntervalMs :
+        (int)Math.Clamp(Math.Ceiling(IntervalMs - (now - publishedAt).TotalMilliseconds), 16, IntervalMs);
 
     internal Traffic Observe(JsonElement? status, DateTimeOffset now)
     {
@@ -56,17 +87,34 @@ internal sealed class MobileTraffic
             Reset();
             return Traffic.None;
         }
-        if (time == sample) return last;
-        bool comparable = sample != default && bytes == payload && time > sample && time - sample <= TimeSpan.FromSeconds(3)
-            && sent >= outbound && received >= inbound;
-        last = Traffic.None;
-        if (comparable && sent > outbound) last |= Traffic.Upload;
-        if (comparable && received > inbound) last |= Traffic.Download;
-        (sample, outbound, inbound, payload) = (time, sent, received, bytes);
+        if (time != sample)
+        {
+            bool comparable = sample != default && bytes == payload && time > sample &&
+                time - sample <= TimeSpan.FromSeconds(3) && sent >= outbound && received >= inbound;
+            if (!comparable)
+            {
+                publishedAt = now;
+                pending = last = Traffic.None;
+            }
+            else
+            {
+                if (sent > outbound) pending |= Traffic.Upload;
+                if (received > inbound) pending |= Traffic.Download;
+            }
+            (sample, outbound, inbound, payload) = (time, sent, received, bytes);
+        }
+        // Keep brief transfers between engine samples. A second of activity
+        // produces one shared frame for the tray, Quick Settings and taskbar.
+        if (now - publishedAt >= TimeSpan.FromMilliseconds(IntervalMs))
+        {
+            publishedAt = now;
+            last = pending;
+            pending = Traffic.None;
+        }
         return last;
     }
 
-    private static bool Counter(JsonElement nat, string key, out long count)
+    internal static bool Counter(JsonElement nat, string key, out long count)
     {
         count = 0;
         return nat.TryGetProperty(key, out var field) && field.ValueKind == JsonValueKind.Number &&

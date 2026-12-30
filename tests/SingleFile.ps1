@@ -39,6 +39,10 @@ try {
     $roots = @(Get-ChildItem -LiteralPath (Join-Path $cache.FullName 'CommShare/runtime') -Directory)
     if ($roots.Count -ne 1 -or $roots[0].Name -notmatch '^[0-9A-F]{24}$') { throw 'Expected one isolated build cache.' }
     $app = $roots[0].FullName
+    # --check-package creates the tray panel and quick card without showing either.
+    if (Test-Path -LiteralPath (Join-Path $app 'QuickSettings/runtime-manifest.json')) {
+        throw 'Unexpected legacy Quick Settings extension in the portable build.'
+    }
     $manifest = Get-Content -LiteralPath (Join-Path $app 'Prepare.ps1') -Raw
     $entries = [regex]::Matches($manifest, ",@\('([\w.-]+)','([0-9A-F]{64})'\)")
     if (!$entries.Count -or $manifest.Contains('PUBLISH_')) { throw 'Incomplete engine manifest.' }

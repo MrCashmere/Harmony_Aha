@@ -223,6 +223,12 @@ if (args is ["--bound-phone"])
 if (PhoneSignal.ParseRadio("""0,0,"operator, inc",13""") != "5G" ||
     PhoneSignal.ParseRadio("""0,0,"5G-A",7""") != "4G" || PhoneSignal.ParseRadio("""0,0,"5A" """) != null ||
     PhoneSignal.ParseRadio("""0,0,"example",99""") != null) throw new Exception("Incorrect radio badge.");
+if (PhoneSignal.ParseRegistration("""2,1,"000001","000000001",11""") != "5G" ||
+    PhoneSignal.ParseRegistration("2,5,,,13,0,0") != "5G" ||
+    PhoneSignal.ParseRegistration("2,5,,,7") != "4G" ||
+    PhoneSignal.ParseRegistration("2,3,,,11") != null || PhoneSignal.ParseRegistration("0,1") != null ||
+    PhoneSignal.ParseRegistration("2,1,,,42") != null)
+    throw new Exception("Radio generation requires a registered phone and a recognized access technology.");
 
 byte[] testKey = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
 var reply = WifiDirectNegotiation.CreateControl(testKey, 2, 4, 1, "{}"u8) with { Sequence = long.MinValue + 3 };
@@ -253,8 +259,22 @@ static async Task<string> RunAtQuery(string command, string wireResponse, string
 if (await RunAtQuery("AT+BRSF=0", "\r\n+BRSF: 1903\r\n\r\nOK\r\n", "+BRSF:") != "1903" ||
     await RunAtQuery("AT+CIND?", "\r\n+CIEV: 4,3\r\n\r\n+CIND: 0,0,1,5,0,4,0\r\n\r\nOK\r\n") != "0,0,1,5,0,4,0" ||
     await RunAtQuery("AT+CHLD=?", "\r\nERROR\r\n", "+CHLD:") != "" ||
-    await RunAtQuery("AT+COPS?", "\r\nERROR\r\n", "+COPS:") != "")
+    await RunAtQuery("AT+COPS?", "\r\nERROR\r\n", "+COPS:") != "" ||
+    await RunAtQuery("AT+C5GREG?", "\r\n+CME ERROR: 4\r\n", "+C5GREG:") != "" ||
+    await RunAtQuery("AT+CEREG?", "\r\nERROR\r\n", "+CEREG:") != "")
     throw new Exception("HFP AT query parsing or optional error tolerance failed.");
+using (var wire = new PhoneReplies("+COPS: 0,0,\"operator\"\r\nOK\r\nERROR\r\n+CEREG: 2,1,,,7\r\nOK\r\n" +
+    "+COPS: 0,0,\"operator\"\r\nOK\r\n+CEREG: 2,1,,,13\r\nOK\r\n+COPS: 0,0,\"operator\",7\r\nOK\r\n"))
+using (var requests = new MemoryStream())
+{
+    var technology = new PhoneSignal.RadioQuery();
+    if (await technology.ReadAsync(wire, requests, CancellationToken.None) != "4G" ||
+        await technology.ReadAsync(wire, requests, CancellationToken.None) != "5G" ||
+        await technology.ReadAsync(wire, requests, CancellationToken.None) != "4G" ||
+        System.Text.Encoding.ASCII.GetString(requests.ToArray()) !=
+            "AT+COPS?\rAT+C5GREG?\rAT+CEREG?\rAT+COPS?\rAT+CEREG?\rAT+COPS?\r")
+        throw new Exception("Radio fallback must skip unsupported queries and prefer an explicit COPS reading.");
+}
 try { await RunAtQuery("AT+CIND?", "\r\nERROR\r\n"); throw new Exception("Required AT+CIND? error was ignored."); }
 catch (InvalidDataException) { }
 using (var probeSignal = new PhoneSignal(0))
@@ -296,18 +316,23 @@ if (Sample(0, 5, 10) != Traffic.None || Sample(1, 6, 10) != Traffic.Upload ||
     Sample(10, 50, 52) != Traffic.None || activityTracker.Observe(null, stamp) != Traffic.None ||
     Sample(11, 51, 53) != Traffic.None)
     throw new Exception("Traffic markers used duplicate, reset, stale or missing counters.");
-Traffic Bytes(int index, int up, int down)
+Traffic Bytes(int milliseconds, int up, int down)
 {
-    var time = stamp.AddMilliseconds(320 * index);
+    var time = stamp.AddMilliseconds(milliseconds);
     var status = JsonSerializer.SerializeToElement(new { timeUtc = time,
-        nat = new { Outbound = index, Inbound = index, OutboundPayloadBytes = up, InboundPayloadBytes = down } });
+        nat = new { Outbound = milliseconds, Inbound = milliseconds, OutboundPayloadBytes = up, InboundPayloadBytes = down } });
     return activityTracker.Observe(status, time);
 }
 activityTracker.Reset();
-if (Bytes(0, 0, 0) != Traffic.None || Bytes(1, 0, 128) != Traffic.Download ||
-    Bytes(2, 256, 128) != Traffic.Upload || Bytes(3, 257, 129) != (Traffic.Upload | Traffic.Download) ||
-    Bytes(4, 257, 129) != Traffic.None)
-    throw new Exception("Packet counters in both directions must not mask one-way data.");
+if (Bytes(0, 0, 0) != Traffic.None || Bytes(320, 0, 128) != Traffic.None ||
+    activityTracker.RefreshIn(stamp.AddMilliseconds(320)) != 680 || activityTracker.RefreshIn(stamp.AddMilliseconds(999)) != 16 ||
+    Bytes(999, 0, 128) != Traffic.None || Bytes(1000, 0, 128) != Traffic.Download ||
+    Bytes(1320, 256, 128) != Traffic.Download || Bytes(2000, 256, 128) != Traffic.Upload ||
+    Bytes(2320, 257, 128) != Traffic.Upload || Bytes(2640, 257, 129) != Traffic.Upload ||
+    Bytes(3000, 257, 129) != (Traffic.Upload | Traffic.Download) || Bytes(4000, 257, 129) != Traffic.None ||
+    Bytes(4320, 512, 129) != Traffic.None || activityTracker.Observe(null, stamp.AddMilliseconds(4500)) != Traffic.None ||
+    Bytes(5000, 513, 130) != Traffic.None)
+    throw new Exception("Activity must aggregate independent payload directions once a second and clear on route loss.");
 foreach (byte b in new byte[] { 0, 1, 2, 3, 4, 5 })
 {
     byte active = (byte)(0x30 | b);
@@ -462,3 +487,10 @@ finally
     Directory.Delete(contentionDir, recursive: true);
 }
 Console.WriteLine("Passed: same-account DPAPI proofs, RFCOMM cache isolation, auto-connect guard policy, and atomic WriteJson contention.");
+
+// Return only bytes sent in response to the current request.
+internal sealed class PhoneReplies(string frames) : MemoryStream(System.Text.Encoding.ASCII.GetBytes(frames))
+{
+    public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        => base.ReadAsync(buffer[..1], cancellationToken);
+}

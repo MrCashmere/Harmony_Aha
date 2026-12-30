@@ -36,9 +36,19 @@ To use your phone right away, click **移动数据** (Mobile data). Keep Wi-Fi o
 
 The check mark shows your selection. The line below the phone name shows the connection your PC is using, which may differ from the phone’s own default network. Select **自动切换** (Automatic) to prefer Wi-Fi again.
 
-When the PC uses mobile data, signal bars appear in the usual Windows Wi-Fi icon position. The arrows at the lower left light up separately as the PC sends and receives data. The original network icon returns when the PC switches back to Wi-Fi.
+When the PC uses mobile data, signal bars appear in the usual Windows Wi-Fi icon position. The arrows update once per second and show uploads and downloads independently. The label shows **4G** for a 4G reading, **5A** for a 5G reading and stays blank if the phone omits the radio type. The 5A label does not establish that the phone is using 5G-Advanced. The original network icon returns when the PC switches back to Wi-Fi.
 
 Sharing continues when you dismiss the panel. Click the blue CommShare icon in the system tray or double-click `CommShare.exe` again to reopen it. Click **停止共享** (Stop sharing) to disconnect.
+
+## Mobile data beside Quick Settings
+
+On Windows 11, press **Win+A** to see the **移动数据** (Mobile data) card next to Quick Settings. Click the left half to switch mobile data on or off. Click the arrow to see details, select a network or stop sharing. Drag the icon, arrow or caption to dock the card above or beside the panel. CommShare remembers the relative position.
+
+If Wi-Fi loses internet access and the PC automatically switches to the phone, turning mobile data off selects Wi-Fi again. This keeps the PC on Wi-Fi while it stays connected, even if it is offline. Select **自动切换** to restore automatic switching. With no Wi-Fi connection, turning mobile data off stops sharing.
+
+CommShare owns the card, so it cannot be reordered among Windows tiles. If the Windows layout is unrecognized or space is limited, open CommShare from the tray.
+
+The detail view shows upload, download and total payload bytes over the shared phone link. Your carrier may meter data differently. The last session's totals remain available until you start another connection or exit the app.
 
 ---
 

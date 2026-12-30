@@ -98,6 +98,7 @@ internal sealed class ActionButton : Button
     private bool hovering, pressed;
     private float hoverAnim, pressAnim;
     internal const int RowHeight = 36;
+    internal const int StopHeight = 32;
     private ActionGlyph glyph;
     private PopupTheme theme = PopupTheme.Dark;
 
@@ -124,7 +125,7 @@ internal sealed class ActionButton : Button
         Cursor = Cursors.Hand;
         Dock = DockStyle.Fill;
         Font = new Font(PopupTheme.Typeface, 9f);
-        MinimumSize = LogicalToDeviceUnits(new Size(68, RowHeight));
+        MinimumSize = LogicalToDeviceUnits(new Size(68, StopHeight));
         Margin = Padding.Empty;
         DoubleBuffered = true;
         anim.Tick += (_, _) => StepAnimation();
@@ -180,6 +181,26 @@ internal sealed class ActionButton : Button
         float hover = UiMotion.EaseOutCubic(hoverAnim);
         float press = UiMotion.EaseOutCubic(pressAnim);
         bool focus = Focused && ShowFocusCues;
+
+        if (glyph == ActionGlyph.Stop)
+        {
+            var stopFill = Enabled ? UiMotion.Lerp(theme.Secondary, UiMotion.BlendOver(theme.Card, theme.DangerTint), hover)
+                : UiMotion.Lerp(theme.Secondary, canvas, .52f);
+            var stopInk = Enabled ? UiMotion.Lerp(theme.Text, theme.DangerText, hover) : theme.Muted;
+            int inset = (int)Math.Round(D(1) * press);
+            var rect = new Rectangle(inset, inset, Width - 1 - 2 * inset, Height - 1 - 2 * inset);
+            var radius = new Size(rect.Height, rect.Height);
+            using var brush = new SolidBrush(UiMotion.Lerp(stopFill, Color.Black, press * .1f));
+            g.FillRoundedRectangle(brush, rect, radius);
+            if (focus)
+            {
+                using var outline = new Pen(theme.Accent, D(1));
+                g.DrawRoundedRectangle(outline, rect, radius);
+            }
+            TextRenderer.DrawText(g, Text, Font, ClientRectangle, stopInk, TextFormatFlags.HorizontalCenter |
+                TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+            return;
+        }
 
         // As in PC Manager, only the symbol is on a colored disc. The entire
         // column (including its caption) remains a native button target.
@@ -250,9 +271,6 @@ internal sealed class ActionButton : Button
                 break;
             case ActionGlyph.Confirm:
                 g.DrawLines(pen, new Point[] { new(-8, 0), new(-3, 5), new(8, -6) });
-                break;
-            case ActionGlyph.Stop:
-                g.FillRoundedRectangle(brush, new Rectangle(-6, -6, 12, 12), new Size(4, 4));
                 break;
             case ActionGlyph.Cancel:
                 g.DrawLine(pen, -6, -6, 6, 6);

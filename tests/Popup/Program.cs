@@ -62,6 +62,9 @@ internal static partial class PopupChecks
                     throw new Exception($"Unexpected position or hit target during {traffic}.");
                 SaveGlyph($"mobile-{(byte)traffic}");
             }
+            indicator.UpdateSignal(phone with { Radio = "4G", Activity = Traffic.Download });
+            Pump(360);
+            SaveGlyph("mobile-4g");
             indicator.UpdateSignal(phone with { Radio = null, Activity = Traffic.Download });
             Pump(360);
             SaveGlyph("mobile-no-radio");
@@ -95,6 +98,7 @@ internal static partial class PopupChecks
         {
             ApplicationConfiguration.Initialize();
             Directory.CreateDirectory(outDir);
+            CheckSignalArtwork(outDir);
             using (var tray = SignalArtwork.TrayIcon(SystemInformation.SmallIconSize))
             using (var image = tray.ToBitmap())
             {
@@ -202,16 +206,39 @@ internal static partial class PopupChecks
                 CaptureWindow(popup, Path.Combine(outDir, "popup-active-wifi-dark.png"));
                 Choose("phone");
                 CheckRoute("phone", "电脑使用移动数据");
+                var signal = Descendants(popup).OfType<RadioBadge>().Single();
+                if (title.TextAlign != ContentAlignment.MiddleLeft || !handset.Visible ||
+                    handset.Right > deviceName.Left || deviceName.Bottom > caption.Top || deviceName.Right > signal.Left ||
+                    share.Width != popup.ClientSize.Width - popup.LogicalToDeviceUnits(24) ||
+                    share.Text != "停止共享" || Descendants(popup).Any(c => c.Text == "我的电脑"))
+                    throw new Exception("Expected the connected horizontal phone row and one full-width Stop button.");
                 SharingGrant.AdvanceCounters();
-                Pump(300);
+                Pump(1150);
+                popup.ApplyTheme(PopupTheme.Dark);
+                Pump(60);
                 if ((popup.QuickTileWithTraffic & 0x88) != 0x88 || (popup.QuickTileState & 0x88) != 0)
                     throw new Exception("The extended tile must show both directions without changing the legacy byte.");
                 CaptureWindow(popup, Path.Combine(outDir, "popup-traffic-dark.png"));
+                foreach (var technology in new[] { "4G", "5G" })
+                {
+                    signal.UpdateSignal(new SignalReading(4, -54, technology), true, Traffic.Download);
+                    signal.Refresh();
+                    DwmFlush();
+                    CaptureWindow(popup, Path.Combine(outDir, $"popup-{technology}.png"));
+                }
                 Choose("auto");
                 CheckRoute("auto", "电脑使用移动数据");
                 popup.ApplyTheme(PopupTheme.Light);
                 Pump(280);
                 CaptureWindow(popup, Path.Combine(outDir, "popup-active-phone-light.png"));
+                var failures = new List<NetworkNotice>();
+                popup.NetworkChanged += failures.Add;
+                SharingGrant.Fail("direct-rejected", -426114923);
+                popup.ApplyTheme(PopupTheme.Dark);
+                Pump(320);
+                if (!Descendants(popup).Any(c => c.Visible && c.Text == NetworkNotifications.PhoneWifiHint) || failures.Count > 0)
+                    throw new Exception("Expected inline-only phone Wi-Fi guidance while the popup is visible.");
+                CaptureWindow(popup, Path.Combine(outDir, "popup-phone-wifi.png"));
                 popup.Hide();
                 Console.WriteLine($"Captured active UI screenshots in {outDir} at {popup.DeviceDpi} DPI.");
             }
@@ -222,7 +249,7 @@ internal static partial class PopupChecks
             }
             return;
         }
-        if (args is ["--check-motion-96" or "--check-discovery-96" or "--check-menu-96", _])
+        if (args is ["--check-motion-96" or "--check-discovery-96" or "--check-menu-96" or "--check-quick-96", _])
             Application.SetHighDpiMode(HighDpiMode.DpiUnaware);
         ApplicationConfiguration.Initialize();
         if (args is ["--check-driver", var preview])
@@ -246,6 +273,11 @@ internal static partial class PopupChecks
             File.WriteAllText(ProductStorage.TargetFile, "synthetic");
             File.WriteAllText(Path.Combine(root, "identity.dpapi"), "");
             File.WriteAllText(Path.Combine(root, "binding.dpapi"), "");
+            if (args is ["--check-quick" or "--check-quick-96" or "--check-quick-live", var quickPath])
+            {
+                CheckQuickPanel(quickPath, args[0]);
+                return;
+            }
             if (args is ["--check-discovery" or "--check-discovery-96", var path])
             {
                 CheckDiscovery(path, args[0] == "--check-discovery");
@@ -304,7 +336,7 @@ internal static partial class PopupChecks
         var sizes = new HashSet<Size>();
         var routeBounds = new HashSet<Rectangle>();
         int scrolled = 0, shifted = 0;
-        Point? anchor = null;
+        Rectangle? idle = null;
         var card = Descendants(popup).OfType<SurfaceCard>().Single();
         if (record) Directory.CreateDirectory(Path.Combine(folder, "frames"));
         void Sample(string phase, int duration)
@@ -318,9 +350,12 @@ internal static partial class PopupChecks
                 bool scroll = viewport.VerticalScroll.Visible || viewport.HorizontalScroll.Visible ||
                     (GetWindowLong(viewport.Handle, -16) & 0x00300000) != 0;
                 if (scroll) scrolled++;
-                sizes.Add(popup.Size);
-                routeBounds.Add(popup.RectangleToClient(card.RectangleToScreen(card.ClientRectangle)));
-                if (anchor.HasValue && popup.Location != anchor.Value) shifted++;
+                if (phase is not ("open" or "idle" or "connect" or "stopped"))
+                {
+                    sizes.Add(popup.Size);
+                    routeBounds.Add(popup.RectangleToClient(card.RectangleToScreen(card.ClientRectangle)));
+                }
+                if (idle.HasValue && (popup.Left != idle.Value.Left || popup.Bottom != idle.Value.Bottom)) shifted++;
                 trace.Add($"{clock.ElapsedMilliseconds},{phase},{popup.Left},{popup.Top},{popup.Width},{popup.Height},{scroll},{content.Width},{content.Height}");
                 if (record && popup.Opacity == 1 && phase != "open")
                     CaptureWindow(popup, Path.Combine(folder, "frames", $"{trace.Count - 1:D4}.bmp"));
@@ -336,12 +371,12 @@ internal static partial class PopupChecks
         }
         popup.ShowAnimated();
         Sample("open", 350);
-        anchor = popup.Location;
+        idle = popup.Bounds;
         if (card.Controls.OfType<RouteOption>().Any(x => x.Enabled))
             throw new Exception("Paired but idle rows must not send route requests.");
         if (record) Sample("idle", 550);
         FindButton(popup, "开始共享").PerformClick();
-        Sample("connect", 255);
+        Sample("connect", 340);
         foreach (var stage in new[] { "authentication", "direct-wait", "phone-join", "verify-dns" })
         {
             SharingGrant.Progress(stage);
@@ -359,12 +394,12 @@ internal static partial class PopupChecks
         foreach (var direction in new[] { Traffic.Upload, Traffic.Download, Traffic.None })
         {
             SharingGrant.AdvanceCounters(direction);
-            Sample("transfer-" + direction, 240);
+            Sample("transfer-" + direction, 1150);
             if (latest.Activity != direction || (popup.QuickTileWithTraffic & 0x88) != (byte)direction)
                 throw new Exception($"Wrong taskbar or quick tile direction for {direction}.");
         }
         SharingGrant.AdvanceCounters();
-        Sample("bidirectional", 260);
+        Sample("bidirectional", 1150);
         if (!latest.ShowOnTaskbar || latest.Activity != (Traffic.Upload | Traffic.Download))
             throw new Exception("Activity-only updates must reach the original network slot.");
         FindButton(popup, "停止共享").PerformClick();
@@ -373,8 +408,9 @@ internal static partial class PopupChecks
         Sample("stopped", 300);
         File.WriteAllLines(Path.Combine(folder, "frames.csv"), trace);
         Console.WriteLine($"DPI={popup.DeviceDpi}, frames={trace.Count-1}, sizes={sizes.Count}, scrolled={scrolled}, movedAfterOpen={shifted}");
-        if (sizes.Count != 1 || routeBounds.Count != 1 || scrolled != 0 || shifted != 0 || popup.IsSessionActive)
-            throw new Exception("The paired popup must remain stationary and scrollbar-free throughout connection.");
+        if (sizes.Count != 1 || routeBounds.Count != 1 || scrolled != 0 || shifted != 0 || popup.IsSessionActive ||
+            idle != popup.Bounds || sizes.Single().Height >= idle.Value.Height)
+            throw new Exception("The compact session must stay anchored and scroll-free, then restore the idle layout.");
         // An interrupted entrance must not leave the next popup translucent.
         popup.Hide();
         popup.ShowAnimated();
@@ -382,7 +418,7 @@ internal static partial class PopupChecks
         popup.Hide();
         popup.ShowAnimated();
         Pump(250);
-        if (popup.Opacity != 1 || popup.Location != anchor || popup.Size != sizes.Single())
+        if (popup.Opacity != 1 || popup.Bounds != idle)
             throw new Exception("Interrupted entrance did not settle at the intended position.");
     }
 
@@ -416,6 +452,37 @@ internal static partial class PopupChecks
             Thread.Sleep(16);
         }
         Present();
+    }
+
+    // Exercise the taskbar renderer without covering a live phone connection.
+    private static void CheckSignalArtwork(string path)
+    {
+        using var art = new SignalArtwork();
+        using var pixels = new Bitmap(160, 64);
+        using (var g = Graphics.FromImage(pixels))
+        {
+            g.Clear(Color.FromArgb(32, 32, 32));
+            Traffic[] flags = [Traffic.None, Traffic.Upload, Traffic.Download, Traffic.Upload | Traffic.Download];
+            for (int i = 0; i < flags.Length; i++)
+            {
+                art.Draw(g, new Rectangle(i * 40, 0, 40, 32), Color.White, 5, "5G", true, flags[i], true);
+                art.Draw(g, new Rectangle(i * 40, 32, 40, 32), Color.White, 5, i == 0 ? null : "4G", true, flags[i], true);
+            }
+        }
+        int Ink(int x, int y, int width, int height) =>
+            Enumerable.Range(x, width).Sum(i => Enumerable.Range(y, height).Sum(j => pixels.GetPixel(i, j).R - 32));
+        if (SignalArtwork.RadioLabel("5G") != "5A" || SignalArtwork.RadioLabel("4G") != "4G" ||
+            Ink(0, 32, 18, 14) != 0 || Ink(0, 0, 18, 14) <= 0 || Ink(40, 32, 18, 14) <= 0 ||
+            Ink(0, 0, 18, 14) == Ink(40, 32, 18, 14))
+            throw new Exception("Radio labels should be distinct and absent for unknown technology.");
+        for (int i = 0; i < 4; i++)
+        {
+            int x = i * 40;
+            if ((Ink(x, 20, 5, 11) > 2 * Ink(0, 20, 5, 11)) != ((i & 1) != 0) ||
+                (Ink(x + 5, 20, 5, 11) > 2 * Ink(5, 20, 5, 11)) != ((i & 2) != 0))
+                throw new Exception("The two traffic arrows must brighten independently.");
+        }
+        pixels.Save(Path.Combine(path, "taskbar-radios.png"), System.Drawing.Imaging.ImageFormat.Png);
     }
 
     private static void CaptureWindow(Control popup, string path)
@@ -471,8 +538,8 @@ internal static partial class PopupChecks
         }
         if (canvas < area.Width * area.Height / 2 || text < popup.LogicalToDeviceUnits(30))
             throw new Exception("Missing popup background or title.");
-        if (Math.Abs(left + right + 1 - pixels.Width) > popup.LogicalToDeviceUnits(4))
-            throw new Exception("The title is not centered in the popup.");
+        if (left > popup.LogicalToDeviceUnits(6) || right >= pixels.Width / 2)
+            throw new Exception("The connected title should sit alone at the left edge.");
     }
 
     [DllImport("user32.dll")] private static extern int GetWindowLong(nint hwnd, int index);

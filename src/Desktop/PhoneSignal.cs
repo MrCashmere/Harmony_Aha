@@ -64,6 +64,7 @@ internal sealed class PhoneSignal : IDisposable
 
     private async Task ReadPhoneAsync(CancellationToken token)
     {
+        var technology = new RadioQuery();
         while (!token.IsCancellationRequested)
         {
             bool established = false;
@@ -109,7 +110,6 @@ internal sealed class PhoneSignal : IDisposable
                                 if (RecordCellular(firstValue, DateTimeOffset.UtcNow))
                                     onChanged?.Invoke();
                             }
-                            bool queryRadio = true;
                             while (true)
                             {
                                 using var query = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -118,15 +118,8 @@ internal sealed class PhoneSignal : IDisposable
                                 int? value = SignalValue(await QueryAsync(input, output, "AT+CIND?", query.Token), index);
                                 established = true;
                                 bool changed = RecordCellular(value, DateTimeOffset.UtcNow);
-                                if (queryRadio)
-                                {
-                                    // HFP gateways may omit the optional 3GPP access-technology field.
-                                    // A stalled optional query must not discard the last valid phone reading.
-                                    string reply = await QueryAsync(input, output, "AT+COPS?", query.Token, "+COPS:");
-                                    string? nextRadio = ParseRadio(reply);
-                                    lock (gate) { changed |= radio != nextRadio; radio = nextRadio; radioAt = DateTimeOffset.UtcNow; }
-                                    queryRadio = reply.Length > 0;
-                                }
+                                string? nextRadio = await technology.ReadAsync(input, output, query.Token);
+                                lock (gate) { changed |= radio != nextRadio; radio = nextRadio; radioAt = DateTimeOffset.UtcNow; }
                                 if (changed) onChanged?.Invoke();
                                 await Task.Delay(15000, token);
                             }
@@ -158,6 +151,42 @@ internal sealed class PhoneSignal : IDisposable
         string[] values = reply.Split(',');
         return index >= 0 && index < values.Length &&
             int.TryParse(values[index].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int n) && n is >= 0 and <= 5 ? n : null;
+    }
+
+    internal sealed class RadioQuery
+    {
+        // Some phones report only the operator name in +COPS. Try the
+        // read-only 5GS/EPS registration queries on that same connection.
+        // Unsupported queries and timeouts are retired for this sharing session.
+        private readonly HashSet<string> unavailable = [];
+        internal async Task<string?> ReadAsync(Stream input, Stream output, CancellationToken token)
+        {
+            async Task<string> Read(string command, string prefix)
+            {
+                if (!unavailable.Add(command)) return "";
+                string reply = await QueryAsync(input, output, command, token, prefix);
+                if (reply.Length > 0) unavailable.Remove(command);
+                return reply;
+            }
+            return ParseRadio(await Read("AT+COPS?", "+COPS:")) ??
+                ParseRegistration(await Read("AT+C5GREG?", "+C5GREG:")) ??
+                ParseRegistration(await Read("AT+CEREG?", "+CEREG:"));
+        }
+    }
+
+    internal static string? ParseRegistration(string reply)
+    {
+        // TS 27.007 10.1.22 and 10.1.47. Only an explicit AcT while
+        // registered at home or roaming counts. Do not retain cell identities.
+        var fields = reply.Split(',', 6, StringSplitOptions.TrimEntries);
+        if (fields.Length < 5 || fields[0] is not ("0" or "1" or "2" or "3" or "4" or "5") ||
+            fields[1] is not ("1" or "5")) return null;
+        return fields[4] switch
+        {
+            "7" or "9" or "10" => "4G",
+            "11" or "13" => "5G",
+            _ => null
+        };
     }
 
     internal static string? ParseRadio(string reply)
@@ -196,7 +225,7 @@ internal sealed class PhoneSignal : IDisposable
                 if (value == "OK") return result;
                 if (value == "ERROR" || value.StartsWith("+CME ERROR", StringComparison.Ordinal))
                 {
-                    if (command is "AT+COPS?" or "AT+CHLD=?") return "";
+                    if (command is "AT+COPS?" or "AT+C5GREG?" or "AT+CEREG?" or "AT+CHLD=?") return "";
                     throw new InvalidDataException();
                 }
                 if (value.StartsWith(prefix, StringComparison.Ordinal)) result = value[prefix.Length..].Trim();

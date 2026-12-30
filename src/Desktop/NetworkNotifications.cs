@@ -8,26 +8,36 @@ namespace CommShare.Desktop;
 internal enum SharingTrigger { Manual, Automatic, Offline, Retry }
 
 [Flags]
-internal enum NetworkNotice { None = 0, Connected = 1, Fallback = 2 }
+internal enum NetworkNotice { None = 0, Connected = 1, Fallback = 2, CheckPhoneWifi = 4 }
 
 // A route request isn't a switch. Announce only a confirmed phone exit, once
 // per outage, even if the engine reports an intermediate mixed/unknown route.
 internal sealed class NetworkNoticeTracker
 {
-    private bool announced, expectingWifi, pendingConnection;
+    private bool announced, expectingWifi, pendingConnection, phoneWifiAnnounced;
 
     internal void Begin(SharingTrigger trigger)
     {
         pendingConnection = trigger != SharingTrigger.Manual;
+        if (trigger == SharingTrigger.Manual) phoneWifiAnnounced = false;
         if (trigger != SharingTrigger.Retry) expectingWifi = trigger == SharingTrigger.Offline;
         if (trigger is SharingTrigger.Automatic or SharingTrigger.Manual) announced = false;
     }
 
     internal NetworkNotice Ready(string? network, string preference, string? reason)
     {
+        phoneWifiAnnounced = false;
         var notice = pendingConnection ? NetworkNotice.Connected : NetworkNotice.None;
         pendingConnection = false;
         return Switched(network, preference, reason) ? notice | NetworkNotice.Fallback : notice;
+    }
+
+    internal bool ShouldNotifyPhoneWifi()
+    {
+        // A failed direct join can schedule two more automatic attempts.
+        if (phoneWifiAnnounced) return false;
+        phoneWifiAnnounced = true;
+        return true;
     }
 
     private bool Switched(string? network, string preference, string? reason)
@@ -55,6 +65,7 @@ internal static class NetworkNotifications
     internal const string AppId = "CommShare.Desktop";
     internal const string Connected = "通信共享已连接，电脑将获得移动网络上网能力";
     internal const string Fallback = "当前 Wi-Fi 不可用，已自动切换到手机通信共享";
+    internal const string PhoneWifiHint = "请检查手机 Wi-Fi 是否已开启";
     private static ToastNotifier? notifier;
 
     internal static void Show(NetworkNotice notice, NotifyIcon tray, Action open, string directory)
@@ -94,6 +105,7 @@ internal static class NetworkNotifications
     {
         if (notice.HasFlag(NetworkNotice.Connected)) yield return Connected;
         if (notice.HasFlag(NetworkNotice.Fallback)) yield return Fallback;
+        if (notice.HasFlag(NetworkNotice.CheckPhoneWifi)) yield return "连接失败，" + PhoneWifiHint;
     }
 
     internal static ToastNotification CreateToast(NetworkNotice notice)
@@ -103,7 +115,8 @@ internal static class NetworkNotifications
         xml.LoadXml($"<toast><visual><binding template=\"ToastGeneric\">{text}</binding></visual></toast>");
         return new ToastNotification(xml)
         {
-            Tag = notice.HasFlag(NetworkNotice.Fallback) ? "wifi-fallback" : "connected",
+            Tag = notice.HasFlag(NetworkNotice.CheckPhoneWifi) ? "phone-wifi" :
+                notice.HasFlag(NetworkNotice.Fallback) ? "wifi-fallback" : "connected",
             Group = "network", ExpirationTime = DateTimeOffset.Now.AddMinutes(15)
         };
     }

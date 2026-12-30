@@ -19,7 +19,8 @@ internal static class Program
             using var icon = SignalArtwork.TrayIcon(SystemInformation.SmallIconSize);
             using var checkGrant = new SharingGrant();
             using var panel = new SharingWindow(checkGrant, new WifiRadio().EnsureAsync);
-            return icon.Handle != 0 && panel.Handle != 0 ? 0 : 1;
+            using var card = new QuickSettingsPanel(QuickDock.AboveRight, _ => { }, _ => { });
+            return icon.Handle != 0 && panel.Handle != 0 && card.Handle != 0 && !card.Visible ? 0 : 1;
         }
         bool atLogin = args is [LoginConnection.Argument];
         if (atLogin && !LoginConnection.Enabled) return 0;

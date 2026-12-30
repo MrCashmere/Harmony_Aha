@@ -17,8 +17,25 @@ Entries in resources/base/media/:
   f8e653f38e25f247bafb1e758090af85c65aeff6cd3899f6693d8f26d4c2e72a)
 src/Desktop/Assets/Firmware contains the source files unchanged.
 tools/package_status_icons.py packages the ICO and the exit.png and
-signal-layers.png alpha masks. The panel and Windows network slot share the original geometry,
-using foreground colors chosen for the displayed background.
+signal-layers.png alpha masks. The panel and Windows network slot use the
+MateBook bars and activity arrows, with the handset symbols below.
+
+Huawei handset status-bar network labels
+Source: LEM 207.0.0.111(SP10) system image, default left-to-right symbols
+/system/app/SceneBoard/SceneBoard.hap
+SHA-256: 640e42782e20ee41fedf9fa24af33512a12f6a9315898aaffeed9a26563d78b4
+/system/app/SystemResources/SystemResources.hap
+SHA-256: 780b30b86ec2d3fd94ba9e1da3afe9d813eb283848e44fde4108b9682cfab1a0
+/system/fonts/HMSymbolVF.ttf
+SHA-256: ba3479903cef82ccae3fce8eb989e3299754ff0f1aba16e21dcbc1df5632cdd1
+  statusbar_signal_left_top_2G  125836493  U+F115C
+  statusbar_signal_left_top_3G  125836492  U+F115D
+  statusbar_signal_left_top_4G  125836491  U+F115E
+  statusbar_signal_left_top_5A  125836489  U+F1160
+tools/package_cellular_labels.cjs renders these four complete symbols into
+cellular-labels.png. The font is not included. The handset has distinct
+5G and 5A symbols. CommShare uses the latter for 5G readings as a display
+choice, without implying detection of 5G-Advanced service.
 
 Huawei handset SceneBoard status-bar artwork
 Source: HBN-AL00 207.0.0.111(SP10)(C00E111R5P2), SceneBoard.hap
