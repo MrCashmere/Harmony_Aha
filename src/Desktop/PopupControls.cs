@@ -85,17 +85,35 @@ internal sealed class RowTransition : IDisposable
     public void Dispose() => timer.Dispose();
 }
 
-internal sealed class ConnectionStatus : Label
+// GDI's default overhang padding is asymmetric. Keep it for measurement, but
+// center the visible glyphs in the same way as the owner-drawn device rows.
+internal class CenteredLabel : Label
+{
+    internal CenteredLabel(string text, float size, bool bold = false)
+    {
+        AutoSize = true;
+        UseMnemonic = false;
+        Margin = Padding.Empty;
+        Font = new Font(PopupTheme.Typeface, size, bold ? FontStyle.Bold : FontStyle.Regular);
+        Text = text;
+        TextAlign = ContentAlignment.MiddleCenter;
+    }
+
+    protected override void OnPaint(PaintEventArgs e) => DrawCaption(e.Graphics, ClientRectangle, ForeColor);
+
+    protected void DrawCaption(Graphics graphics, Rectangle box, Color ink) =>
+        TextRenderer.DrawText(graphics, Text, Font, box, ink, TextFormatFlags.HorizontalCenter |
+            TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.WordBreak);
+}
+
+internal sealed class ConnectionStatus : CenteredLabel
 {
     private readonly RowTransition transition;
 
-    internal ConnectionStatus()
+    internal ConnectionStatus() : base("", 8.25f)
     {
         transition = new(this);
         DoubleBuffered = true;
-        AutoSize = true;
-        UseMnemonic = false;
-        Font = new Font(PopupTheme.Typeface, 8.25f);
         TextChanged += (_, _) =>
         {
             // Rapid engine progress messages share one entrance. Never fade
@@ -111,8 +129,7 @@ internal sealed class ConnectionStatus : Label
         var box = ClientRectangle;
         box.Y += (int)MathF.Round(LogicalToDeviceUnits(2) * (1 - progress));
         var ink = UiMotion.Lerp(BackColor, ForeColor, .65f + .35f * progress);
-        TextRenderer.DrawText(e.Graphics, Text, Font, box, ink,
-            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.WordBreak);
+        DrawCaption(e.Graphics, box, ink);
     }
 
     protected override void Dispose(bool disposing)
@@ -173,7 +190,7 @@ internal sealed class RadioBadge : Control
     {
         DoubleBuffered = true;
         TabStop = Visible = false;
-        Margin = Padding.Empty;
+        Margin = new Padding(0, 0, LogicalToDeviceUnits(4), 0);
         Size = LogicalToDeviceUnits(new Size(30, 20));
         Anchor = AnchorStyles.Right;
     }
@@ -209,6 +226,8 @@ internal sealed class RadioBadge : Control
 
 internal sealed class PhoneAvatar : Control
 {
+    // Shared with the device picker so a change of state never moves the handset.
+    internal const int TopInset = 2, Side = 32, NameHeight = 18, CaptionHeight = 22;
     private readonly Bitmap glyph = SignalArtwork.LoadGlyph("phone.png");
     private readonly System.Windows.Forms.Timer pulseTimer = new() { Interval = 15 };
     private PopupTheme theme = PopupTheme.Dark;
@@ -227,9 +246,8 @@ internal sealed class PhoneAvatar : Control
     {
         DoubleBuffered = true;
         TabStop = false;
-        Anchor = AnchorStyles.Left;
         Margin = Padding.Empty;
-        Size = LogicalToDeviceUnits(new Size(32, 32));
+        Size = LogicalToDeviceUnits(new Size(Side, Side));
         pulseTimer.Tick += (_, _) =>
         {
             if (!Visible || !connecting) { pulseTimer.Stop(); return; }
@@ -267,7 +285,6 @@ internal sealed class PhoneAvatar : Control
         var backdrop = theme.Canvas;
         g.Clear(backdrop);
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
 
         float D(float v) => LogicalToDeviceUnits((int)MathF.Round(v * 10f)) / 10f;
 
@@ -288,6 +305,7 @@ internal sealed class PhoneAvatar : Control
 
     internal static void DrawGlyph(Graphics g, Bitmap glyph, Rectangle box, Color tint)
     {
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
         float scale = Math.Min((float)box.Width / glyph.Width, (float)box.Height / glyph.Height) * 0.86f;
         int width = (int)MathF.Round(glyph.Width * scale);
         int height = (int)MathF.Round(glyph.Height * scale);

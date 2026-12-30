@@ -97,7 +97,7 @@ internal sealed class ActionButton : Button
     private readonly System.Windows.Forms.Timer anim = new() { Interval = 16 };
     private bool hovering, pressed;
     private float hoverAnim, pressAnim;
-    internal const int RowHeight = 56;
+    internal const int RowHeight = 36;
     private ActionGlyph glyph;
     private PopupTheme theme = PopupTheme.Dark;
 
@@ -195,18 +195,23 @@ internal sealed class ActionButton : Button
             fill = UiMotion.Lerp(fill, theme.Text, hover * .09f);
             fill = UiMotion.Lerp(fill, Color.Black, press * .10f);
         }
-        int diameter = D(34) - (int)MathF.Round(D(2) * press);
-        int center = D(18);
+        // Center the complete icon + caption unit in each equal-width column.
+        // Keep its footprint fixed while the disc animates under the pointer.
+        int disc = D(30), gap = D(8), caption = D(48);
+        int start = (Width - disc - gap - caption) / 2;
+        float cx = start + disc / 2f, cy = Height / 2f;
+        float diameter = disc - D(2) * press;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
         using (var brush = new SolidBrush(fill))
-            g.FillEllipse(brush, (Width - diameter) / 2, center - diameter / 2, diameter, diameter);
+            g.FillEllipse(brush, cx - diameter / 2, cy - diameter / 2, diameter, diameter);
         var frame = g.Save();
-        g.TranslateTransform(Width / 2f, center);
+        g.TranslateTransform(cx, cy);
         float scale = diameter / 42f;
         g.ScaleTransform(scale, scale);
         DrawSymbol(g, ink);
         g.Restore(frame);
 
-        var label = new Rectangle(0, D(38), Width, Height - D(38));
+        var label = new Rectangle(start + disc + gap, 0, caption, Height);
         Color text = !Enabled ? theme.Muted : focus ? theme.Accent : danger ? theme.DangerText : theme.Text;
         TextRenderer.DrawText(g, Text, Font, label, text, TextFormatFlags.HorizontalCenter |
             TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
@@ -300,7 +305,7 @@ internal sealed class ActionChip : Control
     private void UpdateSize()
     {
         var text = TextRenderer.MeasureText(Text, Font, Size.Empty, TextFormatFlags.NoPadding);
-        Size = new Size(text.Width + LogicalToDeviceUnits(12), Math.Max(text.Height + LogicalToDeviceUnits(6), LogicalToDeviceUnits(22)));
+        Size = new Size(text.Width + LogicalToDeviceUnits(8), Math.Max(text.Height + LogicalToDeviceUnits(6), LogicalToDeviceUnits(22)));
     }
 
     protected override void OnTextChanged(EventArgs e) { base.OnTextChanged(e); UpdateSize(); Invalidate(); }
@@ -360,9 +365,9 @@ internal sealed class ActionChip : Control
             using var pen = new Pen(theme.Accent, 1f);
             g.DrawRoundedRectangle(pen, rect, new Size(corner, corner));
         }
-        var color = UiMotion.Lerp(theme.Muted, theme.Accent, ease);
+        var color = Enabled ? theme.Accent : theme.Muted;
         TextRenderer.DrawText(g, Text, Font, ClientRectangle, color,
-            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
     }
 
     protected override void Dispose(bool disposing)

@@ -22,7 +22,8 @@ internal sealed class DevicePicker : Panel
     internal NearbyDevice? SelectedItem { get; private set; }
     internal bool CanExpand => options.Length > 1;
     internal bool DroppedDown { get; private set; }
-    internal int RowHeight => LogicalToDeviceUnits(44);
+    internal int RowHeight => LogicalToDeviceUnits(PhoneAvatar.TopInset) + LogicalToDeviceUnits(PhoneAvatar.Side) +
+        LogicalToDeviceUnits(PhoneAvatar.NameHeight) + LogicalToDeviceUnits(PhoneAvatar.CaptionHeight);
     internal Rectangle ToggleBounds => current.RectangleToScreen(current.ClientRectangle);
     internal event Action? SelectionChanged;
     internal event Action? ExpansionChanged;
@@ -219,21 +220,22 @@ internal sealed class DevicePicker : Panel
                 if (Top > 0)
                 {
                     using var line = new Pen(theme.Border);
-                    g.DrawLine(line, D(41), 0, Width - D(12), 0);
+                    g.DrawLine(line, D(12), 0, Width - D(12), 0);
                 }
             }
-            const TextFormatFlags flags = TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding |
+            const TextFormatFlags flags = TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.HorizontalCenter |
                 TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis;
             if (Hint.Length == 0)
             {
-                TextRenderer.DrawText(g, Text, picker.hintFont, ClientRectangle, theme.Accent, flags | TextFormatFlags.HorizontalCenter);
+                TextRenderer.DrawText(g, Text, picker.hintFont, ClientRectangle, theme.Accent, flags);
                 return;
             }
-            int left = picker.CanExpand ? D(4) : 0;
-            PhoneAvatar.DrawGlyph(g, picker.phone, new Rectangle(left, (Height - D(32)) / 2, D(32), D(32)), theme.Muted);
-            int x = left + D(36), w = Math.Max(1, Width - x - D(toggle ? 30 : 6));
-            TextRenderer.DrawText(g, Text, picker.nameFont, new Rectangle(x, Height / 2 - D(17), w, D(17)), theme.Text, flags);
-            TextRenderer.DrawText(g, Hint, picker.hintFont, new Rectangle(x, Height / 2 + D(1), w, D(16)), theme.Muted, flags);
+            int top = D(PhoneAvatar.TopInset), side = D(PhoneAvatar.Side), nameHeight = D(PhoneAvatar.NameHeight);
+            PhoneAvatar.DrawGlyph(g, picker.phone, new Rectangle((Width - side) / 2, top, side, side), theme.Muted);
+            // Reserve equal insets so the trailing chevron cannot displace the name.
+            int x = picker.CanExpand ? D(26) : 0, w = Math.Max(1, Width - 2 * x);
+            TextRenderer.DrawText(g, Text, picker.nameFont, new Rectangle(x, top + side, w, nameHeight), theme.Text, flags);
+            TextRenderer.DrawText(g, Hint, picker.hintFont, new Rectangle(x, top + side + nameHeight, w, D(PhoneAvatar.CaptionHeight)), theme.Muted, flags);
             if (!toggle) return;
             int cx = Width - D(16), mid = Height / 2, dy = picker.DroppedDown ? -D(2) : D(2);
             using var pen = new Pen(theme.Muted, 1.4f * DeviceDpi / 96f)

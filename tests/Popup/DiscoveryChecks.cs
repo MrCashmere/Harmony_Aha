@@ -50,7 +50,33 @@ internal static partial class PopupChecks
         var picker = Descendants(popup).OfType<DevicePicker>().Single();
         void Save(string name)
         {
-            if (capture) CaptureWindow(popup, Path.Combine(path, name + ".png"));
+            if (!capture) return;
+            string file = Path.Combine(path, name + ".png");
+            CaptureWindow(popup, file);
+            if (name is "single" or "devices" or "dropdown")
+            {
+                // A centered button can still paint its handset on the left.
+                // Exclude the optional chevron and check each visible band.
+                using var image = new Bitmap(file);
+                var row = popup.RectangleToClient(picker.ToggleBounds);
+                row.Inflate(-popup.LogicalToDeviceUnits(26), 0);
+                int split = row.Top + popup.LogicalToDeviceUnits(34);
+                CheckInk(row.Top, split);
+                CheckInk(split, row.Bottom);
+                void CheckInk(int top, int bottom)
+                {
+                    int left = row.Right, right = row.Left;
+                    for (int y = top; y < bottom; y++)
+                    for (int x = row.Left; x < row.Right; x++)
+                    {
+                        if (image.GetPixel(x, y).GetBrightness() < .5f) continue;
+                        left = Math.Min(left, x);
+                        right = Math.Max(right, x);
+                    }
+                    if (left >= right || Math.Abs(left + right + 1 - image.Width) > popup.LogicalToDeviceUnits(3))
+                        throw new Exception($"Off-center phone artwork in {name}, rows {top}–{bottom}: {left}–{right}.");
+                }
+            }
         }
         var trace = new List<string> { "stage,elapsed,height,bottom" };
         void Animate(string stage, string button)
@@ -90,16 +116,18 @@ internal static partial class PopupChecks
             Console.WriteLine($"{stage}: {heights.Count} heights, {heights.First()} -> {popup.Height}, layout {layoutMs}ms");
             if (popup.Height != viewport.Controls[0].Height)
                 throw new Exception($"Animation did not settle to the measured window height during {stage}.");
-            if (UiMotion.Enabled && heights.Count < 4)
+            if (stage == "searching" && heights.Count != 1)
+                throw new Exception("The handset and search views should have the same height.");
+            if (UiMotion.Enabled && stage != "searching" && heights.Count < 4)
                 throw new Exception($"Abrupt height change in {stage}. {clock.ElapsedMilliseconds} ms, {string.Join(" / ", trace.TakeLast(4))}");
         }
         Save("paired");
         Animate("confirm", "更换手机");
-        Animate("cancel", "取消");
+        Animate("cancel", "保留配对");
         if (popup.Bounds != bounds) throw new Exception("Cancel did not return to the original placement.");
         FindButton(popup, "更换手机").PerformClick();
         Pump(65);
-        FindButton(popup, "取消").PerformClick();
+        FindButton(popup, "保留配对").PerformClick();
         Pump(290);
         if (popup.Bounds != bounds || popup.Controls.OfType<PopupResizeSurface>().Single().Visible)
             throw new Exception("Reversing an unfinished height transition left an overlay or incorrect bounds.");
@@ -110,7 +138,7 @@ internal static partial class PopupChecks
         power.SetResult(WifiReadiness.Enabled);
         Pump(100);
         if (search.Starts != 1) throw new Exception("Discovery did not start after enabling Wi-Fi.");
-        var pair = FindButton(popup, "配对");
+        var pair = FindButton(popup, "开始配对");
         var retry = FindButton(popup, "重新搜索");
         var stable = (popup.Bounds, picker.Bounds, pair.Bounds, retry.Bounds);
         void Check(bool enabled, string stage)
@@ -138,6 +166,10 @@ internal static partial class PopupChecks
         Rectangle Position(Control c) => c.RectangleToScreen(c.ClientRectangle);
         var fixedRow = Position(toggle);
         var fixedButtons = (Position(pair), Position(retry));
+        if (Math.Abs(fixedRow.Left + fixedRow.Right - 2 * center) > 1 ||
+            Math.Abs(Position(pair).Left + Position(retry).Right - 2 * center) > 1 ||
+            Math.Abs(pair.Width - retry.Width) > 1 || Position(pair).Top != Position(retry).Top)
+            throw new Exception("Phone and paired actions must share the popup centerline.");
         void ToggleAndCheck(bool expanded)
         {
             toggle.PerformClick();

@@ -15,7 +15,7 @@ Your Huawei phone must support 通信共享 (communication sharing). You’ll ne
 
 1. Turn on Bluetooth on both devices. On the phone, enable Wi-Fi, mobile data and 通信共享, then open Bluetooth settings. CommShare tries to turn on the PC’s Wi-Fi when searching for or connecting to a phone.
 2. Double-click `CommShare.exe` and approve the administrator prompt with your current Windows account. The panel opens after approval.
-3. On the PC, select your phone and click **配对** (Pair). Confirm on your phone, enter the six-digit code on the PC and click **确认配对** (Confirm pairing).
+3. On the PC, select your phone and click **开始配对** (Start pairing). Confirm on your phone, enter the six-digit code on the PC and click **确认配对** (Confirm pairing).
 4. Click **开始共享** (Start sharing). If Npcap is missing, choose **Download and install** in the Windows dialog and follow the wizard. CommShare continues connecting after setup. Choose **Cancel** to return to the panel.
 
 If you’ll be offline when you first use CommShare, install [Npcap](https://npcap.com/#download) ahead of time. Connecting and checking for internet access can use mobile data.

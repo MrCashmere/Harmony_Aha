@@ -135,6 +135,19 @@ internal static partial class PopupChecks
                 Pump(280);
                 if (!popup.Visible) throw new Exception("ShowAnimated left SharingWindow hidden.");
                 var title = Descendants(popup).OfType<Label>().Single(l => l.Text == "通信共享");
+                var handset = Descendants(popup).OfType<PhoneAvatar>().Single();
+                var deviceName = Descendants(popup).OfType<Label>().Single(l => l.Text == "华为 Pura 80 Pro");
+                var caption = Descendants(popup).OfType<ConnectionStatus>().Single();
+                if (handset.Bottom > deviceName.Top || deviceName.PointToScreen(new Point(0, deviceName.Height)).Y >
+                    caption.PointToScreen(Point.Empty).Y)
+                    throw new Exception("The handset, name and status must occupy separate rows.");
+                foreach (var item in new Control[] { title, handset, deviceName })
+                {
+                    var rect = item.RectangleToScreen(item.ClientRectangle);
+                    if (!item.Visible || rect.Height < item.Font.Height ||
+                        Math.Abs(rect.Left + rect.Right - popup.Left - popup.Right) > 1)
+                        throw new Exception($"Missing or displaced {item.GetType().Name} '{item.Text}': {rect}.");
+                }
                 if (!title.Visible || title.Width < title.PreferredWidth ||
                     Descendants(popup).Any(c => c.Text == "我的电脑"))
                     throw new Exception("The popup header should only contain the title.");
@@ -143,7 +156,7 @@ internal static partial class PopupChecks
                     c.Text.Contains("Npcap", StringComparison.OrdinalIgnoreCase));
                 var idleBounds = popup.Bounds;
                 if (MentionsDriver() || !share.Visible || !share.Enabled || popup.IsGrantReady ||
-                    popup.Height > popup.LogicalToDeviceUnits(156) ||
+                    popup.Height > popup.LogicalToDeviceUnits(166) ||
                     !Descendants(popup).Any(c => c.Visible && c.Text == "已配对"))
                     throw new Exception("Missing drivers must not add controls or disable Start sharing.");
                 CaptureWindow(popup, Path.Combine(outDir, "popup-driver.png"));
@@ -440,11 +453,11 @@ internal static partial class PopupChecks
         var center = new Point(area.Left + area.Width / 2, area.Top + area.Height / 2);
         if (!popup.Bounds.Contains(area) || GetAncestor(WindowFromPoint(center), 2) != popup.Handle)
             throw new Exception("The desktop must fully expose the popup header.");
-        // Verify that the title is painted and the trailing half stays clear.
+        // Check the painted title, including the padding on both sides.
         using var pixels = new Bitmap(area.Width, area.Height);
         using (var graphics = Graphics.FromImage(pixels))
             graphics.CopyFromScreen(area.Location, Point.Empty, area.Size);
-        int text = 0, canvas = 0;
+        int text = 0, canvas = 0, left = pixels.Width, right = 0;
         for (int y = 0; y < pixels.Height; ++y)
         for (int x = 0; x < pixels.Width; ++x)
         {
@@ -452,11 +465,14 @@ internal static partial class PopupChecks
             float difference = Math.Abs(color.GetBrightness() - theme.Canvas.GetBrightness());
             if (difference < .02f) canvas++;
             if (difference <= .32f) continue;
-            if (x >= pixels.Width / 2) throw new Exception("Unexpected content at the trailing edge of the header.");
+            left = Math.Min(left, x);
+            right = Math.Max(right, x);
             text++;
         }
         if (canvas < area.Width * area.Height / 2 || text < popup.LogicalToDeviceUnits(30))
             throw new Exception("Missing popup background or title.");
+        if (Math.Abs(left + right + 1 - pixels.Width) > popup.LogicalToDeviceUnits(4))
+            throw new Exception("The title is not centered in the popup.");
     }
 
     [DllImport("user32.dll")] private static extern int GetWindowLong(nint hwnd, int index);

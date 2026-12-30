@@ -14,15 +14,19 @@ internal sealed class SharingWindow : Form
     private PopupTheme theme = PopupTheme.Current;
     private readonly TableLayoutPanel connection = Stack(0);
     private readonly PhoneAvatar phoneIcon = new();
-    private readonly TableLayoutPanel identity;
+    private readonly TableLayoutPanel identity = Stack(0);
     private readonly Panel pinField = new() { TabStop = false };
     private bool confirmingChange;
-    private readonly Label phone = TextLabel("", 9f, true);
+    private readonly Label phone = new()
+    {
+        Font = new Font(PopupTheme.Typeface, 9f, FontStyle.Bold), UseMnemonic = false,
+        TextAlign = ContentAlignment.MiddleCenter, AutoEllipsis = true
+    };
     private string? namedAddress;
     private string? phoneName;
     private readonly ConnectionStatus state = new();
     private readonly RadioBadge radioBadge = new();
-    private readonly Label detail = TextLabel("", 8.5f);
+    private readonly CenteredLabel detail = new("", 8.5f);
     private readonly CancellationTokenSource lifetime = new();
     private bool installingDriver;
     private readonly SurfaceCard routes = new();
@@ -32,7 +36,7 @@ internal sealed class SharingWindow : Form
     private readonly ActionChip renew = new("重新配对");
     private readonly DevicePicker devices = new();
     private readonly TextBox pin = new() { MaxLength = 6, UseSystemPasswordChar = true, AccessibleName = "六位配对码" };
-    private readonly ActionButton share = new("配对", ActionGlyph.Pair);
+    private readonly ActionButton share = new("开始配对", ActionGlyph.Pair);
     private readonly ActionButton secondary = new("更换手机", ActionGlyph.Switch);
     private readonly IPhoneDiscovery discovery;
     private readonly Func<CancellationToken, Task<WifiReadiness>> ensureWifi;
@@ -114,31 +118,31 @@ internal sealed class SharingWindow : Form
         Controls.Add(viewport);
         Controls.Add(resize);
         page.Padding = new Padding(LogicalToDeviceUnits(12));
-        var title = TextLabel("通信共享", 11.25f, true);
-        Add(page, title, bottom: 8);
+        var title = new CenteredLabel("通信共享", 11.25f, true);
+        Add(page, title, bottom: 4);
         title.Click += (_, _) => devices.Collapse();
-        identity = Row(SizeType.Absolute, LogicalToDeviceUnits(36), SizeType.Percent, 100);
-        identity.Controls.Add(phoneIcon, 0, 0);
-        var identityText = Stack(0);
-        identityText.Anchor = AnchorStyles.Left | AnchorStyles.Right;
-        phone.AutoSize = false;
-        phone.MinimumSize = new Size(0, LogicalToDeviceUnits(17));
-        phone.Height = phone.MinimumSize.Height;
-        phone.TextAlign = ContentAlignment.MiddleLeft;
-        phone.AutoEllipsis = true;
-        Add(identityText, phone, bottom: 1);
-        Add(identityText, state);
-        var info = Row(SizeType.Percent, 100, SizeType.AutoSize, 0);
-        info.Anchor = AnchorStyles.Left | AnchorStyles.Right;
-        info.Controls.Add(identityText, 0, 0);
-        info.ColumnCount = 3;
-        info.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        info.Controls.Add(radioBadge, 1, 0);
-        info.Controls.Add(renew, 2, 0);
-        renew.Anchor = AnchorStyles.Right;
-        identity.Controls.Add(info, 1, 0);
-        Add(connection, identity, bottom: 8);
-        Add(connection, devices, bottom: 8);
+        // The handset stays on the same axis as the title and both actions.
+        // Only the caption line grows to include an optional link or signal.
+        identity.Padding = new Padding(0, LogicalToDeviceUnits(PhoneAvatar.TopInset), 0, 0);
+        Add(identity, phoneIcon);
+        phoneIcon.Anchor = AnchorStyles.None;
+        Add(identity, phone);
+        // Before discovery the label is empty. Reserve the line even then,
+        // otherwise WinForms can measure its AutoSize row as zero.
+        phone.Dock = DockStyle.Fill;
+        identity.RowStyles[identity.GetRow(phone)] = new RowStyle(SizeType.Absolute, LogicalToDeviceUnits(PhoneAvatar.NameHeight));
+        var caption = Stack(0);
+        caption.ColumnCount = 3;
+        caption.ColumnStyles.Clear();
+        for (int i = 0; i < caption.ColumnCount; i++) caption.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        state.MinimumSize = new Size(0, LogicalToDeviceUnits(PhoneAvatar.CaptionHeight));
+        caption.Controls.Add(state, 0, 0);
+        caption.Controls.Add(radioBadge, 1, 0);
+        caption.Controls.Add(renew, 2, 0);
+        Add(identity, caption);
+        caption.Anchor = AnchorStyles.None;
+        Add(connection, identity, bottom: 6);
+        Add(connection, devices, bottom: 6);
         // Inset the opaque rows past the card corners. The first row includes a secondary line.
         routes.Padding = new Padding(LogicalToDeviceUnits(6), LogicalToDeviceUnits(4), LogicalToDeviceUnits(6), LogicalToDeviceUnits(4));
         Add(routes, new RouteOption("auto", "自动切换", SelectOption));
@@ -162,7 +166,8 @@ internal sealed class SharingWindow : Form
         actions.ColumnStyles.Clear();
         actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
         actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        secondary.Margin = new Padding(LogicalToDeviceUnits(8), 0, 0, 0);
+        secondary.Margin = new Padding(LogicalToDeviceUnits(4), 0, 0, 0);
+        share.Margin = new Padding(0, 0, secondary.Margin.Left, 0);
         actions.Controls.Add(share, 0, 0);
         actions.Controls.Add(secondary, 1, 0);
         Add(connection, actions);
@@ -868,14 +873,18 @@ internal sealed class SharingWindow : Form
         renew.Enabled = !installingDriver;
         secondary.Visible = session is null;
         int span = session.HasValue ? 2 : 1;
-        if (actions.GetColumnSpan(share) != span) actions.SetColumnSpan(share, span);
+        if (actions.GetColumnSpan(share) != span)
+        {
+            actions.SetColumnSpan(share, span);
+            share.Margin = span == 2 ? Padding.Empty : new Padding(0, 0, secondary.Margin.Left, 0);
+        }
         secondary.Enabled = (!preparing && !installingDriver) || pairing is not null;
-        secondary.Text = confirmingChange ? "取消" : pairing is not null ? "取消配对" : known ? "更换手机" : "重新搜索";
+        secondary.Text = confirmingChange ? "保留配对" : pairing is not null ? "取消配对" : known ? "更换手机" : "重新搜索";
         share.Enabled = session is not null ? !stopping : pairing is not null ? waitingForPin :
             needsPairing || (!preparing && !installingDriver && (paired || devices.SelectedItem is NearbyDevice));
         if (!session.HasValue && !confirmingChange)
             share.Text = pairing is not null ? "确认配对" : needsPairing ? "重新配对" :
-                !paired ? "配对" : grant.Preparing ? "正在准备…" : failedSession ? "重新连接" : "开始共享";
+                !paired ? "开始配对" : grant.Preparing ? "正在准备" : failedSession ? "重新连接" : "开始共享";
         bool showRoutes = false;
         SignalReading badge = default;
         activity = Traffic.None;
@@ -976,7 +985,7 @@ internal sealed class SharingWindow : Form
         }
         else if (confirmingChange)
         {
-            state.Text = "清除这台电脑上的配对记录？";
+            state.Text = "将清除这台电脑上的配对记录";
             statusColor = theme.Danger;
             detail.Text = "";
             share.Text = "清除配对";
@@ -992,7 +1001,6 @@ internal sealed class SharingWindow : Form
                 nearby.Searching ? "正在搜索" : "未找到手机";
             detail.Text = installingDriver ? "" : notice ?? "";
             if (needsPairing || failedSession) statusColor = theme.Warning;
-            else if (paired && grant.Ready && !driverNeeded) statusColor = theme.Accent;
             string idleTray = needsPairing || failedSession ? state.Text :
                 !known && backgroundAccountCandidate is not null ? "已发现同账号手机" : "未连接";
             UpdateTray(default, idleTray);
@@ -1229,16 +1237,6 @@ internal sealed class SharingWindow : Form
         File.Exists(Path.Combine(ProductStorage.Pairing, "binding.dpapi")) &&
         File.Exists(Path.Combine(ProductStorage.Pairing, "identity.dpapi"));
 
-    private static TableLayoutPanel Row(SizeType first, float firstWidth, SizeType second, float secondWidth)
-    {
-        var row = Stack(0);
-        row.ColumnCount = 2;
-        row.ColumnStyles.Clear();
-        row.ColumnStyles.Add(new ColumnStyle(first, firstWidth));
-        row.ColumnStyles.Add(new ColumnStyle(second, secondWidth));
-        return row;
-    }
-
     // Buffer each layout locally. WS_EX_COMPOSITED on the rounded form can
     // lose the page background and footer when the tray shows a hidden window.
     private sealed class BufferedLayout : TableLayoutPanel
@@ -1271,19 +1269,10 @@ internal sealed class SharingWindow : Form
             int available = width;
             if (parent.ColumnCount == 3 && parent.GetColumn(control) == 0)
                 foreach (Control trailing in parent.Controls)
-                    if (trailing.Visible && parent.GetColumn(trailing) > 0) available -= trailing.Width;
-            if (parent.ColumnCount == 2 && parent.GetColumn(control) == 1 && parent.ColumnStyles[0].SizeType == SizeType.Absolute)
-                available -= (int)parent.ColumnStyles[0].Width;
+                    if (trailing.Visible && parent.GetColumn(trailing) > 0) available -= trailing.Width + trailing.Margin.Horizontal;
             if (control is TableLayoutPanel nested) WrapText(nested, available - nested.Padding.Horizontal);
             else if (control is Label label && label.MaximumSize.Width != Math.Max(1, available))
                 label.MaximumSize = new Size(Math.Max(1, available), 0);
         }
     }
-
-    private static Label TextLabel(string text, float size, bool bold = false) => new()
-    {
-        Text = text, AutoSize = true, UseMnemonic = false, Margin = Padding.Empty,
-        Font = new Font(PopupTheme.Typeface, size, bold ? FontStyle.Bold : FontStyle.Regular)
-    };
-
 }
