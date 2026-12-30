@@ -52,7 +52,7 @@ internal static class SharingPreparation
             {
                 UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Environment.SystemDirectory,
                 ArgumentList = { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
-                    Script, "-Ticket", ticket.ToString("N"), "-OwnerPid", pid, "-OwnerSid", sid, "-QuickSettings" }
+                    Script, "-Ticket", ticket.ToString("N"), "-OwnerPid", pid, "-OwnerSid", sid }
             };
             using var worker = Process.Start(start);
             if (worker == null) return 1;

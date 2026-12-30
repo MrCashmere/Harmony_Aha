@@ -17,10 +17,10 @@ internal static class Program
                 !string.Equals(request.FileName, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase)) return 1;
             ApplicationConfiguration.Initialize();
             using var icon = SignalArtwork.TrayIcon(SystemInformation.SmallIconSize);
+            using var notice = NetworkNotifications.NotificationIcon(Color.White);
             using var checkGrant = new SharingGrant();
             using var panel = new SharingWindow(checkGrant, new WifiRadio().EnsureAsync);
-            using var card = new QuickSettingsPanel(QuickDock.AboveRight, _ => { }, _ => { });
-            return icon.Handle != 0 && panel.Handle != 0 && card.Handle != 0 && !card.Visible ? 0 : 1;
+            return icon.Handle != 0 && panel.Handle != 0 && notice.GetPixel(0, 0).A == 0 ? 0 : 1;
         }
         bool atLogin = args is [LoginConnection.Argument];
         if (atLogin && !LoginConnection.Enabled) return 0;

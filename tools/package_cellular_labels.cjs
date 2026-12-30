@@ -1,4 +1,4 @@
-// Rebuild the status-bar labels with Node, fontkit and sharp. The phone font
+// Rebuild the status-bar labels and notification mark with Node, fontkit and sharp. The phone font
 // stays outside the repository and is not installed or needed at runtime.
 // Usage: node tools/package_cellular_labels.cjs <path-to-HMSymbolVF.ttf>
 const fs = require("node:fs");
@@ -25,8 +25,20 @@ const paths = labels.map((code, row) => {
 });
 const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="128" height="320"
     viewBox="0 0 640 1600" fill="white">${paths.join("")}</svg>`;
-const output = path.join(__dirname, "../src/Desktop/Assets/cellular-labels.png");
-sharp(Buffer.from(svg)).png().toFile(output).catch(err => {
+// The standalone communicationsharing symbol has no app tile behind it.
+const symbol = font.glyphForCodePoint(0xf0273);
+const box = symbol.bbox;
+const scale = 112 / Math.max(box.width, box.height);
+const x = 64 - (box.minX + box.maxX) * scale / 2;
+const y = 64 + (box.minY + box.maxY) * scale / 2;
+const mark = `<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+    <path fill="white" transform="translate(${x} ${y}) scale(${scale} ${-scale})"
+    d="${symbol.path.toSVG()}"/></svg>`;
+const assets = path.join(__dirname, "../src/Desktop/Assets");
+Promise.all([
+    sharp(Buffer.from(svg)).png().toFile(path.join(assets, "cellular-labels.png")),
+    sharp(Buffer.from(mark)).png().toFile(path.join(assets, "communicationsharing.png")),
+]).catch(err => {
     console.error(err);
     process.exitCode = 1;
 });

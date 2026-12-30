@@ -64,7 +64,7 @@ internal sealed class PhoneSignal : IDisposable
 
     private async Task ReadPhoneAsync(CancellationToken token)
     {
-        var technology = new RadioQuery();
+        var unavailable = new HashSet<string>();
         while (!token.IsCancellationRequested)
         {
             bool established = false;
@@ -110,6 +110,7 @@ internal sealed class PhoneSignal : IDisposable
                                 if (RecordCellular(firstValue, DateTimeOffset.UtcNow))
                                     onChanged?.Invoke();
                             }
+                            var technology = new RadioQuery(unavailable);
                             while (true)
                             {
                                 using var query = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -153,12 +154,12 @@ internal sealed class PhoneSignal : IDisposable
             int.TryParse(values[index].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int n) && n is >= 0 and <= 5 ? n : null;
     }
 
-    internal sealed class RadioQuery
+    internal sealed class RadioQuery(HashSet<string> unavailable)
     {
         // Some phones report only the operator name in +COPS. Try the
         // read-only 5GS/EPS registration queries on that same connection.
         // Unsupported queries and timeouts are retired for this sharing session.
-        private readonly HashSet<string> unavailable = [];
+        private bool formatRequested;
         internal async Task<string?> ReadAsync(Stream input, Stream output, CancellationToken token)
         {
             async Task<string> Read(string command, string prefix)
@@ -167,6 +168,14 @@ internal sealed class PhoneSignal : IDisposable
                 string reply = await QueryAsync(input, output, command, token, prefix);
                 if (reply.Length > 0) unavailable.Remove(command);
                 return reply;
+            }
+            // HFP requires long operator format before the first COPS read
+            // on a new connection. Mode 3 sets the reply format only.
+            if (!formatRequested && !unavailable.Contains("AT+COPS?") && unavailable.Add("AT+COPS=3,0"))
+            {
+                formatRequested = true;
+                await QueryAsync(input, output, "AT+COPS=3,0", token, "+COPS:");
+                unavailable.Remove("AT+COPS=3,0");
             }
             return ParseRadio(await Read("AT+COPS?", "+COPS:")) ??
                 ParseRegistration(await Read("AT+C5GREG?", "+C5GREG:")) ??
@@ -225,7 +234,7 @@ internal sealed class PhoneSignal : IDisposable
                 if (value == "OK") return result;
                 if (value == "ERROR" || value.StartsWith("+CME ERROR", StringComparison.Ordinal))
                 {
-                    if (command is "AT+COPS?" or "AT+C5GREG?" or "AT+CEREG?" or "AT+CHLD=?") return "";
+                    if (command is "AT+COPS=3,0" or "AT+COPS?" or "AT+C5GREG?" or "AT+CEREG?" or "AT+CHLD=?") return "";
                     throw new InvalidDataException();
                 }
                 if (value.StartsWith(prefix, StringComparison.Ordinal)) result = value[prefix.Length..].Trim();

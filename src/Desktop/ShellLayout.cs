@@ -1,5 +1,4 @@
 using System.Runtime.InteropServices;
-using System.Text;
 
 namespace CommShare.Desktop;
 
@@ -70,62 +69,6 @@ internal sealed class ShellLayout : IDisposable
             }
         }
         return !overflow.IsEmpty ? overflow : ui.NetworkGlyph();
-    }
-
-    internal static nint ActivePanel()
-    {
-        var hwnd = GetForegroundWindow();
-        var name = new StringBuilder(64);
-        return hwnd != 0 && GetClassName(hwnd, name, name.Capacity) > 0 &&
-            name.ToString() == "ControlCenterWindow" ? hwnd : 0;
-    }
-
-    internal static bool IsQuickSettingsHost(nint panel)
-    {
-        if (panel == 0 || GetWindowThreadProcessId(panel, out int pid) == 0) return false;
-        try
-        {
-            using var process = System.Diagnostics.Process.GetProcessById(pid);
-            var path = process.MainModule?.FileName;
-            if (string.Equals(path, Path.Combine(Environment.SystemDirectory, "ShellHost.exe"),
-                StringComparison.OrdinalIgnoreCase)) return true;
-            var systemApps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "SystemApps");
-            return path != null && path.StartsWith(systemApps + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) &&
-                Path.GetFileNameWithoutExtension(path) is "ShellExperienceHost" or "ShellHost";
-        }
-        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
-        { return false; }
-    }
-
-    internal static QuickPanelLayout? MeasureQuickSettings(nint panel)
-    {
-        if (panel == 0 || panel != ActivePanel() || !GetWindowRect(panel, out var host)) return null;
-        var work = Screen.FromHandle(panel).WorkingArea;
-        var bounds = Rectangle.Intersect(work, Rectangle.FromLTRB(host.Left, host.Top, host.Right, host.Bottom));
-        int dpi = (int)GetDpiForWindow(panel);
-        if (dpi <= 0 || bounds.Width < 220 * dpi / 96 || bounds.Width > 600 * dpi / 96 ||
-            bounds.Height < 150 * dpi / 96) return null;
-        // On Windows 11 the transparent part of ControlCenterWindow spans the
-        // monitor. Hit-test its actual bounds without reading any tile labels.
-        int middle = bounds.Left + bounds.Width / 2;
-        int inside = bounds.Bottom - 52 * dpi / 96;
-        bool Contains(int x, int y) => Hit(new Rectangle(x, y, 1, 1), panel);
-        if (!Contains(middle, inside)) return null;
-        int Edge(int outside, int within, bool vertical)
-        {
-            while (Math.Abs(within - outside) > 1)
-            {
-                int next = outside + (within - outside) / 2;
-                if (vertical ? Contains(middle, next) : Contains(next, inside)) within = next;
-                else outside = next;
-            }
-            return within;
-        }
-        var visible = Rectangle.FromLTRB(Edge(bounds.Left - 1, middle, false), Edge(bounds.Top - 1, inside, true),
-            Edge(bounds.Right, middle, false) + 1, Edge(bounds.Bottom, inside, true) + 1);
-        if (visible.Width < 220 * dpi / 96 || visible.Height < 150 * dpi / 96 || ActivePanel() != panel)
-            return null;
-        return new(visible, work, dpi);
     }
 
     private IEnumerable<INode> Children(INode root, bool reverse = false)
@@ -272,7 +215,6 @@ internal sealed class ShellLayout : IDisposable
     [StructLayout(LayoutKind.Sequential)]
     private struct Rect { public int Left, Top, Right, Bottom; }
 
-    [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint hwnd, out int pid);
     [DllImport("user32.dll")] private static extern uint GetDpiForWindow(nint hwnd);
     [DllImport("user32.dll")] private static extern nint WindowFromPoint(Point p);
@@ -281,6 +223,5 @@ internal sealed class ShellLayout : IDisposable
     [DllImport("user32.dll")] private static extern bool IsWindowEnabled(nint hwnd);
     [DllImport("user32.dll")] private static extern nint GetAncestor(nint hwnd, uint flags);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(nint hwnd, out Rect result);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(nint hwnd, StringBuilder name, int count);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern nint FindWindow(string cls, string? title);
 }

@@ -16,6 +16,12 @@ internal static partial class PopupChecks
             CheckStartup();
             return;
         }
+        if (args is ["--check-indicator", var indicatorPath])
+        {
+            ApplicationConfiguration.Initialize();
+            CheckIndicator(indicatorPath);
+            return;
+        }
         if (args is ["--verify-taskbar"] or ["--verify-taskbar", _])
         {
             ApplicationConfiguration.Initialize();
@@ -23,10 +29,12 @@ internal static partial class PopupChecks
                 !ShellLayout.IsNetworkGlyph('\uF384') || !ShellLayout.IsNetworkGlyph('\uEB60') ||
                 ShellLayout.IsNetworkGlyph('\uE74F'))
                 throw new Exception("ShellLayout.IsNetworkGlyph classification failed.");
+            using var ui = new WindowsFormsSynchronizationContext();
+            SynchronizationContext.SetSynchronizationContext(ui);
             var slot = ShellLayout.FindNetwork();
             if (slot.IsEmpty) throw new Exception("ShellLayout.FindNetwork returned empty bounds on live taskbar.");
             var area = ShellIndicator.IconBounds(slot);
-            if (!area.Contains(slot) || area.Width <= slot.Width || area.Width > slot.Width * 1.33 ||
+            if (!area.Contains(slot) || area.Width <= slot.Width || area.Width > slot.Width * 1.5 ||
                 area.Left + area.Right != slot.Left + slot.Right || area.Height != slot.Height)
                 throw new Exception("Enlarged signal must stay centered in the Wi-Fi slot.");
             void SaveGlyph(string name)
@@ -216,8 +224,9 @@ internal static partial class PopupChecks
                 Pump(1150);
                 popup.ApplyTheme(PopupTheme.Dark);
                 Pump(60);
-                if ((popup.QuickTileWithTraffic & 0x88) != 0x88 || (popup.QuickTileState & 0x88) != 0)
-                    throw new Exception("The extended tile must show both directions without changing the legacy byte.");
+                if (signal.AccessibleName is not { } description || !description.Contains("上行") ||
+                    !description.Contains("下行") || !description.Contains("5A（默认）") || signal.Text != "")
+                    throw new Exception($"Missing activity or fallback label: {signal.AccessibleName}.");
                 CaptureWindow(popup, Path.Combine(outDir, "popup-traffic-dark.png"));
                 foreach (var technology in new[] { "4G", "5G" })
                 {
@@ -237,7 +246,8 @@ internal static partial class PopupChecks
                 popup.ApplyTheme(PopupTheme.Dark);
                 Pump(320);
                 if (!Descendants(popup).Any(c => c.Visible && c.Text == NetworkNotifications.PhoneWifiHint) || failures.Count > 0)
-                    throw new Exception("Expected inline-only phone Wi-Fi guidance while the popup is visible.");
+                    throw new Exception($"Expected inline Wi-Fi hint. Visible={popup.Visible}, notices={failures.Count}, " +
+                        string.Join(" / ", Descendants(popup).Where(c => c.Text.Length > 0).Select(c => $"{c.Text} ({c.Visible})")));
                 CaptureWindow(popup, Path.Combine(outDir, "popup-phone-wifi.png"));
                 popup.Hide();
                 Console.WriteLine($"Captured active UI screenshots in {outDir} at {popup.DeviceDpi} DPI.");
@@ -249,7 +259,7 @@ internal static partial class PopupChecks
             }
             return;
         }
-        if (args is ["--check-motion-96" or "--check-discovery-96" or "--check-menu-96" or "--check-quick-96", _])
+        if (args is ["--check-motion-96" or "--check-discovery-96" or "--check-menu-96", _])
             Application.SetHighDpiMode(HighDpiMode.DpiUnaware);
         ApplicationConfiguration.Initialize();
         if (args is ["--check-driver", var preview])
@@ -273,11 +283,6 @@ internal static partial class PopupChecks
             File.WriteAllText(ProductStorage.TargetFile, "synthetic");
             File.WriteAllText(Path.Combine(root, "identity.dpapi"), "");
             File.WriteAllText(Path.Combine(root, "binding.dpapi"), "");
-            if (args is ["--check-quick" or "--check-quick-96" or "--check-quick-live", var quickPath])
-            {
-                CheckQuickPanel(quickPath, args[0]);
-                return;
-            }
             if (args is ["--check-discovery" or "--check-discovery-96", var path])
             {
                 CheckDiscovery(path, args[0] == "--check-discovery");
@@ -286,8 +291,18 @@ internal static partial class PopupChecks
             using var grant = new SharingGrant();
             grant.PrepareAsync().GetAwaiter().GetResult();
             using var popup = new SharingWindow(grant, _ => Task.FromResult(WifiReadiness.Unchanged));
+            if (args is ["--check-dismiss"])
+            {
+                CheckDismiss(popup);
+                return;
+            }
             const int ExtendedStyle = -20, NoActivate = 0x08000000;
             SetWindowLong(popup.Handle, ExtendedStyle, GetWindowLong(popup.Handle, ExtendedStyle) | NoActivate);
+            if (args is ["--check-session"])
+            {
+                CheckSession(popup);
+                return;
+            }
             if (args is ["--check-wake"])
             {
                 WakeChecks.Run(popup);
@@ -321,13 +336,56 @@ internal static partial class PopupChecks
         }
     }
 
+    private static void CheckDismiss(SharingWindow popup)
+    {
+        var work = Screen.PrimaryScreen!.WorkingArea;
+        using var other = new Form
+        {
+            StartPosition = FormStartPosition.Manual, ShowInTaskbar = false, FormBorderStyle = FormBorderStyle.None,
+            Bounds = new Rectangle(work.Left + 10, work.Top + 10, 64, 48), Text = "Outside"
+        };
+        other.Show();
+        popup.FitTo(work);
+        int dismissed = 0;
+        popup.Dismissed += () => dismissed++;
+        popup.ConnectSavedPhoneAsync().GetAwaiter().GetResult();
+        popup.ShowAnimated();
+        Pump(290);
+        for (int i = 1; i <= 2; i++)
+        {
+            if (i == 2) popup.ShowAnimated();
+            if (!popup.Visible) throw new Exception("No visible sharing panel.");
+            other.Activate();
+            Pump(80);
+            if (popup.Visible || dismissed != i || !popup.IsSessionActive)
+                throw new Exception($"Focus switch {i} failed to dismiss only the window.");
+        }
+        popup.ShowAnimated();
+        Pump(250);
+        if (!popup.Visible || popup.Opacity != 1) throw new Exception("Subsequent open lost visibility.");
+        int outside = 0;
+        using var watcher = new PopupDismissal(popup, () => outside++);
+        watcher.Watch(true);
+        watcher.Observe(0, other.Location);
+        watcher.Observe(1, popup.Bounds.Location);
+        watcher.Observe(1, other.Location);
+        watcher.Observe(0, other.Location);
+        if (outside != 0) throw new Exception("Dragging off a control dismissed the panel.");
+        watcher.Observe(2, other.Location);
+        watcher.Observe(2, other.Location);
+        if (outside != 1) throw new Exception("A non-activating target must dismiss exactly once.");
+        watcher.Watch(false);
+        popup.Hide();
+        Console.WriteLine("Passed: immediate and settled focus loss, outside press, drag, reopen and continuing sharing.");
+    }
+
     private static void CheckMotion(SharingWindow popup, string folder, string mode)
     {
         bool record = mode == "--record-motion";
         Directory.CreateDirectory(folder);
         SharingGrant.DelayConnection = true;
         SignalFrame latest = default;
-        popup.TrayStatusChanged += (next, _) => latest = next;
+        popup.TrayStatusChanged += next => latest = next;
         popup.ApplyTheme(PopupTheme.Light);
         popup.FitTo(Screen.PrimaryScreen!.WorkingArea);
         var viewport = (ScrollableControl)popup.Controls[0];
@@ -395,8 +453,8 @@ internal static partial class PopupChecks
         {
             SharingGrant.AdvanceCounters(direction);
             Sample("transfer-" + direction, 1150);
-            if (latest.Activity != direction || (popup.QuickTileWithTraffic & 0x88) != (byte)direction)
-                throw new Exception($"Wrong taskbar or quick tile direction for {direction}.");
+            if (latest.Activity != direction)
+                throw new Exception($"Wrong taskbar direction for {direction}.");
         }
         SharingGrant.AdvanceCounters();
         Sample("bidirectional", 1150);
@@ -458,31 +516,33 @@ internal static partial class PopupChecks
     private static void CheckSignalArtwork(string path)
     {
         using var art = new SignalArtwork();
-        using var pixels = new Bitmap(160, 64);
+        using var pixels = new Bitmap(176, 64);
         using (var g = Graphics.FromImage(pixels))
         {
             g.Clear(Color.FromArgb(32, 32, 32));
             Traffic[] flags = [Traffic.None, Traffic.Upload, Traffic.Download, Traffic.Upload | Traffic.Download];
             for (int i = 0; i < flags.Length; i++)
             {
-                art.Draw(g, new Rectangle(i * 40, 0, 40, 32), Color.White, 5, "5G", true, flags[i], true);
-                art.Draw(g, new Rectangle(i * 40, 32, 40, 32), Color.White, 5, i == 0 ? null : "4G", true, flags[i], true);
+                art.Draw(g, new Rectangle(i * 44, 0, 44, 32), Color.White, 5, "5G", true, flags[i], true);
+                art.Draw(g, new Rectangle(i * 44, 32, 44, 32), Color.White, 5, i == 0 ? null : "4G", true, flags[i], true);
             }
         }
+        pixels.Save(Path.Combine(path, "taskbar-radios.png"), System.Drawing.Imaging.ImageFormat.Png);
         int Ink(int x, int y, int width, int height) =>
             Enumerable.Range(x, width).Sum(i => Enumerable.Range(y, height).Sum(j => pixels.GetPixel(i, j).R - 32));
-        if (SignalArtwork.RadioLabel("5G") != "5A" || SignalArtwork.RadioLabel("4G") != "4G" ||
-            Ink(0, 32, 18, 14) != 0 || Ink(0, 0, 18, 14) <= 0 || Ink(40, 32, 18, 14) <= 0 ||
-            Ink(0, 0, 18, 14) == Ink(40, 32, 18, 14))
-            throw new Exception("Radio labels should be distinct and absent for unknown technology.");
+        if (SignalArtwork.RadioLabel("5G", true) != "5A" || SignalArtwork.RadioLabel("4G", true) != "4G" ||
+            SignalArtwork.RadioLabel("3G", true) != "3G" || SignalArtwork.RadioLabel("2G", true) != "2G" ||
+            SignalArtwork.RadioLabel(null, false) != null || SignalArtwork.RadioLabel("", true) != "5A" ||
+            Math.Abs(Ink(0, 32, 20, 13) - Ink(0, 0, 20, 13)) > 20 || Ink(0, 0, 20, 13) <= 0 || Ink(44, 32, 20, 13) <= 0 ||
+            Ink(0, 0, 20, 13) == Ink(44, 32, 20, 13))
+            throw new Exception($"Signal label ink: fallback={Ink(0, 32, 20, 13)} 5A={Ink(0, 0, 20, 13)} 4G={Ink(44, 32, 20, 13)}.");
         for (int i = 0; i < 4; i++)
         {
-            int x = i * 40;
-            if ((Ink(x, 20, 5, 11) > 2 * Ink(0, 20, 5, 11)) != ((i & 1) != 0) ||
-                (Ink(x + 5, 20, 5, 11) > 2 * Ink(5, 20, 5, 11)) != ((i & 2) != 0))
+            int x = i * 44;
+            if ((Ink(x, 20, 5, 12) > 2 * Ink(0, 20, 5, 12)) != ((i & 1) != 0) ||
+                (Ink(x + 5, 20, 5, 12) > 2 * Ink(5, 20, 5, 12)) != ((i & 2) != 0))
                 throw new Exception("The two traffic arrows must brighten independently.");
         }
-        pixels.Save(Path.Combine(path, "taskbar-radios.png"), System.Drawing.Imaging.ImageFormat.Png);
     }
 
     private static void CaptureWindow(Control popup, string path)

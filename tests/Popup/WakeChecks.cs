@@ -76,7 +76,7 @@ internal static class WakeChecks
         if (popup.IsSessionActive || starts != 1) throw new Exception("Link loss skipped the network recheck.");
         Pump(1500);
         if (!popup.IsSessionActive || starts != 2) throw new Exception("Transient failure required another OS event.");
-        popup.StopFromTile();
+        popup.StopSharing();
         Finish("stopped");
         Pump(600);
         Lid(popup, false);

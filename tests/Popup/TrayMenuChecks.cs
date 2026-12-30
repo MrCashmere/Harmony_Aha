@@ -70,6 +70,26 @@ internal static partial class PopupChecks
         menu.SetState(AutoConnectMode.Offline, paired: false, atLogin: true);
         if (!menu.Offline.Enabled || !menu.Login.Enabled)
             throw new Exception("Existing settings must remain possible to turn off.");
+        menu.SetState(AutoConnectMode.Off, paired: true, atLogin: false);
+        var usage = menu.Items.OfType<ToolStripLabel>().Single();
+        if (usage.Available) throw new Exception("No usage summary before the first session.");
+        menu.SetUsage(new LinkUsage(13107200, 456130560), true);
+        menu.ApplyTheme(PopupTheme.Dark);
+        menu.Show(point);
+        Pump(180);
+        if (!usage.Visible || !menu.ClientRectangle.Contains(usage.Bounds) || !menu.ClientRectangle.Contains(menu.Quit.Bounds) ||
+            menu.GetNextItem(menu.OpenPanel, ArrowDirection.Down) != menu.Offline ||
+            usage.AccessibleName != "本次流量 447.5 MB，上传 12.5 MB，下载 435 MB")
+            throw new Exception($"Invalid menu summary: {usage.AccessibleName}, visible={usage.Visible}, row={usage.Bounds}, " +
+                $"menu={menu.ClientRectangle}, quit={menu.Quit.Bounds}, next={menu.GetNextItem(menu.OpenPanel, ArrowDirection.Down)?.Text}.");
+        if (Application.HighDpiMode == HighDpiMode.PerMonitorV2)
+            CaptureWindow(menu, Path.Combine(directory, "usage-dark.png"));
+        menu.SetUsage(new LinkUsage(256, 2048), false);
+        if (usage.AccessibleName != "上次流量 2.25 KB，上传 256 B，下载 2 KB")
+            throw new Exception("Incorrect last totals.");
+        menu.Close();
+        menu.SetUsage(null, false);
+        if (usage.Available) throw new Exception("The previous phone's totals remained visible.");
         Console.WriteLine("Passed: tray menu size, disabled and checked states, keyboard selection and item activation.");
     }
 }

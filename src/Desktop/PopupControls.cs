@@ -30,19 +30,24 @@ internal sealed class SignalArtwork : IDisposable
     }
 
     // This display choice does not change the phone's reported access technology.
-    internal static string? RadioLabel(string? radio) => radio == "5G" ? "5A" : radio;
+    internal static string? RadioLabel(string? radio, bool mobile) => radio switch
+    {
+        null or "" => mobile ? "5A" : null,
+        "5G" => "5A",
+        _ => radio
+    };
 
     // Keep the MateBook bars and traffic arrows registered to the same viewBox.
     internal void Draw(Graphics g, Rectangle area, Color color, int? bars, string? radio, bool mobile, Traffic activity,
         bool taskbar = false)
     {
-        int height = taskbar ? (int)Math.Round(area.Height * .875) :
+        int height = taskbar ? area.Height :
             Math.Min(area.Height, (int)Math.Round(area.Width * 50 / 88d));
         if (height <= 0) return;
         var target = new Rectangle(area.X, area.Y + (area.Height - height) / 2, area.Width, height);
         void Layer(int row) => PopupControls.DrawTinted(g, layers, target, color, new Rectangle(10, row * 128 + 14, 176, 100));
         if (bars.HasValue) Layer(Math.Clamp(bars.Value, 0, 5));
-        int row = RadioLabel(radio) switch { "2G" => 0, "3G" => 1, "4G" => 2, "5A" => 3, _ => -1 };
+        int row = RadioLabel(radio, mobile) switch { "2G" => 0, "3G" => 1, "4G" => 2, "5A" => 3, _ => -1 };
         if (row >= 0)
         {
             // Fit the entire handset symbol above the arrows without stretching
@@ -221,7 +226,9 @@ internal sealed class RadioBadge : Control
             bars = reading.Bars;
             mobile = onPhone;
             activity = traffic;
-            AccessibleName = $"共享链路信号 {SignalArtwork.RadioLabel(radio)} " + (bars.HasValue ? $"{bars} 格" : "") +
+            string? label = SignalArtwork.RadioLabel(radio, mobile);
+            if (mobile && radio.Length == 0) label += "（默认）";
+            AccessibleName = $"共享链路信号 {label} " + (bars.HasValue ? $"{bars} 格" : "") +
                 (traffic.HasFlag(Traffic.Upload) ? " 上行" : "") + (traffic.HasFlag(Traffic.Download) ? " 下行" : "");
             Invalidate();
         }

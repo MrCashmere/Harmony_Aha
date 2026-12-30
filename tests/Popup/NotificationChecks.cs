@@ -30,12 +30,34 @@ internal static class NotificationChecks
                 Math.Abs(mark.Left + mark.Right - size) > 2 || Math.Abs(mark.Top + mark.Bottom - size) > 2)
                 throw new Exception($"Unexpected {size}px tray icon. Image={image.Size}, signal={mark}");
         }
-        Console.WriteLine("Passed: centered app icon at all nine tray and notification sizes.");
+        Console.WriteLine("Passed: centered app icon at all nine sizes.");
+    }
+
+    private static void CheckNotificationMark(Bitmap image, Color ink)
+    {
+        int visible = 0, clear = 0;
+        for (int y = 0; y < image.Height; y++)
+        for (int x = 0; x < image.Width; x++)
+        {
+            var pixel = image.GetPixel(x, y);
+            if (pixel.A == 0) clear++;
+            if (pixel.A < 240) continue;
+            visible++;
+            if (Math.Abs(pixel.R - ink.R) > 2 || Math.Abs(pixel.G - ink.G) > 2 || Math.Abs(pixel.B - ink.B) > 2)
+                throw new Exception($"Unexpected notification tint at {x}, {y}: {pixel} vs {ink}.");
+        }
+        if (image.Size != new Size(64, 64) || visible < 310 || clear < 2250)
+            throw new Exception("Expected a legible mark on transparent pixels.");
     }
 
     internal static void Run(string directory, bool native)
     {
         CheckIconSizes();
+        foreach (var ink in new[] {Color.White, Color.FromArgb(25, 25, 25)})
+        {
+            using var symbol = NetworkNotifications.NotificationIcon(ink);
+            CheckNotificationMark(symbol, ink);
+        }
         var state = new NetworkNoticeTracker();
         void Expect(NetworkNotice expected, string network, string reason, string preference = "auto")
         {
@@ -78,7 +100,8 @@ internal static class NotificationChecks
         toast.SuppressPopup = true;
         try
         {
-            var notifier = NetworkNotifications.CreateNotifier(id, directory);
+            var ink = NetworkNotifications.NotificationInk;
+            var notifier = NetworkNotifications.CreateNotifier(id, directory, ink);
             toast.Activated += (_, _) => { };
             Exception? failure = null;
             toast.Failed += (_, args) => failure = args.ErrorCode;
@@ -96,10 +119,8 @@ internal static class NotificationChecks
                     throw new Exception("Unexpected notification text.");
                 using var key = Registry.CurrentUser.OpenSubKey(@"Software\Classes\AppUserModelId\" + id);
                 using var saved = new Bitmap((string)key!.GetValue("IconUri")!);
-                using var icon = SignalArtwork.TrayIcon(saved.Size);
-                using var source = icon.ToBitmap();
-                if (saved.GetPixel(32, 8) != source.GetPixel(32, 8)) throw new Exception("Notification icon mismatch.");
-                Console.WriteLine("Passed: silent native Windows notification read back by group and tag with both lines and app icon.");
+                CheckNotificationMark(saved, ink);
+                Console.WriteLine("Passed: Windows retained the silent test notification with both lines and a transparent source icon.");
                 return;
             }
             throw new Exception("Windows did not retain the test notification.");

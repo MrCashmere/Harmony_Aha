@@ -15,7 +15,7 @@ $wintun = 'C:\deps\wintun\bin\amd64\wintun.dll'
 
 The resulting file is `out\single-file\CommShare.exe`. The script checks the SHA-256 of the DLL and accepts only the AMD64 build from the official archive. For subsequent builds, pass a new directory such as `-OutputDirectory .\out\build-2` to keep the previous output.
 
-[Publish-SingleFile.ps1](../Publish-SingleFile.ps1) calls [Publish.ps1](../Publish.ps1) to produce a self-contained folder. It then uses the .NET Framework compiler included with Windows to embed that folder and its file hashes in the [launcher](../src/Launcher/Program.cs). The desktop program includes both the tray and the mobile data card beside Quick Settings. No extra shell extension is required.
+[Publish-SingleFile.ps1](../Publish-SingleFile.ps1) calls [Publish.ps1](../Publish.ps1) to produce a self-contained folder. It then uses the .NET Framework compiler included with Windows to embed that folder and its file hashes in the [launcher](../src/Launcher/Program.cs).
 
 For debugging, you can build just the folder. Keep everything in `out\CommShare-win-x64` together and run `CommShare.exe` from there.
 
@@ -31,12 +31,15 @@ dotnet run --project tests/RawIp/CommShare.Checks.csproj -c Release
 dotnet run --project tests/Connection/ConnectionChecks.csproj -c Release
 dotnet run --project tests/Popup/PopupChecks.csproj -c Release -- --check-startup
 dotnet run --project tests/Popup/PopupChecks.csproj -c Release -- --check-wake
-dotnet run --project tests/Popup/PopupChecks.csproj -c Release -- --check-quick .\out\quick-preview
+dotnet run --project tests/Popup/PopupChecks.csproj -c Release -- --check-session
+dotnet run --project tests/Popup/PopupChecks.csproj -c Release -- --check-dismiss
+dotnet run --project tests/Popup/PopupChecks.csproj -c Release -- --check-indicator .\out\indicator-preview
+dotnet run --project tests/Popup/PopupChecks.csproj -c Release -- --check-menu .\out\menu-preview
 ```
 
 The first command checks the package, cache repair and second launch in a temporary directory. The next two cover packet forwarding, route selection, connection state and reconnection. `--check-startup` simulates approval, cancellation and failure to check when the desktop UI starts. `--check-wake` simulates lid events in a hidden window with a test network and sharing engine. To verify internet access over mobile data, [connect a phone](../README.en.md#connect-your-phone).
 
-`--check-quick` tests placement, dragging, route selection and byte totals in a simulated session and saves native screenshots. With Windows 11 Quick Settings already open, use `--check-quick-live` to check docking and focus beside the real flyout. This still uses simulated phone data and actions.
+`--check-session` tests tray status, byte counts and connection failure hints with simulated sessions. `--check-dismiss` verifies that clicking outside the panel hides it and keeps sharing active. `--check-indicator` simulates background changes and delayed layout queries in an isolated window and verifies the native click target. `--check-menu` checks the tray menu and data usage. The last two checks save screenshots.
 
 ## Source layout
 

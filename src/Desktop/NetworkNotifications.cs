@@ -67,12 +67,22 @@ internal static class NetworkNotifications
     internal const string Fallback = "当前 Wi-Fi 不可用，已自动切换到手机通信共享";
     internal const string PhoneWifiHint = "请检查手机 Wi-Fi 是否已开启";
     private static ToastNotifier? notifier;
+    private static Color registeredInk;
+
+    internal static Color NotificationInk => SystemInformation.HighContrast ? SystemColors.WindowText :
+        Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            "SystemUsesLightTheme", 1) is 0 ? Color.White : Color.FromArgb(25, 25, 25);
 
     internal static void Show(NetworkNotice notice, NotifyIcon tray, Action open, string directory)
     {
         try
         {
-            notifier ??= CreateNotifier(AppId, directory);
+            var ink = NotificationInk;
+            if (notifier == null || registeredInk != ink)
+            {
+                notifier = CreateNotifier(AppId, directory, ink);
+                registeredInk = ink;
+            }
             // Windows applies the user's notification settings on Show. The
             // first Setting read for a new portable app can return E_NOTFOUND.
             var toast = CreateToast(notice);
@@ -88,12 +98,23 @@ internal static class NetworkNotifications
         }
     }
 
-    internal static ToastNotifier CreateNotifier(string appId, string directory)
+    internal static Bitmap NotificationIcon(Color ink)
+    {
+        using var glyph = SignalArtwork.LoadGlyph("communicationsharing.png");
+        var icon = new Bitmap(glyph, 64, 64);
+        // Resample alpha first so filtering cannot brighten a dark symbol.
+        for (int y = 0; y < icon.Height; y++)
+        for (int x = 0; x < icon.Width; x++)
+            icon.SetPixel(x, y, Color.FromArgb(icon.GetPixel(x, y).A, ink));
+        return icon;
+    }
+
+    internal static ToastNotifier CreateNotifier(string appId, string directory, Color ink)
     {
         Directory.CreateDirectory(directory);
-        string image = Path.Combine(directory, "communicationshare.png");
-        using (var icon = SignalArtwork.TrayIcon(new Size(64, 64)))
-        using (var pixels = icon.ToBitmap())
+        // Windows caches the notification source by URI, including the old blue tile.
+        string image = Path.Combine(directory, $"notification-{ink.ToArgb():X8}.png");
+        using (var pixels = NotificationIcon(ink))
             pixels.Save(image, System.Drawing.Imaging.ImageFormat.Png);
         using var registration = Registry.CurrentUser.CreateSubKey(@"Software\Classes\AppUserModelId\" + appId);
         registration.SetValue("DisplayName", "通信共享");

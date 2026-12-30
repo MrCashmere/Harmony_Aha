@@ -12,6 +12,7 @@ internal sealed class TrayMenu : ContextMenuStrip
     private readonly Bitmap exitGlyph = SignalArtwork.LoadGlyph("exit.png");
     private PopupTheme theme = PopupTheme.Current;
     private Icon? logo;
+    private readonly UsageRow usage = new() { Available = false };
     internal readonly ToolStripMenuItem OpenPanel = new Row("打开通信共享", Kind.Open);
     internal readonly ToolStripMenuItem Offline = new Row("无网时连接已配对手机", Kind.Setting);
     internal readonly ToolStripMenuItem Account = new Row("同账号自动连接", Kind.Setting);
@@ -24,10 +25,16 @@ internal sealed class TrayMenu : ContextMenuStrip
         ShowImageMargin = ShowCheckMargin = false;
         Font = labelFont;
         Offline.ToolTipText = "开盖、唤醒或断网时自动连接，可能使用手机流量。与同账号自动连接二选一。";
-        Items.AddRange(new ToolStripItem[] { OpenPanel, new ToolStripSeparator(), Offline, Account, Login,
+        Items.AddRange(new ToolStripItem[] { OpenPanel, usage, new ToolStripSeparator(), Offline, Account, Login,
             new ToolStripSeparator(), Quit });
         ApplyTheme(theme);
         MeasureRows();
+    }
+
+    internal void SetUsage(LinkUsage? counts, bool connected)
+    {
+        usage.Available = counts.HasValue;
+        if (counts is { } current) usage.Update(current, connected);
     }
 
     internal void SetState(AutoConnectMode mode, bool paired, bool atLogin)
@@ -72,9 +79,42 @@ internal sealed class TrayMenu : ContextMenuStrip
         {
             item.AutoSize = false;
             item.Margin = item.Padding = Padding.Empty;
-            item.Size = new Size(width, item is ToolStripSeparator ? D(7) : height);
+            // WinForms insets a static label by four logical pixels on either side.
+            item.Size = item == usage ? new Size(width - D(8), Math.Max(D(42), Font.Height * 2 + D(6))) :
+                new Size(width, item is ToolStripSeparator ? D(7) : height);
         }
         ResumeLayout();
+    }
+
+    // A read-only summary, skipped by menu keyboard navigation.
+    private sealed class UsageRow : ToolStripLabel
+    {
+        private string title = "", total = "", sent = "", received = "";
+
+        internal void Update(LinkUsage counts, bool connected)
+        {
+            title = connected ? "本次流量" : "上次流量";
+            total = counts.Total;
+            sent = LinkUsage.Format(counts.Uploaded);
+            received = LinkUsage.Format(counts.Downloaded);
+            AccessibleName = $"{title} {total}，上传 {sent}，下载 {received}";
+            Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if (Owner is not TrayMenu menu) return;
+            int inset = menu.LogicalToDeviceUnits(14);
+            var box = new Rectangle(inset - Bounds.Left, 0, menu.ClientSize.Width - inset * 2, Height / 2);
+            const TextFormatFlags left = TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix |
+                TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter;
+            const TextFormatFlags right = left | TextFormatFlags.Right;
+            TextRenderer.DrawText(e.Graphics, title, Font, box, menu.theme.Text, left);
+            TextRenderer.DrawText(e.Graphics, total, Font, box, menu.theme.Text, right);
+            box.Y += box.Height;
+            TextRenderer.DrawText(e.Graphics, "↑ " + sent, Font, box, menu.theme.Muted, left);
+            TextRenderer.DrawText(e.Graphics, "↓ " + received, Font, box, menu.theme.Muted, right);
+        }
     }
 
     private sealed class Row(string title, Kind kind) : ToolStripMenuItem(title)

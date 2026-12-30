@@ -4,13 +4,12 @@ internal sealed class TrayApplication : ApplicationContext
 {
     private readonly SharingWindow popup;
     private readonly ShellIndicator network = new();
-    private readonly QuickTileChannel tile;
-    private readonly QuickSettingsHost quick;
     private readonly AutoConnectCoordinator autoConnect;
     private readonly Icon appIcon = SignalArtwork.TrayIcon(SystemInformation.SmallIconSize);
     private readonly NotifyIcon tray;
     private readonly TrayMenu menu = new();
-    private DateTime dismissedAt;
+    private long dismissedAt;
+    private Rectangle dismissClick;
     private Point? menuOrigin;
     private int popupRequest;
 
@@ -20,11 +19,9 @@ internal sealed class TrayApplication : ApplicationContext
     internal TrayApplication(bool atLogin, WaitHandle activate, SharingGrant grant)
     {
         connectAtLogin = atLogin;
-        tray = new NotifyIcon { Icon = appIcon, Text = "通信共享未连接", Visible = true };
+        tray = new NotifyIcon { Icon = appIcon, Text = default(SignalFrame).TrayText, Visible = true };
         var wifi = new WifiRadio();
         popup = new SharingWindow(grant, wifi.EnsureAsync) { Icon = appIcon };
-        tile = new QuickTileChannel(extended => extended ? popup.QuickTileWithTraffic : popup.QuickTileState, TileRequested);
-        quick = new QuickSettingsHost(HwCommShare.Independent.ProductStorage.Root, () => popup.QuickPanel, QuickRequested);
         autoConnect = new AutoConnectCoordinator(
             CommShareSettings.ConnectionMode,
             canUseSavedPhone: () => popup.CanUseSavedPhone,
@@ -69,26 +66,34 @@ internal sealed class TrayApplication : ApplicationContext
         {
             menuOrigin = Cursor.Position;
             menu.SetState(autoConnect.Mode, popup.CanUseSavedPhone, LoginConnection.Enabled);
+            menu.SetUsage(popup.Usage, popup.IsSessionActive);
             ApplyTheme();
         };
         tray.MouseClick += async (_, args) =>
         {
             if (args.Button != MouseButtons.Left) return;
             if (popup.Visible) popup.Hide();
-            else if ((DateTime.UtcNow - dismissedAt).TotalMilliseconds > SystemInformation.DoubleClickTime)
+            else if (!dismissClick.Contains(Cursor.Position) ||
+                Environment.TickCount64 - dismissedAt > SystemInformation.DoubleClickTime)
                 await ShowPopupAsync(Cursor.Position);
         };
-        popup.Deactivate += (_, _) =>
+        popup.Dismissed += () =>
         {
-            if (Environment.TickCount64 - popup.LastShownTick < 220) return;
-            if (popup.ContainsFocus || popup.OwnsDialog) return;
-            popup.Hide();
-            dismissedAt = DateTime.UtcNow;
+            // Ignore the same click on the tray icon, but allow an immediate
+            // reopen after a click somewhere else on the desktop.
+            dismissedAt = Environment.TickCount64;
+            var size = SystemInformation.DoubleClickSize;
+            dismissClick = Rectangle.Inflate(new Rectangle(Cursor.Position, new Size(1, 1)),
+                size.Width / 2, size.Height / 2);
         };
-        popup.TrayStatusChanged += (status, label) =>
+        popup.UsageChanged += () =>
+        {
+            if (menu.Visible) menu.SetUsage(popup.Usage, popup.IsSessionActive);
+        };
+        popup.TrayStatusChanged += status =>
         {
             network.UpdateSignal(status);
-            string text = "通信共享" + label;
+            string text = status.TrayText;
             if (tray.Text != text) tray.Text = text;
         };
         popup.ReadyToExit += ExitThread;
@@ -116,49 +121,11 @@ internal sealed class TrayApplication : ApplicationContext
     private async void PrepareOnLaunch(object? sender, EventArgs args)
     {
         Application.Idle -= PrepareOnLaunch;
-        _ = tile.RunAsync();
-        if (!File.Exists(Path.Combine(AppContext.BaseDirectory, "QuickSettings", "runtime-manifest.json"))) quick.Start();
         if (!connectAtLogin) await ShowPopupAsync();
         if (popup.IsDisposed) return;
         if (connectAtLogin && popup.IsGrantReady && popup.CanUseSavedPhone && autoConnect.Mode != AutoConnectMode.Offline)
             await popup.ConnectSavedPhoneAsync(atLogin: true);
         autoConnect.Start();
-    }
-
-    private async void TileRequested(bool start)
-    {
-        if (popup.IsDisposed || popup.OwnsDialog) return;
-        if (popup.InvokeRequired)
-        {
-            try { popup.BeginInvoke(() => TileRequested(start)); }
-            catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException) { }
-            return;
-        }
-        if (!start) popup.DeactivateFromTile();
-        else if (popup.IsSessionActive || popup.CanUseSavedPhone)
-        {
-            if (!popup.IsSessionActive && !NpcapSetup.Installed) await ShowPopupAsync();
-            if (!popup.IsDisposed && !popup.OwnsDialog) await popup.ActivateFromTileAsync();
-        }
-        else await ShowPopupAsync();
-    }
-
-    private void QuickRequested(QuickAction action)
-    {
-        if (popup.IsDisposed || popup.OwnsDialog) return;
-        var status = popup.QuickPanel;
-        switch (action)
-        {
-            case QuickAction.Toggle: TileRequested(!status.Mobile && !status.Connecting); break;
-            case QuickAction.Automatic: popup.SelectQuickRoute("auto"); break;
-            case QuickAction.Wifi: popup.SelectQuickRoute("wifi"); break;
-            case QuickAction.Phone: popup.SelectQuickRoute("phone"); break;
-            case QuickAction.StartStop:
-                if (status.Started) popup.StopFromTile();
-                else TileRequested(true);
-                break;
-            case QuickAction.Details: RequestPopup(); break;
-        }
     }
 
     private void ThemeChanged(object sender, Microsoft.Win32.UserPreferenceChangedEventArgs args)
@@ -172,7 +139,6 @@ internal sealed class TrayApplication : ApplicationContext
     private void ApplyTheme()
     {
         if (popup.IsDisposed || menu.IsDisposed) return;
-        quick.Panel?.RefreshTheme();
         var colors = PopupTheme.Current;
         if (colors == theme) return;
         theme = colors;
@@ -221,8 +187,6 @@ internal sealed class TrayApplication : ApplicationContext
         menu.Dispose();
         tray.Dispose();
         autoConnect.Dispose();
-        quick.Dispose();
-        tile.Dispose();
         network.Dispose();
         popup.Dispose();
         appIcon.Dispose();

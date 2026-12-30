@@ -32,10 +32,14 @@ SHA-256: ba3479903cef82ccae3fce8eb989e3299754ff0f1aba16e21dcbc1df5632cdd1
   statusbar_signal_left_top_3G  125836492  U+F115D
   statusbar_signal_left_top_4G  125836491  U+F115E
   statusbar_signal_left_top_5A  125836489  U+F1160
+  communicationsharing         125832013  U+F0273
 tools/package_cellular_labels.cjs renders these four complete symbols into
-cellular-labels.png. The font is not included. The handset has distinct
-5G and 5A symbols. CommShare uses the latter for 5G readings as a display
-choice, without implying detection of 5G-Advanced service.
+cellular-labels.png and the standalone notification mark into
+communicationsharing.png. The latter is tinted for the Windows shell
+theme. The font is not included. The handset has distinct
+5G and 5A symbols. CommShare displays 5A for 5G readings and by default
+when the PC uses the phone without a reported radio type. The display
+default is never stored as an observed network technology.
 
 Huawei handset SceneBoard status-bar artwork
 Source: HBN-AL00 207.0.0.111(SP10)(C00E111R5P2), SceneBoard.hap

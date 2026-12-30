@@ -7,10 +7,7 @@ internal readonly record struct SignalFrame(int? Bars, string? Radio, string? Ne
 {
     internal bool ShowOnTaskbar => !Connecting && Network == "phone";
     internal bool Connected => !Connecting && Network is not null;
-    internal byte TileState => (byte)(((Connecting ? 1 : Network switch
-    {
-        "wifi" => 2, "phone" => 3, null => 0, _ => 4
-    }) << 4) | (Bars ?? 0));
+    internal string TrayText => Connected ? "通信共享已连接" : "通信共享未连接";
 
     internal static SignalFrame ForSession(bool ready, bool stopping, string? network,
         SignalReading reading, int step, bool animate)
@@ -22,7 +19,7 @@ internal readonly record struct SignalFrame(int? Bars, string? Radio, string? Ne
 }
 
 [Flags]
-internal enum Traffic : byte { None = 0, Upload = 0x80, Download = 0x08 }
+internal enum Traffic : byte { None = 0, Upload = 1, Download = 2 }
 
 // The NAT table is private to the phone link. Computer Wi-Fi and Ethernet
 // bypass it. These are payload bytes, not carrier-billed bytes or packet counts.
@@ -104,7 +101,7 @@ internal sealed class MobileTraffic
             (sample, outbound, inbound, payload) = (time, sent, received, bytes);
         }
         // Keep brief transfers between engine samples. A second of activity
-        // produces one shared frame for the tray, Quick Settings and taskbar.
+        // produces one shared frame for the popup and taskbar.
         if (now - publishedAt >= TimeSpan.FromMilliseconds(IntervalMs))
         {
             publishedAt = now;
@@ -120,7 +117,4 @@ internal sealed class MobileTraffic
         return nat.TryGetProperty(key, out var field) && field.ValueKind == JsonValueKind.Number &&
             field.TryGetInt64(out count) && count >= 0;
     }
-
-    internal static byte Encode(byte state, Traffic flags) =>
-        state >> 4 == 3 ? (byte)(state | (byte)flags) : state;
 }

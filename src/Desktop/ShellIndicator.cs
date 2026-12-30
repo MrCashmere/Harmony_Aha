@@ -13,6 +13,13 @@ namespace CommShare.Desktop;
 internal sealed class ShellIndicator : IDisposable
 {
     private readonly System.Windows.Forms.Timer refresh = new() { Interval = 250 };
+    private readonly System.Windows.Forms.Timer appearance = new() { Interval = 30 };
+    private (Rectangle Bounds, nint Tray) target;
+    private bool sampling;
+    private long fastUntil, nextSample;
+    private Point lastCursor;
+    private readonly Func<nint> findTray;
+    private readonly Func<Rectangle> findNetwork;
     private nint handle;
     private nint parentTray;
     private bool locating;
@@ -27,9 +34,14 @@ internal sealed class ShellIndicator : IDisposable
     internal bool Visible { get; private set; }
     internal Rectangle Bounds { get; private set; }
 
-    internal ShellIndicator()
+    internal ShellIndicator() : this(() => ShellLayout.FindWindow("Shell_TrayWnd", null), ShellLayout.FindNetwork) { }
+
+    internal ShellIndicator(Func<nint> findTray, Func<Rectangle> findNetwork)
     {
+        this.findTray = findTray;
+        this.findNetwork = findNetwork;
         refresh.Tick += (_, _) => Locate();
+        appearance.Tick += (_, _) => RefreshAppearance();
         TryPreAttach();
     }
 
@@ -49,7 +61,7 @@ internal sealed class ShellIndicator : IDisposable
     private void TryPreAttach()
     {
         if (disposed) return;
-        nint tray = ShellLayout.FindWindow("Shell_TrayWnd", null);
+        nint tray = findTray();
         if (tray != 0) TryEnsureChild(tray, Point.Empty, new Size(16, 16));
     }
 
@@ -80,12 +92,13 @@ internal sealed class ShellIndicator : IDisposable
         locating = true;
         try
         {
-            var area = await Task.Run(ShellLayout.FindNetwork);
+            var area = await Task.Run(findNetwork);
             if (disposed || !frame.ShowOnTaskbar) return;
-            nint tray = ShellLayout.FindWindow("Shell_TrayWnd", null);
+            nint tray = findTray();
             if (tray == 0)
             {
                 transientEmptyCount = 0;
+                HideWindow();
                 HideAndDestroy();
                 return;
             }
@@ -93,7 +106,9 @@ internal sealed class ShellIndicator : IDisposable
             {
                 transientEmptyCount = 0;
                 if (!ShellLayout.Hit(area, tray)) { HideWindow(); return; }
-                Present(IconBounds(area), tray);
+                target = (IconBounds(area), tray);
+                appearance.Start();
+                RefreshAppearance();
                 return;
             }
             // Ride through brief single-frame XAML hover/state animations without blinking,
@@ -101,7 +116,7 @@ internal sealed class ShellIndicator : IDisposable
             if (Visible && !Bounds.IsEmpty && transientEmptyCount < 3 && ShellLayout.Hit(Bounds, tray))
             {
                 transientEmptyCount++;
-                Present(Bounds, tray);
+                RefreshAppearance();
                 return;
             }
             transientEmptyCount = 0;
@@ -119,30 +134,54 @@ internal sealed class ShellIndicator : IDisposable
     // The firmware glyph is wider than the native square. Grow into the
     // padding on both sides without moving the original Wi-Fi button center.
     internal static Rectangle IconBounds(Rectangle slot) =>
-        Rectangle.Inflate(slot, (int)Math.Round(slot.Width / 8d), 0);
+        Rectangle.Inflate(slot, (int)Math.Round(slot.Width * 3 / 16d), 0);
 
-    private void Present(Rectangle area, nint tray)
+    // Explorer can animate the shared network/volume button while a UIA
+    // lookup is still in flight. Reuse the verified slot for color changes.
+    private async void RefreshAppearance()
     {
-        // Sample only the native taskbar's padding, outside the network glyph.
-        var dc = GetDC(0);
-        if (dc == 0) { HideWindow(); return; }
-        uint top, bottom;
+        if (sampling || disposed || !frame.ShowOnTaskbar || target.Tray == 0) return;
+        var (area, tray) = target;
+        long now = Environment.TickCount64;
+        var cursor = Cursor.Position;
+        if (cursor != lastCursor)
+        {
+            var group = Rectangle.Inflate(area, area.Width * 5, area.Height);
+            if (group.Contains(cursor) || group.Contains(lastCursor)) fastUntil = now + 300;
+            lastCursor = cursor;
+        }
+        if (now < nextSample && now >= fastUntil && Visible && Bounds == area && frame == rendered) return;
+        sampling = true;
         try
         {
-            top = GetPixel(dc, area.Left + area.Width / 2, area.Top - 1);
-            bottom = GetPixel(dc, area.Left + area.Width / 2, area.Bottom);
+            if (!ShellLayout.Hit(area, tray)) { HideWindow(); return; }
+            var sampled = await Task.Run(() => ReadBackground(area));
+            if (disposed || (area, tray) != target || !frame.ShowOnTaskbar) return;
+            if (!ShellLayout.Hit(area, tray)) { HideWindow(); return; }
+            nextSample = now + 90;
+            if (background != sampled) fastUntil = now + 300;
+            Present(area, tray, sampled);
         }
-        finally { ReleaseDC(0, dc); }
-        if (top == uint.MaxValue || bottom == uint.MaxValue) { HideWindow(); return; }
-        var sampled = (ColorTranslator.FromWin32((int)top), ColorTranslator.FromWin32((int)bottom));
-        bool needRepaint = Bounds != area || !Visible;
-        if (background != sampled)
+        catch (Exception ex) when (ex is ExternalException or InvalidOperationException or ArgumentException)
         {
-            background = sampled;
-            needRepaint = true;
+            if (!disposed) HideWindow();
         }
-        needRepaint |= frame != rendered;
+        finally { sampling = false; }
+    }
 
+    private static (Color Top, Color Bottom) ReadBackground(Rectangle area)
+    {
+        // Read both margins in a single screen transfer, away from the UI thread.
+        using var strip = new Bitmap(1, area.Height + 2, PixelFormat.Format32bppRgb);
+        using (var graphics = Graphics.FromImage(strip))
+            graphics.CopyFromScreen(area.Left + area.Width / 2, area.Top - 1, 0, 0, strip.Size);
+        return (strip.GetPixel(0, 0), strip.GetPixel(0, strip.Height - 1));
+    }
+
+    private void Present(Rectangle area, nint tray, (Color Top, Color Bottom) sampled)
+    {
+        bool needRepaint = Bounds != area || !Visible || frame != rendered || background != sampled;
+        background = sampled;
         Point clientPt = new(area.X, area.Y);
         if (!ScreenToClient(tray, ref clientPt)) { HideWindow(); return; }
 
@@ -164,34 +203,35 @@ internal sealed class ShellIndicator : IDisposable
             }
         }
 
+        if (!needRepaint) return;
         Point dst = popupFallback ? area.Location : clientPt;
-        if (needRepaint)
+        using var surface = new Bitmap(area.Width, area.Height, PixelFormat.Format32bppPArgb);
+        using (var g = Graphics.FromImage(surface))
         {
-            using var surface = new Bitmap(area.Width, area.Height, PixelFormat.Format32bppArgb);
-            using (var g = Graphics.FromImage(surface))
-            {
-                var brushBounds = new Rectangle(0, -1, area.Width, area.Height + 2);
-                using var brush = new LinearGradientBrush(brushBounds, background.Top, background.Bottom, LinearGradientMode.Vertical);
-                g.FillRectangle(brush, brushBounds);
-                bool light = background.Top.GetBrightness() + background.Bottom.GetBrightness() > 1;
-                artwork.Draw(g, new Rectangle(Point.Empty, area.Size), light ? Color.Black : Color.White,
-                    frame.Bars ?? 0, frame.Radio, frame.ShowOnTaskbar, frame.Activity, taskbar: true);
-            }
-            PushLayeredBitmap(handle, surface, dst);
-            rendered = frame;
+            var brushBounds = new Rectangle(0, -1, area.Width, area.Height + 2);
+            using var brush = new LinearGradientBrush(brushBounds, background.Top, background.Bottom, LinearGradientMode.Vertical);
+            // Only mask the original square. The wider handset artwork
+            // must composite on Explorer itself in the side margins.
+            g.Clear(Color.Transparent);
+            g.FillRectangle(brush, (area.Width - area.Height) / 2, 0, area.Height, area.Height);
+            bool light = background.Top.GetBrightness() + background.Bottom.GetBrightness() > 1;
+            artwork.Draw(g, new Rectangle(Point.Empty, area.Size), light ? Color.Black : Color.White,
+                frame.Bars ?? 0, frame.Radio, frame.ShowOnTaskbar, frame.Activity, taskbar: true);
         }
+        if (!PushLayeredBitmap(handle, surface, dst)) { HideWindow(); return; }
+        rendered = frame;
 
         Bounds = area;
-        Visible = true;
-        SetWindowPos(handle, popupFallback ? -1 : 0, dst.X, dst.Y, area.Width, area.Height, 0x0050); // SWP_SHOWWINDOW | SWP_NOACTIVATE
+        Visible = SetWindowPos(handle, popupFallback ? -1 : 0, dst.X, dst.Y, area.Width, area.Height, 0x0050);
+        if (!Visible) HideWindow();
     }
 
-    private static void PushLayeredBitmap(nint hwnd, Bitmap surface, Point dst)
+    private static bool PushLayeredBitmap(nint hwnd, Bitmap surface, Point dst)
     {
         nint screenDc = GetDC(0);
-        if (screenDc == 0) return;
+        if (screenDc == 0) return false;
         nint memDc = CreateCompatibleDC(screenDc);
-        if (memDc == 0) { ReleaseDC(0, screenDc); return; }
+        if (memDc == 0) { ReleaseDC(0, screenDc); return false; }
         nint hBmp = surface.GetHbitmap(Color.FromArgb(0));
         nint old = SelectObject(memDc, hBmp);
         try
@@ -200,7 +240,7 @@ internal sealed class ShellIndicator : IDisposable
             var sz = new NativeSize { Cx = surface.Width, Cy = surface.Height };
             var ptSrc = new NativePoint { X = 0, Y = 0 };
             var blend = new BlendFunction { Op = 0, Flags = 0, Alpha = 255, Format = 1 }; // AC_SRC_ALPHA
-            UpdateLayeredWindow(hwnd, screenDc, ref ptDst, ref sz, memDc, ref ptSrc, 0, ref blend, 2); // ULW_ALPHA
+            return UpdateLayeredWindow(hwnd, screenDc, ref ptDst, ref sz, memDc, ref ptSrc, 0, ref blend, 2); // ULW_ALPHA
         }
         finally
         {
@@ -213,6 +253,8 @@ internal sealed class ShellIndicator : IDisposable
 
     private void HideWindow()
     {
+        appearance.Stop();
+        target = default;
         Visible = false;
         if (handle != 0 && IsWindow(handle)) ShowWindow(handle, 0);
     }
@@ -235,6 +277,7 @@ internal sealed class ShellIndicator : IDisposable
         disposed = true;
         refresh.Dispose();
         HideAndDestroy();
+        appearance.Dispose();
         artwork.Dispose();
     }
 
@@ -259,5 +302,4 @@ internal sealed class ShellIndicator : IDisposable
     [DllImport("gdi32.dll")] private static extern bool DeleteDC(nint hdc);
     [DllImport("gdi32.dll")] private static extern nint SelectObject(nint hdc, nint obj);
     [DllImport("gdi32.dll")] private static extern bool DeleteObject(nint obj);
-    [DllImport("gdi32.dll")] private static extern uint GetPixel(nint dc, int x, int y);
 }

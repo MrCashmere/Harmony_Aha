@@ -259,21 +259,29 @@ static async Task<string> RunAtQuery(string command, string wireResponse, string
 if (await RunAtQuery("AT+BRSF=0", "\r\n+BRSF: 1903\r\n\r\nOK\r\n", "+BRSF:") != "1903" ||
     await RunAtQuery("AT+CIND?", "\r\n+CIEV: 4,3\r\n\r\n+CIND: 0,0,1,5,0,4,0\r\n\r\nOK\r\n") != "0,0,1,5,0,4,0" ||
     await RunAtQuery("AT+CHLD=?", "\r\nERROR\r\n", "+CHLD:") != "" ||
+    await RunAtQuery("AT+COPS=3,0", "\r\nERROR\r\n", "+COPS:") != "" ||
     await RunAtQuery("AT+COPS?", "\r\nERROR\r\n", "+COPS:") != "" ||
     await RunAtQuery("AT+C5GREG?", "\r\n+CME ERROR: 4\r\n", "+C5GREG:") != "" ||
     await RunAtQuery("AT+CEREG?", "\r\nERROR\r\n", "+CEREG:") != "")
     throw new Exception("HFP AT query parsing or optional error tolerance failed.");
-using (var wire = new PhoneReplies("+COPS: 0,0,\"operator\"\r\nOK\r\nERROR\r\n+CEREG: 2,1,,,7\r\nOK\r\n" +
+using (var wire = new PhoneReplies("OK\r\n+COPS: 0,0,\"operator\"\r\nOK\r\nERROR\r\n+CEREG: 2,1,,,7\r\nOK\r\n" +
     "+COPS: 0,0,\"operator\"\r\nOK\r\n+CEREG: 2,1,,,13\r\nOK\r\n+COPS: 0,0,\"operator\",7\r\nOK\r\n"))
 using (var requests = new MemoryStream())
 {
-    var technology = new PhoneSignal.RadioQuery();
+    var technology = new PhoneSignal.RadioQuery([]);
     if (await technology.ReadAsync(wire, requests, CancellationToken.None) != "4G" ||
         await technology.ReadAsync(wire, requests, CancellationToken.None) != "5G" ||
         await technology.ReadAsync(wire, requests, CancellationToken.None) != "4G" ||
         System.Text.Encoding.ASCII.GetString(requests.ToArray()) !=
-            "AT+COPS?\rAT+C5GREG?\rAT+CEREG?\rAT+COPS?\rAT+CEREG?\rAT+COPS?\r")
+            "AT+COPS=3,0\rAT+COPS?\rAT+C5GREG?\rAT+CEREG?\rAT+COPS?\rAT+CEREG?\rAT+COPS?\r")
         throw new Exception("Radio fallback must skip unsupported queries and prefer an explicit COPS reading.");
+}
+using (var wire = new PhoneReplies("ERROR\r\n+COPS: 0,0,\"operator\"\r\nOK\r\nERROR\r\nERROR\r\n"))
+using (var requests = new MemoryStream())
+{
+    var technology = new PhoneSignal.RadioQuery([]);
+    if (await technology.ReadAsync(wire, requests, CancellationToken.None) != null)
+        throw new Exception("A name-only HFP response is not a measured technology.");
 }
 try { await RunAtQuery("AT+CIND?", "\r\nERROR\r\n"); throw new Exception("Required AT+CIND? error was ignored."); }
 catch (InvalidDataException) { }
@@ -291,13 +299,10 @@ var frames = Enumerable.Range(0, 8)
     .Select(i => SignalFrame.ForSession(false, false, "phone", measured, i, true)).ToArray();
 if (!frames.Select(x => x.Bars).SequenceEqual(new int?[] {0,1,2,3,4,5,5,0}) ||
     frames.Any(x => x.ShowOnTaskbar || x.Radio is not null || !x.Connecting) ||
-    !frames.Select(x => (int)x.TileState).SequenceEqual(new[] {16,17,18,19,20,21,21,16}) ||
     SignalFrame.ForSession(false, false, null, measured, 4, false).Bars.HasValue ||
     SignalFrame.ForSession(true, true, "phone", measured, 1, true) != default ||
     SignalFrame.ForSession(true, false, "phone", measured, 5, true) is not
-        { Bars: 3, Radio: "5G", ShowOnTaskbar: true, Connecting: false, TileState: 0x33 } ||
-    SignalFrame.ForSession(true, false, "wifi", measured, 5, true).TileState != 0x23 ||
-    SignalFrame.ForSession(true, false, "mixed", measured, 5, true).TileState != 0x43 ||
+        { Bars: 3, Radio: "5G", ShowOnTaskbar: true, Connecting: false, Connected: true } ||
     new[] {"wifi","mixed","other",null}.Any(n => SignalFrame.ForSession(true, false, n, measured, 0, true).ShowOnTaskbar))
     throw new Exception("Animation, cancellation or actual network selection failed.");
 Console.WriteLine("Passed: connecting animation and verified route indicator.");
@@ -333,16 +338,11 @@ if (Bytes(0, 0, 0) != Traffic.None || Bytes(320, 0, 128) != Traffic.None ||
     Bytes(4320, 512, 129) != Traffic.None || activityTracker.Observe(null, stamp.AddMilliseconds(4500)) != Traffic.None ||
     Bytes(5000, 513, 130) != Traffic.None)
     throw new Exception("Activity must aggregate independent payload directions once a second and clear on route loss.");
-foreach (byte b in new byte[] { 0, 1, 2, 3, 4, 5 })
-{
-    byte active = (byte)(0x30 | b);
-    if (MobileTraffic.Encode(active, Traffic.Upload) != (0xb0 | b) ||
-        MobileTraffic.Encode(active, Traffic.Download) != (0x38 | b) ||
-        MobileTraffic.Encode(active, Traffic.Upload | Traffic.Download) != (0xb8 | b) ||
-        MobileTraffic.Encode((byte)(0x20 | b), Traffic.Upload | Traffic.Download) != (0x20 | b))
-        throw new Exception("Traffic flags changed tile mode or signal bars.");
-}
-Console.WriteLine("Passed: mobile activity direction, idle, expiry, reset and tile flags.");
+if (LinkUsage.Read(JsonSerializer.SerializeToElement(new { nat = new { Outbound = 22, Inbound = 48 } })) != null ||
+    LinkUsage.Read(JsonSerializer.SerializeToElement(new { nat = new { OutboundPayloadBytes = -3, InboundPayloadBytes = 100 } })) != null ||
+    new LinkUsage(512, 512).Total != "1 KB" || new LinkUsage(long.MaxValue, long.MaxValue).Total != "16 EB")
+    throw new Exception("Invalid, unavailable or large traffic counts handled incorrectly.");
+Console.WriteLine("Passed: mobile activity direction, idle, expiry, reset and totals.");
 
 using var listener = new TcpListener(IPAddress.Loopback, 0);
 listener.Start();

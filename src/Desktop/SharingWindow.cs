@@ -32,10 +32,9 @@ internal sealed class SharingWindow : Form
     private bool installingDriver;
     private readonly SurfaceCard routes = new();
     private readonly MobileTraffic traffic = new();
-    private LinkUsage? linkUsage;
-    internal QuickPanelState QuickPanel { get; private set; } = QuickPanelState.Empty;
+    internal LinkUsage? Usage { get; private set; }
+    internal event Action? UsageChanged;
     private readonly NetworkNoticeTracker notifications = new();
-    private Traffic activity;
     private readonly ActionChip renew = new("重新配对");
     private readonly DevicePicker devices = new();
     private readonly TextBox pin = new() { MaxLength = 6, UseSystemPasswordChar = true, AccessibleName = "六位配对码" };
@@ -57,7 +56,9 @@ internal sealed class SharingWindow : Form
     private readonly System.Windows.Forms.Timer motionTimer = new() { Interval = 15 };
     private readonly Stopwatch entrance = new();
     private Rectangle targetBounds;
-    internal long LastShownTick { get; private set; }
+    private readonly PopupDismissal outside;
+    private int presentation;
+    internal event Action? Dismissed;
     private Process? pairing;
     private readonly SharingGrant grant;
     private PhoneSignal? signals;
@@ -77,15 +78,13 @@ internal sealed class SharingWindow : Form
     private bool quitWhenStopped;
     private bool sessionReadySignaled;
     private bool lastWifiConnected;
-    private bool pendingTilePhoneRoute;
-    private NearbyDevice? backgroundAccountCandidate;
     private FileSystemWatcher? sessionWatcher;
     private int watcherRefreshQueued;
     private int idleTrimScheduled;
-    private (SignalFrame Frame, string Label)? trayStatus;
+    private SignalFrame trayStatus;
     private string? notice;
 
-    internal event Action<SignalFrame, string>? TrayStatusChanged;
+    internal event Action<SignalFrame>? TrayStatusChanged;
     internal event Action? ReadyToExit;
     internal event Action<string?, bool, bool>? SessionEnded;
     internal event Action? SessionReady;
@@ -101,6 +100,7 @@ internal sealed class SharingWindow : Form
     {
         this.grant = grant;
         this.ensureWifi = ensureWifi;
+        outside = new PopupDismissal(this, Dismiss);
         this.discovery = discovery ?? new PhoneDiscovery();
         StartPosition = FormStartPosition.Manual;
         ShowInTaskbar = false;
@@ -169,7 +169,6 @@ internal sealed class SharingWindow : Form
         share.Click += async (_, _) =>
         {
             if (OwnsDialog) return;
-            pendingTilePhoneRoute = false;
             if (!confirmingChange && session is null && pairing is null && HasPairing() && !needsPairing)
             {
                 if (!NpcapSetup.Installed && !await TryInstallDriverAsync()) return;
@@ -199,6 +198,7 @@ internal sealed class SharingWindow : Form
         };
         VisibleChanged += (_, _) =>
         {
+            outside.Watch(Visible);
             if (!Visible)
             {
                 motionTimer.Stop();
@@ -219,7 +219,7 @@ internal sealed class SharingWindow : Form
         };
         timer.Tick += (_, _) =>
         {
-            if (trayStatus?.Frame.Connecting == true) signalStep++;
+            if (trayStatus.Connecting) signalStep++;
             if (Visible || session.HasValue || pairing is not null || quitWhenStopped) Run(RefreshState);
             else SyncTimer(showRoutes: false);
         };
@@ -230,6 +230,26 @@ internal sealed class SharingWindow : Form
             Hide();
         };
         ApplyTheme(theme);
+    }
+
+    private void Dismiss()
+    {
+        if (!Visible || OwnsDialog || IsDisposed || Disposing) return;
+        Hide();
+        Dismissed?.Invoke();
+    }
+
+    protected override void OnDeactivate(EventArgs e)
+    {
+        base.OnDeactivate(e);
+        if (!Visible || OwnsDialog || !IsHandleCreated || Disposing) return;
+        // WM_ACTIVATE can arrive before focus has left the old child. Check
+        // after the focus transition, including during the opening animation.
+        int shown = presentation;
+        BeginInvoke(() =>
+        {
+            if (shown == presentation && Visible && !IsDisposed && GetForegroundWindow() != Handle) Dismiss();
+        });
     }
 
     private static readonly Guid LidSwitch = new("BA3E0F4D-B817-4094-A2D1-D56379E6A0F3");
@@ -301,58 +321,9 @@ internal sealed class SharingWindow : Form
     internal bool NeedsUnboundDiscovery => !IsDisposed && !quitWhenStopped && !HasPairing() &&
         pairing is null && !session.HasValue;
 
-    internal byte QuickTileState => stopping || grant.Preparing ? (byte)0x50 :
-        needsPairing || pairing is not null ? (byte)0x60 : failedSession ? (byte)0x70 :
-        trayStatus?.Frame.TileState ?? 0;
-
-    internal byte QuickTileWithTraffic => MobileTraffic.Encode(QuickTileState, activity);
-
-    internal void SelectQuickRoute(string target)
-    {
-        if (!QuickPanel.Ready || target is not ("auto" or "wifi" or "phone") ||
-            (target == "wifi" && !QuickPanel.WifiAvailable)) return;
-        SelectOption(target);
-    }
-
-    internal void StopFromTile()
-    {
-        if (session.HasValue && !stopping)
-        {
-            ManualStopRequested?.Invoke();
-            Run(() => { RequestStop(); RefreshState(); });
-        }
-    }
-
-    internal async Task ActivateFromTileAsync()
-    {
-        if (IsDisposed || OwnsDialog) return;
-        if (session.HasValue && !stopping)
-        {
-            Run(() => SelectRoute("phone"));
-            return;
-        }
-        if (!CanUseSavedPhone || grant.Preparing) return;
-        if (!NpcapSetup.Installed && (!Visible || !await TryInstallDriverAsync())) return;
-        pendingTilePhoneRoute = true;
-        try { await ConnectSavedPhoneAsync(); }
-        finally { pendingTilePhoneRoute = false; }
-    }
-
-    internal void DeactivateFromTile()
-    {
-        if (!session.HasValue || stopping) return;
-        if (QuickPanel.OffRoute is { } route)
-        {
-            Run(() => SelectRoute(route));
-            return;
-        }
-        StopFromTile();
-    }
-
     internal void StartAutoSharing(bool requireAccountProof)
     {
         if (!CanUseSavedPhone || session.HasValue || !IsGrantReady) return;
-        pendingTilePhoneRoute = false;
         Run(() =>
         {
             notice = null;
@@ -363,7 +334,6 @@ internal sealed class SharingWindow : Form
 
     internal void SetBackgroundAccountCandidate(NearbyDevice? candidate)
     {
-        backgroundAccountCandidate = candidate;
         discovery.SeedAccountCandidate(candidate);
         if (!IsDisposed && !session.HasValue && pairing is null && !HasTarget())
             Run(RefreshState);
@@ -383,7 +353,6 @@ internal sealed class SharingWindow : Form
         if (wifi == WifiReadiness.Blocked)
         {
             notice = "请开启电脑 Wi-Fi";
-            pendingTilePhoneRoute = false;
             Run(RefreshState);
             return;
         }
@@ -488,6 +457,7 @@ internal sealed class SharingWindow : Form
             sessionWatcher?.Dispose();
             sessionWatcher = null;
             timer.Dispose();
+            outside.Dispose();
             motionTimer.Dispose();
             discovery.Dispose();
             signals?.Dispose();
@@ -519,7 +489,7 @@ internal sealed class SharingWindow : Form
 
     internal void ShowAnimated()
     {
-        LastShownTick = Environment.TickCount64;
+        presentation++;
         if (!Visible)
         {
             // Hidden WinForms children report Visible=false. Measure on the first
@@ -618,12 +588,13 @@ internal sealed class SharingWindow : Form
 
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(nint hWnd);
+    [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
 
     private void PrimaryAction()
     {
         notice = null;
         if (confirmingChange) { confirmingChange = false; ForgetPhone(); return; }
-        if (session.HasValue) { ManualStopRequested?.Invoke(); RequestStop(); }
+        if (session.HasValue) { StopSharing(); return; }
         else if (pairing is not null) SubmitPin();
         else if (needsPairing) StartPairing(reuseTarget: true);
         else if (HasPairing()) { ManualStartRequested?.Invoke(); StartSharing(); }
@@ -691,15 +662,10 @@ internal sealed class SharingWindow : Form
         Guid id = Guid.NewGuid();
         grant.Start(id, requireAccountProof);
         sessionRequiresAccountProof = requireAccountProof;
-        if (pendingTilePhoneRoute)
-        {
-            pendingTilePhoneRoute = false;
-            grant.SetRoutePreference("phone");
-        }
         requestedAt = DateTimeOffset.UtcNow;
         notifications.Begin(trigger);
         traffic.Reset();
-        linkUsage = null;
+        SetUsage(null);
         session = id;
         sessionReadySignaled = false;
         signalStep = 0;
@@ -760,6 +726,14 @@ internal sealed class SharingWindow : Form
         return Process.Start(start) ?? throw new IOException("Windows 未能启动通信共享进程。");
     }
 
+    internal void StopSharing()
+    {
+        if (!session.HasValue || stopping) return;
+        ManualStopRequested?.Invoke();
+        RequestStop();
+        RefreshState();
+    }
+
     private void RequestStop()
     {
         if (session is not Guid id || stopping) return;
@@ -812,7 +786,7 @@ internal sealed class SharingWindow : Form
             SameAccountTrustStore.ExpectedFileName, SameAccountTrustStore.VerifiedPeerFileName, RfcommChannelCache.FileName })
             File.Delete(Path.Combine(ProductStorage.Pairing, name));
         needsPairing = failedSession = false;
-        linkUsage = null;
+        SetUsage(null);
         notice = null;
         StartDiscovery();
         RefreshState();
@@ -928,7 +902,7 @@ internal sealed class SharingWindow : Form
                 !paired ? "开始配对" : grant.Preparing ? "正在准备" : failedSession ? "重新连接" : "开始共享";
         bool showRoutes = false;
         SignalReading badge = default;
-        activity = Traffic.None;
+        var activity = Traffic.None;
         string routePreference = "auto";
         string? wifiHint = null;
         bool mobile = false;
@@ -941,7 +915,7 @@ internal sealed class SharingWindow : Form
         if (session is Guid id)
         {
             var status = ProductStorage.ReadJson(Path.Combine(ProductStorage.PreparedSession, $"{id:N}.status.json"));
-            linkUsage = LinkUsage.Read(status) ?? linkUsage;
+            if (LinkUsage.Read(status) is { } counts) SetUsage(counts);
             string? phase = Value(status, "phase");
             bool ready = phase == "ready" && status!.Value.TryGetProperty("timeUtc", out var time) &&
                 time.TryGetDateTimeOffset(out var updated) && DateTimeOffset.UtcNow - updated < TimeSpan.FromSeconds(15);
@@ -1014,16 +988,14 @@ internal sealed class SharingWindow : Form
                 _ => !lastWifiConnected ? "未连接" : null
             } : null;
             detail.Text = notice ?? "";
-            string trayText = showRoutes ? readyText : state.Text;
-            UpdateTray(frame with { Activity = activity },
-                showRoutes && signal.Bars is int bars ? $"{trayText}，信号{bars}格" : trayText);
+            UpdateTray(frame with { Activity = activity });
         }
         else if (pairing is not null)
         {
             state.Text = waitingForPin ? "输入手机上的六位配对码" : pinSubmitted ? "正在验证配对" :
                 outcome is "RenewalConfirmationPending" or "PhoneConfirmationPending" ? "请在手机上确认" : "正在连接手机";
             detail.Text = notice ?? "";
-            UpdateTray(default, state.Text);
+            UpdateTray(default);
         }
         else if (confirmingChange)
         {
@@ -1043,9 +1015,7 @@ internal sealed class SharingWindow : Form
                 nearby.Searching ? "正在搜索" : "未找到手机";
             detail.Text = installingDriver ? "" : notice ?? "";
             if (needsPairing || failedSession) statusColor = theme.Warning;
-            string idleTray = needsPairing || failedSession ? state.Text :
-                !known && backgroundAccountCandidate is not null ? "已发现同账号手机" : "未连接";
-            UpdateTray(default, idleTray);
+            UpdateTray(default);
         }
         // Keep one stable card for the whole paired lifecycle. A disabled row
         // cannot submit a route change before the engine acknowledges readiness.
@@ -1067,10 +1037,6 @@ internal sealed class SharingWindow : Form
         SyncTimer(showRoutes);
         state.ForeColor = statusColor;
         detail.Visible = detail.Text.Length > 0;
-        QuickPanel = new QuickPanelState(known ? phone.Text : "", session.HasValue, showRoutes,
-            preparing || installingDriver || stopping, needsPairing || !paired || pairing is not null,
-            lastWifiConnected, routePreference, trayStatus?.Frame ?? default, linkUsage,
-            notice ?? (session.HasValue ? state.Text : needsPairing ? "需要重新配对" : paired ? "未连接" : "请先配对手机"));
     }
 
     private void SyncTimer(bool showRoutes)
@@ -1082,7 +1048,7 @@ internal sealed class SharingWindow : Form
             return;
         }
         int desired = !showRoutes ? (session.HasValue || pairing is not null ? 180 : 500) :
-            trayStatus?.Frame.ShowOnTaskbar == true ? traffic.RefreshIn(DateTimeOffset.UtcNow) :
+            trayStatus.ShowOnTaskbar ? traffic.RefreshIn(DateTimeOffset.UtcNow) :
             Visible ? 1000 : 2000;
         if (timer.Interval != desired) timer.Interval = desired;
         if (!timer.Enabled) timer.Start();
@@ -1122,11 +1088,18 @@ internal sealed class SharingWindow : Form
             UnauthorizedAccessException or IOException or InvalidOperationException) { }
     }
 
-    private void UpdateTray(SignalFrame frame, string label)
+    private void SetUsage(LinkUsage? usage, bool ended = false)
     {
-        if (trayStatus == (frame, label)) return;
-        trayStatus = (frame, label);
-        TrayStatusChanged?.Invoke(frame, label);
+        if (usage == Usage && !ended) return;
+        Usage = usage;
+        UsageChanged?.Invoke();
+    }
+
+    private void UpdateTray(SignalFrame frame)
+    {
+        if (trayStatus == frame) return;
+        trayStatus = frame;
+        TrayStatusChanged?.Invoke(frame);
     }
 
     private void ObservePairing()
@@ -1191,8 +1164,8 @@ internal sealed class SharingWindow : Form
     {
         if (Visible && !resize.Running && UiMotion.Enabled) resize.Remember(page);
         // The engine can write its last byte counts after the final ready frame.
-        linkUsage = LinkUsage.Read(ProductStorage.ReadJson(Path.Combine(ProductStorage.PreparedSession,
-            $"{session:N}.status.json"))) ?? linkUsage;
+        var finalUsage = LinkUsage.Read(ProductStorage.ReadJson(Path.Combine(ProductStorage.PreparedSession,
+            $"{session:N}.status.json"))) ?? Usage;
         var report = ProductStorage.ReadJson(Path.Combine(ProductStorage.PreparedSession, $"{session:N}.report.json"));
         string? failedAt = Value(report, "failureStage");
         if (failedAt is null && report is { ValueKind: JsonValueKind.Object } json &&
@@ -1209,6 +1182,7 @@ internal sealed class SharingWindow : Form
         signals?.Dispose();
         signals = null;
         session = null;
+        SetUsage(finalUsage, ended: true);
         bool transient = action == "wifi-direct-lost" || (action == "sharing" && failedAt is "mobile-timeout" or "bluetooth-lost");
         if (phase == "failed" && transient && !CheckNetworkBeforeRetry && !needsPairing && !stopping &&
             !reconnecting && !quitWhenStopped && grant.Ready)
