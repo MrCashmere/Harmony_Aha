@@ -11,6 +11,11 @@ internal static partial class PopupChecks
     [STAThread]
     private static void Main(string[] args)
     {
+        if (args is ["--check-startup"])
+        {
+            CheckStartup();
+            return;
+        }
         if (args is ["--verify-taskbar"] or ["--verify-taskbar", _])
         {
             ApplicationConfiguration.Initialize();
@@ -106,7 +111,9 @@ internal static partial class PopupChecks
                 File.WriteAllText(Path.Combine(captureRoot, "identity.dpapi"), "");
                 File.WriteAllText(Path.Combine(captureRoot, "binding.dpapi"), "");
                 NpcapSetup.Installed = false;
-                using var popup = new SharingWindow(_ => Task.FromResult(WifiReadiness.Unchanged));
+                using var grant = new SharingGrant();
+                grant.PrepareAsync().GetAwaiter().GetResult();
+                using var popup = new SharingWindow(grant, _ => Task.FromResult(WifiReadiness.Unchanged));
                 popup.ApplyTheme(PopupTheme.Dark);
                 popup.FitTo(Screen.PrimaryScreen!.WorkingArea);
                 popup.ShowAnimated();
@@ -116,19 +123,36 @@ internal static partial class PopupChecks
                 if (!computer.Visible || computer.Width < computer.PreferredWidth ||
                     !popup.ClientRectangle.Contains(popup.RectangleToClient(computer.RectangleToScreen(computer.ClientRectangle))))
                     throw new Exception("The header must show the computer label completely.");
-                var install = FindButton(popup, "安装 Npcap");
                 var share = FindButton(popup, "开始共享");
-                if (!install.Visible || !install.Enabled || share.Enabled || popup.IsGrantReady)
-                    throw new Exception("Driver prompt or sharing guard missing.");
+                bool MentionsDriver() => Descendants(popup).Any(c => c.Visible &&
+                    c.Text.Contains("Npcap", StringComparison.OrdinalIgnoreCase));
+                var idleBounds = popup.Bounds;
+                if (MentionsDriver() || !share.Visible || !share.Enabled || popup.IsGrantReady ||
+                    popup.Height > popup.LogicalToDeviceUnits(135) ||
+                    !Descendants(popup).Any(c => c.Visible && c.Text == "已配对"))
+                    throw new Exception("Missing drivers must not add controls or disable Start sharing.");
                 CaptureWindow(popup, Path.Combine(outDir, "popup-driver.png"));
-                install.PerformClick();
-                Pump(250);
-                if (install.Visible || !share.Enabled || popup.IsGrantReady)
-                    throw new Exception("Installing the driver should enable sharing without requesting elevation.");
+                popup.ConnectSavedPhoneAsync(atLogin: true).GetAwaiter().GetResult();
+                popup.StartAutoSharing(false);
+                if (NpcapSetup.Prompts != 0 || popup.IsSessionActive)
+                    throw new Exception("Background connections must never prompt for a driver.");
+                NpcapSetup.Confirmation = new();
                 share.PerformClick();
-                Pump(280);
-                if (!popup.IsGrantReady || !popup.IsSessionActive)
-                    throw new Exception("One click should prepare and start sharing.");
+                Pump(50);
+                share.PerformClick();
+                if (share.Enabled || !popup.OwnsDialog || NpcapSetup.Prompts != 1 || popup.IsSessionActive)
+                    throw new Exception("Expected one pending driver confirmation.");
+                NpcapSetup.Confirmation.SetResult(false);
+                Pump(220);
+                if (!share.Enabled || popup.OwnsDialog || popup.IsSessionActive || popup.Bounds != idleBounds ||
+                    MentionsDriver() || NpcapSetup.Installed)
+                    throw new Exception("Cancel should return to the unchanged paired phone.");
+                NpcapSetup.Confirmation = null;
+                share.PerformClick();
+                Pump(320);
+                if (!popup.IsGrantReady || !popup.IsSessionActive || grant.Requests != 1 || NpcapSetup.Prompts != 2)
+                    throw new Exception("Installing the driver should resume sharing with the startup approval.");
+                Console.WriteLine($"Passed: on-demand confirmation, cancel and resume. Idle panel {idleBounds.Size}.");
                 CaptureWindow(popup, Path.Combine(outDir, "popup-active-phone-dark.png"));
 
                 void CheckRoute(string choice, string status)
@@ -199,7 +223,9 @@ internal static partial class PopupChecks
                 CheckDiscovery(path, args[0] == "--check-discovery");
                 return;
             }
-            using var popup = new SharingWindow(_ => Task.FromResult(WifiReadiness.Unchanged));
+            using var grant = new SharingGrant();
+            grant.PrepareAsync().GetAwaiter().GetResult();
+            using var popup = new SharingWindow(grant, _ => Task.FromResult(WifiReadiness.Unchanged));
             const int ExtendedStyle = -20, NoActivate = 0x08000000;
             SetWindowLong(popup.Handle, ExtendedStyle, GetWindowLong(popup.Handle, ExtendedStyle) | NoActivate);
             if (args is ["--check-wake"])

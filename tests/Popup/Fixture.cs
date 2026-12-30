@@ -22,10 +22,15 @@ namespace CommShare.Desktop
     internal static class NpcapSetup
     {
         internal static bool Installed { get; set; } = true;
-        internal static Task InstallAsync(IWin32Window owner, Action<string> status, CancellationToken token)
+        internal static int Prompts { get; private set; }
+        internal static TaskCompletionSource<bool>? Confirmation { get; set; }
+        internal static async Task<bool> InstallAsync(IWin32Window owner, Action<string> status, CancellationToken token)
         {
+            Prompts++;
+            if (Confirmation != null && !await Confirmation.Task.WaitAsync(token)) return false;
+            status(DriverText.Current.Downloading);
             Installed = true;
-            return Task.CompletedTask;
+            return true;
         }
     }
 
@@ -49,14 +54,16 @@ namespace CommShare.Desktop
         }
         internal bool Ready { get; private set; }
         internal bool Preparing => false;
-        internal Task PrepareAsync()
+        internal int Requests { get; private set; }
+        internal Func<Task<bool>> Authorize { get; init; } = () => Task.FromResult(true);
+        internal async Task PrepareAsync()
         {
-            if (!NpcapSetup.Installed) throw new InvalidOperationException("Requested elevation without the driver.");
-            Ready = true;
-            return Task.CompletedTask;
+            Requests++;
+            Ready = await Authorize();
         }
         internal void Start(Guid id, bool requireAccountProof = false)
         {
+            if (!Ready || !NpcapSetup.Installed) throw new Exception("Shared without approval or driver.");
             currentId = id;
             sent = received = packets = 0;
             string directory = ProductStorage.PreparedSession;

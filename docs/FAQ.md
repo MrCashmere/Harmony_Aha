@@ -8,7 +8,7 @@
 
 从[发布页](https://github.com/flypigJ/commshare/releases/latest)下载 `CommShare.exe` 即可。文件里已包含 .NET 运行时和 Wintun。第一次打开时，程序会把运行文件解到当前用户的缓存目录，下载目录里仍然只有一个 EXE。
 
-共享网络还需要 [Npcap](https://npcap.com/#download) 驱动。已安装的可以继续用。点 **安装 Npcap** 后，系统确认框会跟随 Windows 显示语言，支持简体中文、繁体中文和英文。选择 **下载并安装** 后，CommShare 会从官网下载并校验安装包。下载或校验失败时，请从官网手动安装，再打开面板。使用限制见 [Npcap 许可](https://github.com/nmap/npcap/blob/master/LICENSE)。
+共享网络需要 [Npcap](https://npcap.com/#download) 驱动。只有点 **开始共享** 时缺少驱动，才会弹出系统确认框。它跟随 Windows 显示语言，支持简体中文、繁体中文和英文。选择 **下载并安装** 后，CommShare 会从官网下载并校验安装包，安装完成后自动继续连接。选择 **取消** 会返回面板。下载或校验失败时，请从官网手动安装，再点 **开始共享**。使用限制见 [Npcap 许可](https://github.com/nmap/npcap/blob/master/LICENSE)。
 
 ### 怎样更新？需要重新配对吗？
 
@@ -28,9 +28,9 @@ Get-FileHash .\CommShare.exe -Algorithm SHA256
 
 共享引擎需要配置虚拟网卡、路由和临时防火墙规则。Windows 授权框中请求权限的应用是 `CommShare.exe`。确认后，CommShare 会通过 Windows PowerShell 运行包内的准备脚本。托盘面板保持原来的权限。
 
-安装 Npcap 时，官方安装向导会单独请求授权。
+每次启动时，CommShare 都会先申请权限，包括登录后自动启动。请用当前登录的 Windows 账户确认。拒绝或取消后，程序直接退出，不显示面板或托盘图标。要重试，请重新打开 `CommShare.exe`。
 
-首次使用时，点 **开始共享** 才会请求这项权限。已有配对记录时，程序可能在启动时请求授权。请用当前登录的 Windows 账户确认。取消后可以再点 **开始共享**。
+本次运行中，重新打开面板或开始共享会复用已有授权。安装 Npcap 时，官方安装向导会单独请求授权。
 
 ## 连接手机
 

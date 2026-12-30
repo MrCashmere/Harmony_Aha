@@ -25,9 +25,6 @@ internal sealed class SharingWindow : Form
     private readonly ConnectionStatus state = new();
     private readonly RadioBadge radioBadge = new();
     private readonly Label detail = TextLabel("", 8.5f);
-    private const string DriverHint = "请先安装 Npcap 网络驱动，再开始共享。";
-    private readonly Label driverHint = TextLabel(DriverHint, 8.25f);
-    private readonly CapsuleButton installDriver = new("安装 Npcap", ButtonTone.Primary);
     private readonly CancellationTokenSource lifetime = new();
     private bool installingDriver;
     private readonly SurfaceCard routes = new();
@@ -57,7 +54,7 @@ internal sealed class SharingWindow : Form
     private Rectangle targetBounds;
     internal long LastShownTick { get; private set; }
     private Process? pairing;
-    private readonly SharingGrant grant = new();
+    private readonly SharingGrant grant;
     private PhoneSignal? signals;
     private DateTimeOffset requestedAt;
     private Guid? session;
@@ -95,8 +92,10 @@ internal sealed class SharingWindow : Form
     internal bool OwnsDialog { get; private set; }
     internal bool ChoosingPhone => devices.DroppedDown;
 
-    internal SharingWindow(Func<CancellationToken, Task<WifiReadiness>> ensureWifi, IPhoneDiscovery? discovery = null)
+    internal SharingWindow(SharingGrant grant, Func<CancellationToken, Task<WifiReadiness>> ensureWifi,
+        IPhoneDiscovery? discovery = null)
     {
+        this.grant = grant;
         this.ensureWifi = ensureWifi;
         this.discovery = discovery ?? new PhoneDiscovery();
         StartPosition = FormStartPosition.Manual;
@@ -135,10 +134,6 @@ internal sealed class SharingWindow : Form
         header.Controls.Add(title, 0, 0);
         header.Controls.Add(device, 1, 0);
         Add(page, header, bottom: 8);
-        Add(page, driverHint, bottom: 6);
-        Add(page, installDriver, bottom: 8);
-        installDriver.Height = LogicalToDeviceUnits(32);
-        installDriver.Click += async (_, _) => await InstallDriverAsync();
 
         var identity = Row(SizeType.Absolute, LogicalToDeviceUnits(36), SizeType.Percent, 100);
         identity.Controls.Add(phoneIcon, 0, 0);
@@ -200,9 +195,11 @@ internal sealed class SharingWindow : Form
         AcceptButton = share;
         share.Click += async (_, _) =>
         {
+            if (OwnsDialog) return;
             pendingTilePhoneRoute = false;
             if (!confirmingChange && session is null && pairing is null && HasPairing() && !needsPairing)
             {
+                if (!NpcapSetup.Installed && !await TryInstallDriverAsync()) return;
                 await ConnectSavedPhoneAsync();
                 return;
             }
@@ -291,14 +288,14 @@ internal sealed class SharingWindow : Form
         BackColor = theme.Canvas;
         ForeColor = theme.Text;
         connection.BackColor = theme.Canvas;
-        detail.ForeColor = computerName.ForeColor = driverHint.ForeColor = theme.Muted;
+        detail.ForeColor = computerName.ForeColor = theme.Muted;
         phoneIcon.Theme = computerIcon.Theme = theme;
         radioBadge.ForeColor = theme.Muted;
         renew.Theme = theme;
         devices.Theme = theme;
         pinField.BackColor = pin.BackColor = theme.Secondary;
         pin.ForeColor = theme.Text;
-        share.Theme = secondary.Theme = installDriver.Theme = theme;
+        share.Theme = secondary.Theme = theme;
         routes.Theme = theme;
         ResumeLayout(true);
         PopupControls.ApplyWindowFrame(this, theme);
@@ -310,10 +307,10 @@ internal sealed class SharingWindow : Form
         string.Join(' ', text.Replace('\u00B7', ' ').Split(' ', StringSplitOptions.RemoveEmptyEntries));
 
     internal bool CanUseSavedPhone => !IsDisposed && !quitWhenStopped && !needsPairing &&
-        !confirmingChange && !checkingWifi && pairing is null && HasPairing();
+        !confirmingChange && !checkingWifi && !installingDriver && pairing is null && HasPairing();
 
     internal bool IsSessionActive => session.HasValue;
-    internal bool IsGrantReady => grant.Ready;
+    internal bool IsGrantReady => grant.Ready && !installingDriver && NpcapSetup.Installed;
     internal bool NeedsUnboundDiscovery => !IsDisposed && !quitWhenStopped && !HasPairing() &&
         pairing is null && !session.HasValue;
 
@@ -358,7 +355,7 @@ internal sealed class SharingWindow : Form
 
     internal void StartAutoSharing(bool requireAccountProof)
     {
-        if (!CanUseSavedPhone || session.HasValue || !grant.Ready) return;
+        if (!CanUseSavedPhone || session.HasValue || !IsGrantReady) return;
         pendingTilePhoneRoute = false;
         Run(() =>
         {
@@ -380,13 +377,13 @@ internal sealed class SharingWindow : Form
     {
         if (!CanUseSavedPhone || session.HasValue || grant.Preparing) return;
         if (!grant.Ready) await PrepareSharingAsync();
-        if (!CanUseSavedPhone || session.HasValue || !grant.Ready) return;
+        if (!CanUseSavedPhone || session.HasValue || !IsGrantReady) return;
         checkingWifi = true;
         WifiReadiness wifi;
         try { wifi = await ensureWifi(lifetime.Token); }
         catch (OperationCanceledException) { return; }
         finally { checkingWifi = false; }
-        if (!CanUseSavedPhone || session.HasValue || !grant.Ready) return;
+        if (!CanUseSavedPhone || session.HasValue || !IsGrantReady) return;
         if (wifi == WifiReadiness.Blocked)
         {
             notice = "请开启电脑 Wi-Fi";
@@ -444,31 +441,37 @@ internal sealed class SharingWindow : Form
         if (!IsDisposed) Run(RefreshState);
     }
 
-    private async Task InstallDriverAsync()
+    private async Task<bool> TryInstallDriverAsync()
     {
-        if (installingDriver || NpcapSetup.Installed) return;
         OwnsDialog = installingDriver = true;
-        installDriver.Enabled = false;
-        driverHint.Text = DriverHint;
+        notice = null;
+        Run(RefreshState);
         try
         {
-            await NpcapSetup.InstallAsync(this, text => driverHint.Text = text, lifetime.Token);
+            bool installed = await NpcapSetup.InstallAsync(this, text =>
+            {
+                if (IsDisposed) return;
+                notice = text;
+                Run(RefreshState);
+            }, lifetime.Token);
+            if (installed) notice = null;
+            return installed && !IsDisposed;
         }
-        catch (Win32Exception ex) when (ex.NativeErrorCode == 1223) { driverHint.Text = DriverText.Current.Cancelled; }
-        catch (OperationCanceledException) { if (!IsDisposed) driverHint.Text = DriverText.Current.Timeout; }
-        catch (InvalidDataException) { driverHint.Text = DriverText.Current.Invalid; }
+        catch (Win32Exception ex) when (ex.NativeErrorCode == 1223) { notice = DriverText.Current.Cancelled; }
+        catch (OperationCanceledException) { notice = DriverText.Current.Timeout; }
+        catch (InvalidDataException) { notice = DriverText.Current.Invalid; }
         catch (Exception ex) when (ex is HttpRequestException or IOException or Win32Exception or UnauthorizedAccessException)
-        { driverHint.Text = DriverText.Current.Failed; }
+        { notice = DriverText.Current.Failed; }
         finally
         {
             OwnsDialog = installingDriver = false;
             if (!IsDisposed)
             {
-                installDriver.Enabled = true;
                 Run(RefreshState);
                 if (Visible) Activate();
             }
         }
+        return false;
     }
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
@@ -492,7 +495,6 @@ internal sealed class SharingWindow : Form
             motionTimer.Dispose();
             discovery.Dispose();
             signals?.Dispose();
-            grant.Dispose();
         }
         base.Dispose(disposing);
     }
@@ -685,6 +687,7 @@ internal sealed class SharingWindow : Form
 
     private void StartSharing(SharingTrigger trigger = SharingTrigger.Manual, bool requireAccountProof = false)
     {
+        if (!IsGrantReady) return;
         EnsureSessionWatcher();
         Guid id = Guid.NewGuid();
         grant.Start(id, requireAccountProof);
@@ -834,9 +837,8 @@ internal sealed class SharingWindow : Form
         ObservePairing();
         bool known = HasTarget();
         bool paired = known && HasPairing();
-        bool driverNeeded = !session.HasValue && !grant.Ready && (installingDriver || !NpcapSetup.Installed);
-        driverHint.Visible = installDriver.Visible = driverNeeded;
-        installDriver.Text = installingDriver ? "正在安装…" : "安装 Npcap";
+        bool driverNeeded = paired && !session.HasValue && (installingDriver || !NpcapSetup.Installed);
+        bool preparing = grant.Preparing || checkingWifi;
         needsPairing = known && (!paired || needsPairing);
         if (known && Visible && namedAddress is null)
         {
@@ -860,12 +862,14 @@ internal sealed class SharingWindow : Form
         bool focusPin = waitingForPin && !pin.Visible && Visible;
         pinField.Visible = waitingForPin;
         if (focusPin) pin.Focus();
-        renew.Visible = !confirmingChange && paired && !needsPairing && session is null && pairing is null && !grant.Preparing && !checkingWifi;
+        renew.Visible = !confirmingChange && paired && !needsPairing && session is null && pairing is null &&
+            !preparing && !(installingDriver && notice != null);
+        renew.Enabled = !installingDriver;
         secondary.Visible = session is null;
-        secondary.Enabled = !grant.Preparing && !checkingWifi || pairing is not null;
+        secondary.Enabled = (!preparing && !installingDriver) || pairing is not null;
         secondary.Text = confirmingChange ? "取消" : pairing is not null ? "取消配对" : known ? "更换手机" : "重新搜索";
         share.Enabled = session is not null ? !stopping : pairing is not null ? waitingForPin :
-            needsPairing || (!grant.Preparing && !checkingWifi && (paired ? !driverNeeded : devices.SelectedItem is NearbyDevice));
+            needsPairing || (!preparing && !installingDriver && (paired || devices.SelectedItem is NearbyDevice));
         if (!session.HasValue && !confirmingChange)
             share.Text = pairing is not null ? "确认配对" : needsPairing ? "重新配对" :
                 !paired ? "配对" : grant.Preparing ? "正在准备…" : failedSession ? "重新连接" : "开始共享";
@@ -876,8 +880,7 @@ internal sealed class SharingWindow : Form
         string? wifiHint = null;
         bool mobile = false;
         Color statusColor = theme.Muted;
-        share.Tone = confirmingChange ? ButtonTone.Danger : session.HasValue ? ButtonTone.StopAction :
-            driverNeeded && !share.Enabled ? ButtonTone.Secondary : ButtonTone.Primary;
+        share.Tone = confirmingChange ? ButtonTone.Danger : session.HasValue ? ButtonTone.StopAction : ButtonTone.Primary;
         secondary.Tone = ButtonTone.Secondary;
         AcceptButton = confirmingChange ? secondary : share;
         if (session is Guid id)
@@ -976,14 +979,15 @@ internal sealed class SharingWindow : Form
         }
         else
         {
-            state.Text = checkingWifi ? "正在检查 Wi-Fi" : needsPairing ? paired ? "需要重新验证" : "配对未完成" :
+            state.Text = installingDriver && notice != null ? notice :
+                checkingWifi ? "正在检查 Wi-Fi" : needsPairing ? paired ? "需要重新验证" : "配对未完成" :
                 failedSession ? "未连接" :
-                paired ? grant.Preparing ? "正在准备" : driverNeeded ? "等待安装 Npcap" : "已配对" :
+                paired ? grant.Preparing ? "正在准备" : "已配对" :
                 wifiBlocked ? "请开启电脑 Wi-Fi" : nearby.Devices.Length > 0 ? "选择手机" :
                 nearby.Searching ? "正在搜索" : "未找到手机";
-            detail.Text = notice ?? "";
+            detail.Text = installingDriver ? "" : notice ?? "";
             if (needsPairing || failedSession) statusColor = theme.Warning;
-            else if (paired && grant.Ready) statusColor = theme.Accent;
+            else if (paired && grant.Ready && !driverNeeded) statusColor = theme.Accent;
             string idleTray = needsPairing || failedSession ? state.Text :
                 !known && backgroundAccountCandidate is not null ? "已发现同账号手机" : "未连接";
             UpdateTray(default, idleTray);

@@ -17,7 +17,8 @@ internal static class Program
                 !string.Equals(request.FileName, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase)) return 1;
             ApplicationConfiguration.Initialize();
             using var icon = SignalArtwork.TrayIcon(SystemInformation.SmallIconSize);
-            using var panel = new SharingWindow(new WifiRadio().EnsureAsync);
+            using var checkGrant = new SharingGrant();
+            using var panel = new SharingWindow(checkGrant, new WifiRadio().EnsureAsync);
             return icon.Handle != 0 && panel.Handle != 0 ? 0 : 1;
         }
         bool atLogin = args is [LoginConnection.Argument];
@@ -31,14 +32,13 @@ internal static class Program
         }
         // Older builds only have the mutex and cannot receive a show request.
         using var instance = new Mutex(true, @"Local\CommShare.Desktop", out bool first);
-        if (!first)
+        if (!first) return 0;
+
+        using var grant = new SharingGrant();
+        return DesktopStartup.Run(grant, () =>
         {
-            if (!atLogin) MessageBox.Show("旧版通信共享正在运行。请先从托盘退出旧版，再打开此版本。",
-                "CommShare", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            return 0;
-        }
-        ApplicationConfiguration.Initialize();
-        Application.Run(new TrayApplication(atLogin, activate));
-        return 0;
+            ApplicationConfiguration.Initialize();
+            Application.Run(new TrayApplication(atLogin, activate, grant));
+        });
     }
 }

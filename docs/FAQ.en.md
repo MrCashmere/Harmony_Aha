@@ -8,7 +8,7 @@
 
 Download `CommShare.exe` from the [latest release](https://github.com/flypigJ/commshare/releases/latest). It includes the .NET runtime and Wintun. On first launch, CommShare extracts its files to your local user cache and leaves your download folder untouched.
 
-Sharing requires the [Npcap driver](https://npcap.com/#download). If it’s already installed, you’re ready to connect. Otherwise, click **安装 Npcap** → **Download and install**. The confirmation dialog follows your Windows display language and supports English, Simplified Chinese and Traditional Chinese. CommShare downloads the installer from npcap.com and checks its SHA-256 hash. If either step fails, install Npcap from its website and reopen the panel. See the [Npcap license](https://github.com/nmap/npcap/blob/master/LICENSE) for terms of use.
+Sharing requires the [Npcap driver](https://npcap.com/#download). Windows prompts you only if Npcap is missing when you click **开始共享** (Start sharing). The dialog follows your Windows display language and supports English, Simplified Chinese and Traditional Chinese. Choose **Download and install** to download the installer from npcap.com and verify its SHA-256 hash. CommShare continues connecting after setup. **Cancel** returns you to the panel. If the download or verification fails, install Npcap from its website and click **开始共享** again. See the [Npcap license](https://github.com/nmap/npcap/blob/master/LICENSE) for terms of use.
 
 ### Will I have to pair my phone again after an update?
 
@@ -28,9 +28,9 @@ Get-FileHash .\CommShare.exe -Algorithm SHA256
 
 The sharing engine needs to configure a virtual adapter, routes and temporary firewall rules. Windows asks you to approve `CommShare.exe`. Once approved, CommShare runs its packaged preparation script through Windows PowerShell. The tray panel keeps its original privileges.
 
-The official Npcap installer requests its own approval during driver installation.
+CommShare requests approval at startup, including when it starts at sign-in. Use your current Windows account. If you decline or cancel, CommShare exits without showing a panel or tray icon. To try again, reopen `CommShare.exe`.
 
-The first time you connect, Windows prompts you when you click **开始共享** (Start sharing). If you’ve already paired a phone, you may see the prompt at launch. Use your current Windows account for approval. If you cancel, click **开始共享** to try again.
+Reopening the panel or starting sharing reuses the approval while CommShare runs. The official Npcap installer requests its own approval during driver installation.
 
 ## Pairing and automatic connections
 

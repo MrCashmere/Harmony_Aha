@@ -16,12 +16,12 @@ internal sealed class TrayApplication : ApplicationContext
     private readonly bool connectAtLogin;
     private readonly RegisteredWaitHandle activation;
 
-    internal TrayApplication(bool atLogin, WaitHandle activate)
+    internal TrayApplication(bool atLogin, WaitHandle activate, SharingGrant grant)
     {
         connectAtLogin = atLogin;
         tray = new NotifyIcon { Icon = appIcon, Text = "通信共享未连接", Visible = true };
         var wifi = new WifiRadio();
-        popup = new SharingWindow(wifi.EnsureAsync) { Icon = appIcon };
+        popup = new SharingWindow(grant, wifi.EnsureAsync) { Icon = appIcon };
         tile = new QuickTileChannel(extended => extended ? popup.QuickTileWithTraffic : popup.QuickTileState, TileRequested);
         autoConnect = new AutoConnectCoordinator(
             CommShareSettings.ConnectionMode,
@@ -117,13 +117,8 @@ internal sealed class TrayApplication : ApplicationContext
         _ = tile.RunAsync();
         if (!connectAtLogin) await ShowPopupAsync();
         if (popup.IsDisposed) return;
-        if (popup.CanUseSavedPhone && NpcapSetup.Installed)
-        {
-            if (connectAtLogin && autoConnect.Mode != AutoConnectMode.Offline) await popup.ConnectSavedPhoneAsync(atLogin: true);
-            else await popup.PrepareSharingAsync();
-        }
-        else if (connectAtLogin && !NpcapSetup.Installed)
-            tray.ShowBalloonTip(5000, "通信共享", "请打开通信共享面板安装 Npcap。", ToolTipIcon.Info);
+        if (connectAtLogin && popup.IsGrantReady && popup.CanUseSavedPhone && autoConnect.Mode != AutoConnectMode.Offline)
+            await popup.ConnectSavedPhoneAsync(atLogin: true);
         autoConnect.Start();
     }
 
@@ -137,7 +132,8 @@ internal sealed class TrayApplication : ApplicationContext
             return;
         }
         if (!start) popup.DeactivateFromTile();
-        else if (popup.IsSessionActive || popup.CanUseSavedPhone) await popup.ActivateFromTileAsync();
+        else if (popup.IsSessionActive || (popup.CanUseSavedPhone && NpcapSetup.Installed))
+            await popup.ActivateFromTileAsync();
         else await ShowPopupAsync();
     }
 

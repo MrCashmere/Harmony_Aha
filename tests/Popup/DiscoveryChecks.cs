@@ -23,7 +23,9 @@ internal static partial class PopupChecks
         var search = new TestSearch();
         int wifiChecks = 0;
         var power = new TaskCompletionSource<WifiReadiness>();
-        using var popup = new SharingWindow(token =>
+        using var grant = new SharingGrant();
+        grant.PrepareAsync().GetAwaiter().GetResult();
+        using var popup = new SharingWindow(grant, token =>
         {
             wifiChecks++;
             return power.Task.WaitAsync(token);

@@ -6,7 +6,7 @@ internal static class ProductShareSession
 {
     private const string WintunHash = "E5DA8447DC2C320EDC0FC52FA01885C103DE8C118481F683643CACC3220DAFCE";
 
-    internal static FileStream? TryPreVerifyDependencies()
+    internal static FileStream? TryPreVerifyWintun()
     {
         try
         {
@@ -19,7 +19,6 @@ internal static class ProductShareSession
                     stream.Dispose();
                     return null;
                 }
-                HwCommShare.RawIp.NpcapSession.RequireInstalled();
                 return stream;
             }
             catch { stream.Dispose(); return null; }
@@ -28,7 +27,7 @@ internal static class ProductShareSession
     }
 
     internal static async Task<int> RunAsync(Guid id, Func<string[], CancellationToken, Task<int>> run,
-        string? sessionDirectory = null, bool requireAccountProof = false, bool dependenciesPreVerified = false)
+        string? sessionDirectory = null, bool requireAccountProof = false, bool wintunPreVerified = false)
     {
         long startTick = Environment.TickCount64;
         var startedAt = DateTimeOffset.UtcNow;
@@ -65,13 +64,15 @@ internal static class ProductShareSession
             FileStream? dll = null;
             try
             {
-                if (!dependenciesPreVerified)
+                if (!wintunPreVerified)
                 {
                     dll = File.OpenRead(wintun);
                     if (!Convert.ToHexString(SHA256.HashData(dll)).Equals(WintunHash, StringComparison.Ordinal))
                         throw new InvalidDataException("The installed Wintun DLL does not match the packaged release.");
-                    HwCommShare.RawIp.NpcapSession.RequireInstalled();
                 }
+                // Loading Npcap before the install dialog could fail its native
+                // type initializer for the entire lifetime of the approved engine.
+                HwCommShare.RawIp.NpcapSession.RequireInstalled();
 
                 // Overlap radio check and WLAN profile capture with session startup instead of
                 // blocking t=0 Bluetooth/Wintun/Wi-Fi Direct preparation (~580ms saved).

@@ -29,10 +29,11 @@ $wintun = 'C:\deps\wintun\bin\amd64\wintun.dll'
 .\tests\SingleFile.ps1 -Exe .\out\single-file\CommShare.exe
 dotnet run --project tests/RawIp/CommShare.Checks.csproj -c Release
 dotnet run --project tests/Connection/ConnectionChecks.csproj -c Release
+dotnet run --project tests/Popup/PopupChecks.csproj -c Release -- --check-startup
 dotnet run --project tests/Popup/PopupChecks.csproj -c Release -- --check-wake
 ```
 
-第一条命令在临时目录检查打包结果、缓存修复和重复启动。接着分别检查网络转发与选路、连接状态与重连逻辑。最后一条向隐藏窗口发送模拟开合盖消息，使用模拟网络和共享引擎。验证手机流量是否可用仍需[连接真机](../README.md#第一次连接)。
+第一条命令在临时目录检查打包结果、缓存修复和重复启动。接着分别检查网络转发与选路、连接状态与重连逻辑。`--check-startup` 模拟授权通过、取消和失败，检查面板与托盘的启动时机。`--check-wake` 向隐藏窗口发送模拟开合盖消息，使用模拟网络和共享引擎。验证手机流量是否可用仍需[连接真机](../README.md#第一次连接)。
 
 ## 源码目录
 

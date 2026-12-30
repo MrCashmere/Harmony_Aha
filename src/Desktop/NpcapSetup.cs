@@ -22,12 +22,12 @@ internal static class NpcapSetup
         }
     }
 
-    internal static async Task InstallAsync(IWin32Window owner, Action<string> status, CancellationToken token)
+    internal static async Task<bool> InstallAsync(IWin32Window owner, Action<string> status, CancellationToken token)
     {
-        if (Installed) return;
+        if (Installed) return true;
         var text = DriverText.Current;
         var page = text.CreatePage(out var download);
-        if (TaskDialog.ShowDialog(owner, page) != download) return;
+        if (TaskDialog.ShowDialog(owner, page) != download) return false;
 
         status(text.Downloading);
         using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
@@ -55,7 +55,9 @@ internal static class NpcapSetup
                 UseShellExecute = true, WorkingDirectory = folder.FullName
             }), token) ?? throw new IOException("无法运行 Npcap 安装向导。");
             await setup.WaitForExitAsync(token);
-            if (!Installed) status(text.Missing);
+            if (Installed) return true;
+            status(text.Missing);
+            return false;
         }
         finally
         {

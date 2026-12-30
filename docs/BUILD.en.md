@@ -29,10 +29,11 @@ For debugging, you can build just the folder. Keep everything in `out\CommShare-
 .\tests\SingleFile.ps1 -Exe .\out\single-file\CommShare.exe
 dotnet run --project tests/RawIp/CommShare.Checks.csproj -c Release
 dotnet run --project tests/Connection/ConnectionChecks.csproj -c Release
+dotnet run --project tests/Popup/PopupChecks.csproj -c Release -- --check-startup
 dotnet run --project tests/Popup/PopupChecks.csproj -c Release -- --check-wake
 ```
 
-The first command checks the package, cache repair and second launch in a temporary directory. The next two cover packet forwarding, route selection, connection state and reconnection. The last command simulates lid events in a hidden window with a test network and sharing engine. To verify internet access over mobile data, [connect a phone](../README.en.md#connect-your-phone).
+The first command checks the package, cache repair and second launch in a temporary directory. The next two cover packet forwarding, route selection, connection state and reconnection. `--check-startup` simulates approval, cancellation and failure to check when the desktop UI starts. `--check-wake` simulates lid events in a hidden window with a test network and sharing engine. To verify internet access over mobile data, [connect a phone](../README.en.md#connect-your-phone).
 
 ## Source layout
 

@@ -21,9 +21,8 @@ internal static class PreparedEngine
         Task<int>? active = null;
         Guid session = default;
         string directory = HwCommShare.Independent.ProductStorage.PreparedSession;
-        // Pre-verify and read-lock wintun.dll + Npcap once for the elevated daemon lifetime
-        // so individual sharing starts skip redundant file hashing.
-        FileStream? verifiedWintunLock = ProductShareSession.TryPreVerifyDependencies();
+        // Npcap may still need installing when the desktop opens.
+        FileStream? verifiedWintunLock = ProductShareSession.TryPreVerifyWintun();
         HwCommShare.Independent.MemoryTrimmer.TrimWorkingSet(compactLoh: true);
         void Stop()
         {
@@ -57,7 +56,7 @@ internal static class PreparedEngine
                 if (active is { IsCompleted: false }) await active;
                 session = new Guid(bytes);
                 active = ProductShareSession.RunAsync(session, run, directory,
-                    requireAccountProof: requireAccountProof, dependenciesPreVerified: verifiedWintunLock is not null);
+                    requireAccountProof: requireAccountProof, wintunPreVerified: verifiedWintunLock is not null);
                 _ = active.ContinueWith(_ => HwCommShare.Independent.MemoryTrimmer.TrimWorkingSet(compactLoh: true), TaskScheduler.Default);
             }
         }
