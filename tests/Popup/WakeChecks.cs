@@ -1,0 +1,93 @@
+using System.Runtime.InteropServices;
+using HwCommShare.Independent;
+
+namespace CommShare.Desktop;
+
+internal static class WindowsUplink
+{
+    internal static UplinkState State { get; set; } = UplinkState.Online;
+    internal static Task<UplinkState> ReadAsync(CancellationToken token) => Task.FromResult(State);
+}
+
+internal static class WakeChecks
+{
+    internal static void Run(SharingWindow popup)
+    {
+        popup.PrepareSharingAsync().GetAwaiter().GetResult();
+        int starts = 0;
+        bool proof = true;
+        using var coordinator = new AutoConnectCoordinator(AutoConnectMode.Offline,
+            () => popup.CanUseSavedPhone, () => popup.IsGrantReady, () => popup.IsSessionActive,
+            () => false, requireProof =>
+            {
+                starts++;
+                proof = requireProof;
+                popup.StartAutoSharing(requireProof);
+            }, _ => { }, action => popup.BeginInvoke(action));
+        popup.LidChanged += coordinator.NotifyLidChanged;
+        popup.SessionReady += coordinator.NotifyConnected;
+        popup.SessionEnded += coordinator.NotifySessionEnd;
+        popup.ManualStopRequested += coordinator.NotifyManualStop;
+        popup.CheckNetworkBeforeRetry = true;
+        coordinator.Start();
+        Pump(1150);
+        if (starts != 0) throw new Exception("Online startup connected a phone.");
+
+        WindowsUplink.State = UplinkState.Disconnected;
+        Lid(popup, false);
+        Lid(popup, true);
+        Pump(100);
+        Lid(popup, false);
+        Pump(900);
+        if (starts != 0) throw new Exception("Closing the lid did not cancel pending fallback.");
+
+        for (int i = 0; i < 4; i++) Lid(popup, true);
+        Pump(1200);
+        if (starts != 1 || proof || !popup.IsSessionActive || popup.Visible)
+            throw new Exception("A burst of lid events should start one silent, paired session.");
+        string current = Path.Combine(ProductStorage.PreparedSession, "current.json");
+        void Finish(string phase)
+        {
+            var id = ProductStorage.ReadJson(current)!.Value.GetProperty("id").GetString();
+            ProductStorage.WriteJson(current, new { id, phase, action = "wifi-direct-lost" });
+        }
+        Finish("failed");
+        Pump(300);
+        if (popup.IsSessionActive || starts != 1) throw new Exception("Link loss skipped the network recheck.");
+        Pump(1500);
+        if (!popup.IsSessionActive || starts != 2) throw new Exception("Transient failure required another OS event.");
+        popup.StopFromTile();
+        Finish("stopped");
+        Pump(600);
+        Lid(popup, false);
+        Lid(popup, true);
+        Pump(1200);
+        if (popup.IsSessionActive || starts != 2) throw new Exception("Wake overrode manual stop.");
+        Console.WriteLine("Passed: online startup, lid events, one hidden session, automatic retry and manual stop.");
+    }
+
+    private static void Pump(int ms)
+    {
+        long end = Environment.TickCount64 + ms;
+        while (Environment.TickCount64 < end)
+        {
+            Application.DoEvents();
+            Thread.Sleep(10);
+        }
+    }
+
+    private static void Lid(SharingWindow popup, bool open)
+    {
+        nint value = Marshal.AllocHGlobal(24);
+        try
+        {
+            Marshal.StructureToPtr(new Guid("BA3E0F4D-B817-4094-A2D1-D56379E6A0F3"), value, false);
+            Marshal.WriteInt32(value, 16, 4);
+            Marshal.WriteInt32(value, 20, open ? 1 : 0);
+            SendMessage(popup.Handle, 0x218, 0x8013, value);
+        }
+        finally { Marshal.FreeHGlobal(value); }
+    }
+
+    [DllImport("user32.dll")] private static extern nint SendMessage(nint window, uint message, nint wParam, nint lParam);
+}

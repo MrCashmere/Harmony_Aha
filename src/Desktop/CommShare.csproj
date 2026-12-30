@@ -20,5 +20,6 @@
     <EmbeddedResource Include="Assets/*.ico" />
     <EmbeddedResource Include="Assets/*.png" />
     <ProjectReference Include="../Pairing/HwCommShare.Independent.csproj" />
+    <ProjectReference Include="../RawIp/CommShare.RawIp.csproj" />
   </ItemGroup>
 </Project>

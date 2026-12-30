@@ -316,7 +316,8 @@ finally
     Directory.Delete(trustDir);
 }
 
-var autoPolicy = new SameAccountPolicy(autoConnectEnabled: true);
+await OfflineChecks.RunAsync();
+var autoPolicy = new AutoConnectPolicy(AutoConnectMode.SameAccount);
 if (!autoPolicy.CanAutoConnect(true, true, false, 1000) ||
     autoPolicy.CanAutoConnect(false, true, false, 1000) ||
     autoPolicy.CanAutoConnect(true, false, false, 1000) ||
@@ -338,10 +339,12 @@ if (autoPolicy.CanAutoConnect(true, true, false, 110000) ||
 autoPolicy.RecordSessionEnd("account-mismatch", needsPairing: false, cancelled: false, nowMs: 122000);
 if (autoPolicy.CanAutoConnect(true, true, false, 500000, proximityOverride: true))
     throw new Exception("Account mismatch must suppress background auto-connect.");
-autoPolicy.SetAutoConnectEnabled(true);
+autoPolicy.RecordManualStart();
 autoPolicy.RecordSessionEnd("mobile-rejected", needsPairing: false, cancelled: false, nowMs: 500000);
 if (autoPolicy.CanAutoConnect(true, true, false, 900000, proximityOverride: true))
     throw new Exception("Phone rejection must suppress background auto-connect.");
+autoPolicy.RecordManualStart();
+autoPolicy.RecordAttempt(900000);
 autoPolicy.RecordConnected();
 if (!autoPolicy.CanAutoConnect(true, true, false, 900001))
     throw new Exception("Successful connection must clear transient suppression.");

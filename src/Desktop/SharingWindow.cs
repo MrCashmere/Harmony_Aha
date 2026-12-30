@@ -64,6 +64,9 @@ internal sealed class SharingWindow : Form
     private bool pinSubmitted;
     private bool stopping;
     private bool reconnecting;
+    private bool sessionRequiresAccountProof;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal bool CheckNetworkBeforeRetry { get; set; }
     private bool quitWhenStopped;
     private bool sessionReadySignaled;
     private bool lastWifiConnected;
@@ -82,6 +85,7 @@ internal sealed class SharingWindow : Form
     internal event Action? ManualStopRequested;
     internal event Action? ManualStartRequested;
     internal event Action? PairingCompleted;
+    internal event Action<bool>? LidChanged;
     internal bool OwnsDialog { get; private set; }
 
     internal SharingWindow()
@@ -243,10 +247,39 @@ internal sealed class SharingWindow : Form
         ApplyTheme(theme);
     }
 
+    private static readonly Guid LidSwitch = new("BA3E0F4D-B817-4094-A2D1-D56379E6A0F3");
+    private nint lidNotification;
+
+    [DllImport("user32.dll")]
+    private static extern nint RegisterPowerSettingNotification(nint window, in Guid setting, uint flags);
+
+    [DllImport("user32.dll")]
+    private static extern bool UnregisterPowerSettingNotification(nint notification);
+
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
         PopupControls.ApplyWindowFrame(this, theme);
+        lidNotification = RegisterPowerSettingNotification(Handle, in LidSwitch, 0);
+    }
+
+    protected override void OnHandleDestroyed(EventArgs e)
+    {
+        if (lidNotification != 0) UnregisterPowerSettingNotification(lidNotification);
+        lidNotification = 0;
+        base.OnHandleDestroyed(e);
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        const int WmPowerBroadcast = 0x218, PowerSettingChange = 0x8013;
+        if (m.Msg == WmPowerBroadcast && m.WParam == PowerSettingChange && m.LParam != 0 &&
+            Marshal.PtrToStructure<Guid>(m.LParam) == LidSwitch && Marshal.ReadInt32(m.LParam, 16) == sizeof(int))
+        {
+            int state = Marshal.ReadInt32(m.LParam, 20);
+            if (state is 0 or 1) LidChanged?.Invoke(state == 1);
+        }
+        base.WndProc(ref m);
     }
 
     internal void ApplyTheme(PopupTheme colors)
@@ -584,6 +617,7 @@ internal sealed class SharingWindow : Form
         EnsureSessionWatcher();
         Guid id = Guid.NewGuid();
         grant.Start(id, requireAccountProof);
+        sessionRequiresAccountProof = requireAccountProof;
         if (pendingTilePhoneRoute)
         {
             pendingTilePhoneRoute = false;
@@ -1016,16 +1050,17 @@ internal sealed class SharingWindow : Form
         needsPairing = !cancelled && trust is not null;
         failedSession = !cancelled;
         if (needsPairing) failedAt = trust;
-        else if (failedAt is null && report is { ValueKind: JsonValueKind.Object } result &&
+        else if (failedAt is null && action == "sharing" && report is { ValueKind: JsonValueKind.Object } result &&
             result.TryGetProperty("authentication", out var authentication))
             failedAt = Value(authentication, "outcome");
         signals?.Dispose();
         signals = null;
         session = null;
         bool transient = action == "wifi-direct-lost" || (action == "sharing" && failedAt is "mobile-timeout" or "bluetooth-lost");
-        if (phase == "failed" && transient && !needsPairing && !stopping && !reconnecting && !quitWhenStopped && grant.Ready)
+        if (phase == "failed" && transient && !CheckNetworkBeforeRetry && !needsPairing && !stopping &&
+            !reconnecting && !quitWhenStopped && grant.Ready)
         {
-            StartSharing(reconnect: true);
+            StartSharing(reconnect: true, requireAccountProof: sessionRequiresAccountProof);
             return;
         }
         int? phoneResult = report is JsonElement { ValueKind: JsonValueKind.Object } data &&
@@ -1068,7 +1103,7 @@ internal sealed class SharingWindow : Form
             }
         };
         if (recovery == "restore-timeout") notice = "请重新连接 Wi-Fi";
-        SessionEnded?.Invoke(failedAt, needsPairing, cancelled);
+        SessionEnded?.Invoke(failedAt ?? action, needsPairing, cancelled);
         if (!Visible) ScheduleMemoryTrim();
     }
 

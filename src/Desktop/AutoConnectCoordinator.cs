@@ -4,15 +4,16 @@ using System.Security.Cryptography;
 using HmsDiscovery;
 using HwCommShare.Independent;
 using Microsoft.Win32;
+using Windows.Networking.Connectivity;
 using Windows.Devices.Bluetooth;
 using Windows.Devices.Bluetooth.Advertisement;
 using Windows.Devices.Enumeration;
 
 namespace CommShare.Desktop;
 
-internal sealed class SameAccountCoordinator : IDisposable
+internal sealed class AutoConnectCoordinator : IDisposable
 {
-    private readonly SameAccountPolicy policy;
+    private readonly AutoConnectPolicy policy;
     private readonly Func<bool> canUseSavedPhone;
     private readonly Func<bool> grantReady;
     private readonly Func<bool> hasActiveSession;
@@ -21,7 +22,8 @@ internal sealed class SameAccountCoordinator : IDisposable
     private readonly Action<NearbyDevice?> onUnboundCandidate;
     private readonly Action<Action> invokeUi;
     private readonly CancellationTokenSource lifetime = new();
-    private readonly SemaphoreSlim checkGate = new(1, 1);
+    private CancellationTokenSource? pending;
+    private bool recheck, wakePending, suspended, lidClosed;
     private readonly object watcherGate = new();
     private BluetoothLEAdvertisementWatcher? proximityWatcher;
     private HashSet<ulong> watchedLeAddresses = [];
@@ -29,8 +31,8 @@ internal sealed class SameAccountCoordinator : IDisposable
     private bool started;
     private bool disposed;
 
-    internal SameAccountCoordinator(
-        bool autoConnectEnabled,
+    internal AutoConnectCoordinator(
+        AutoConnectMode mode,
         Func<bool> canUseSavedPhone,
         Func<bool> grantReady,
         Func<bool> hasActiveSession,
@@ -39,7 +41,7 @@ internal sealed class SameAccountCoordinator : IDisposable
         Action<NearbyDevice?> onUnboundCandidate,
         Action<Action> invokeUi)
     {
-        policy = new(autoConnectEnabled);
+        policy = new(mode);
         this.canUseSavedPhone = canUseSavedPhone;
         this.grantReady = grantReady;
         this.hasActiveSession = hasActiveSession;
@@ -49,22 +51,17 @@ internal sealed class SameAccountCoordinator : IDisposable
         this.invokeUi = invokeUi;
     }
 
-    internal bool AutoConnectEnabled => policy.AutoConnectEnabled;
+    internal AutoConnectMode Mode => policy.Mode;
 
-    internal void SetAutoConnectEnabled(bool enabled)
+    internal void NotifyGrantReady() => RequestCheck();
+
+    internal void SetMode(AutoConnectMode mode)
     {
-        CommShareSettings.AutoConnectSameAccount = enabled;
-        policy.SetAutoConnectEnabled(enabled);
-        if (!enabled)
-        {
-            StopProximityWatcher();
-            return;
-        }
-        if (started && !disposed)
-        {
-            if (!hasActiveSession()) _ = StartProximityWatcherAsync();
-            _ = TriggerCheckAsync(proximityOverride: false);
-        }
+        CancelCheck();
+        policy.SetMode(mode);
+        StopProximityWatcher();
+        _ = StartProximityWatcherAsync();
+        RequestCheck();
     }
 
     internal void Start()
@@ -73,16 +70,17 @@ internal sealed class SameAccountCoordinator : IDisposable
         started = true;
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
         NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
-        if (policy.AutoConnectEnabled && !hasActiveSession())
-            _ = StartProximityWatcherAsync();
-        _ = RunStartupCheckAsync();
+        try { NetworkInformation.NetworkStatusChanged += OnNetworkStatusChanged; }
+        catch (System.Runtime.InteropServices.COMException) { } // Address and power notifications remain available.
+        _ = StartProximityWatcherAsync();
+        RequestCheck(waking: Mode == AutoConnectMode.Offline);
+        _ = TrimAfterStartupAsync();
     }
 
-    private async Task RunStartupCheckAsync()
+    private async Task TrimAfterStartupAsync()
     {
         try
         {
-            await TriggerCheckAsync(proximityOverride: false);
             await Task.Delay(3000, lifetime.Token);
             MemoryTrimmer.TrimWorkingSet(compactLoh: true);
         }
@@ -91,110 +89,167 @@ internal sealed class SameAccountCoordinator : IDisposable
 
     internal void NotifyConnected()
     {
+        CancelCheck();
         policy.RecordConnected();
         StopProximityWatcher();
     }
 
     internal void NotifyManualStop()
     {
+        CancelCheck();
         policy.RecordManualStop();
         StopProximityWatcher();
     }
 
-    internal void NotifyManualStart() => policy.RecordManualStart();
+    internal void NotifyManualStart()
+    {
+        CancelCheck();
+        policy.RecordManualStart();
+    }
 
     internal void NotifyPairingCompleted()
     {
-        policy.RecordPairingCompleted();
+        NotifyManualStart();
         _ = StartProximityWatcherAsync();
-        _ = TriggerCheckAsync(proximityOverride: false);
+        RequestCheck();
     }
 
     internal void NotifySessionEnd(string? failedAt, bool needsPairing, bool cancelled)
     {
-        policy.RecordSessionEnd(failedAt, needsPairing, cancelled, Environment.TickCount64);
-        if (policy.AutoConnectEnabled && !cancelled && !needsPairing && failedAt is not ("account-mismatch" or "mobile-rejected" or "direct-rejected"))
-            _ = StartProximityWatcherAsync();
+        CancelCheck();
+        int? retry = policy.RecordSessionEnd(failedAt, needsPairing, cancelled, Environment.TickCount64);
+        if (!cancelled && !needsPairing) _ = StartProximityWatcherAsync();
+        if (retry.HasValue) RequestCheck(delayMs: retry.Value);
+    }
+
+    internal void NotifyLidChanged(bool open)
+    {
+        lidClosed = !open;
+        if (open) Resume();
+        else
+        {
+            CancelCheck();
+            StopProximityWatcher();
+        }
     }
 
     private void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
     {
-        if (e.Mode != PowerModes.Resume || disposed) return;
-        _ = Task.Run(async () =>
+        if (e.Mode == PowerModes.Resume) invokeUi(Resume);
+        else if (e.Mode == PowerModes.Suspend) invokeUi(() =>
         {
-            try
-            {
-                await Task.Delay(2500, lifetime.Token);
-                await StartProximityWatcherAsync();
-                await TriggerCheckAsync(proximityOverride: true);
-            }
-            catch (OperationCanceledException) { }
+            suspended = true;
+            CancelCheck();
+            StopProximityWatcher();
         });
     }
 
-    private void OnNetworkAddressChanged(object? sender, EventArgs e)
+    private void Resume()
     {
-        if (disposed) return;
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                await Task.Delay(1200, lifetime.Token);
-                await TriggerCheckAsync(proximityOverride: false);
-            }
-            catch (OperationCanceledException) { }
-        });
+        suspended = false;
+        _ = StartProximityWatcherAsync();
+        RequestCheck(waking: true);
     }
 
-    internal async Task TriggerCheckAsync(bool proximityOverride)
+    private void OnNetworkAddressChanged(object? sender, EventArgs e) =>
+        invokeUi(() => RequestCheck(delayMs: 250));
+
+    private void OnNetworkStatusChanged(object sender) => invokeUi(() =>
     {
-        if (disposed || lifetime.IsCancellationRequested) return;
-        if (!await checkGate.WaitAsync(0, lifetime.Token)) return;
+        // NCSI can change from Internet to local-only without an address change.
+        if (Mode == AutoConnectMode.Offline) RequestCheck(delayMs: 250);
+    });
+
+    private void CancelCheck()
+    {
+        var previous = pending;
+        pending = null;
+        recheck = wakePending = false;
+        previous?.Cancel();
+    }
+
+    private void RequestCheck(bool waking = false, bool proximity = false, int delayMs = 0)
+    {
+        if (!started || disposed || suspended || lidClosed || hasActiveSession() || policy.Paused ||
+            Mode == AutoConnectMode.Off) return;
+        if (pending is not null)
+        {
+            recheck = true;
+            wakePending |= waking;
+            return;
+        }
+        if (waking) delayMs = Math.Max(delayMs, policy.RemainingRetryMs(Environment.TickCount64));
+        pending = new CancellationTokenSource();
+        _ = CheckAsync(pending, waking, proximity, delayMs);
+    }
+
+    private async Task CheckAsync(CancellationTokenSource check, bool waking, bool proximity, int delayMs)
+    {
+        var token = check.Token;
+        bool CanStart() => !token.IsCancellationRequested && policy.CanAutoConnect(canUseSavedPhone(),
+            grantReady(), hasActiveSession(), Environment.TickCount64, proximity || waking);
         try
         {
-            if (needsUnboundDiscovery())
+            long due = Environment.TickCount64 + delayMs;
+            while (delayMs > 0)
             {
-                await DiscoverUnboundCandidateAsync(lifetime.Token);
+                await Task.Delay(delayMs, token);
+                delayMs = (int)(due - Environment.TickCount64);
+            }
+            if (Mode == AutoConnectMode.SameAccount && needsUnboundDiscovery())
+            {
+                await DiscoverUnboundCandidateAsync(token);
                 return;
             }
-            if (!policy.CanAutoConnect(canUseSavedPhone(), grantReady(), hasActiveSession(),
-                Environment.TickCount64, proximityOverride))
-                return;
-
-            using var accountLimit = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-            accountLimit.CancelAfter(TimeSpan.FromSeconds(10));
-            using var hms = await AccountSession.OpenAsync(accountLimit.Token);
-            if (!hms.IsValidNonAnonymous) return;
-
-            if (!TryPrepareExpectedAccountProof(hms, out ulong targetAddress, out bool alreadyVerifiedPeer))
-                return;
-
-            // If this paired phone has not yet been cryptographically verified as same-account
-            // (e.g., upgraded from 0.1.23), Engine enforces --require-account-proof on SoftBus NodeInfo
-            // before Wi-Fi Direct or mobile sharing so it works even while the phone screen is locked.
-            if (!alreadyVerifiedPeer && !proximityOverride)
+            if (!CanStart()) return;
+            bool requireProof = Mode == AutoConnectMode.SameAccount;
+            if (requireProof)
             {
-                // Best-effort quick BLE watch (up to 1.5s) to refresh link if phone is unlocked;
-                // never blocks locked phones because SoftBus NodeInfo enforces the full 256-bit account hash.
-                try
-                {
-                    using var quick = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-                    quick.CancelAfter(TimeSpan.FromMilliseconds(1500));
-                    await AccountScan.WatchAsync(TimeSpan.FromMilliseconds(1200), null,
-                        invitePairedPhones: true, quick.Token, stopWhen: m => m.IsPairedPhone(targetAddress));
-                }
-                catch (Exception) { }
+                if (!await PrepareAccountAsync(waking || proximity, token)) return;
             }
+            else if (!await OfflineCheck.ConfirmAsync(waking, WindowsUplink.ReadAsync, token)) return;
 
-            if (!policy.CanAutoConnect(canUseSavedPhone(), grantReady(), hasActiveSession(),
-                Environment.TickCount64, proximityOverride))
-                return;
-
+            // Remain on the UI thread from the last guard through session creation.
+            if (!CanStart()) return;
             policy.RecordAttempt(Environment.TickCount64);
-            invokeUi(() => startAutoSharing(true));
+            startAutoSharing(requireProof);
         }
-        catch (Exception) { }
-        finally { checkGate.Release(); }
+        catch (Exception) { } // Background discovery must not interrupt the user.
+        finally
+        {
+            check.Dispose();
+            if (pending == check)
+            {
+                pending = null;
+                bool again = recheck, wake = wakePending;
+                recheck = wakePending = false;
+                if (again) RequestCheck(waking: wake);
+            }
+        }
+    }
+
+    private static async Task<bool> PrepareAccountAsync(bool skipScan, CancellationToken token)
+    {
+        using var accountLimit = CancellationTokenSource.CreateLinkedTokenSource(token);
+        accountLimit.CancelAfter(TimeSpan.FromSeconds(10));
+        using var hms = await AccountSession.OpenAsync(accountLimit.Token);
+        if (!hms.IsValidNonAnonymous || !TryPrepareExpectedAccountProof(hms, out ulong targetAddress, out bool verified))
+            return false;
+
+        // A locked phone need not advertise. The engine always checks the
+        // account proof for this mode, even when we skip the optional BLE scan.
+        if (!verified && !skipScan)
+        {
+            try
+            {
+                using var quick = CancellationTokenSource.CreateLinkedTokenSource(token);
+                quick.CancelAfter(TimeSpan.FromMilliseconds(1500));
+                await AccountScan.WatchAsync(TimeSpan.FromMilliseconds(1200), null,
+                    invitePairedPhones: true, quick.Token, stopWhen: m => m.IsPairedPhone(targetAddress));
+            }
+            catch (Exception) { }
+        }
+        return !token.IsCancellationRequested;
     }
 
     private static bool TryPrepareExpectedAccountProof(AccountSession hms, out ulong targetAddress, out bool alreadyVerifiedPeer)
@@ -279,7 +334,8 @@ internal sealed class SameAccountCoordinator : IDisposable
 
     private async Task StartProximityWatcherAsync()
     {
-        if (disposed || lifetime.IsCancellationRequested || !policy.AutoConnectEnabled || hasActiveSession()) return;
+        if (!started || disposed || suspended || lidClosed || policy.Paused ||
+            Mode != AutoConnectMode.SameAccount || hasActiveSession()) return;
         try
         {
             if (!File.Exists(ProductStorage.TargetFile)) return;
@@ -291,7 +347,8 @@ internal sealed class SameAccountCoordinator : IDisposable
             if (radio is null) return;
             lock (watcherGate)
             {
-                if (disposed) return;
+                if (disposed || suspended || lidClosed || policy.Paused ||
+                    Mode != AutoConnectMode.SameAccount || hasActiveSession()) return;
                 watchedLeAddresses = new HashSet<ulong>(leAddresses);
                 if (proximityWatcher is not null) return;
                 var watcher = new BluetoothLEAdvertisementWatcher
@@ -320,9 +377,10 @@ internal sealed class SameAccountCoordinator : IDisposable
         long prev = Volatile.Read(ref lastProximityTriggerMs);
         if (now - prev < 5000) return;
         if (Interlocked.CompareExchange(ref lastProximityTriggerMs, now, prev) != prev) return;
-        if (!policy.CanAutoConnect(canUseSavedPhone(), grantReady(), hasActiveSession(), now, proximityOverride: knownPeer))
-            return;
-        _ = TriggerCheckAsync(proximityOverride: knownPeer);
+        invokeUi(() =>
+        {
+            if (Mode == AutoConnectMode.SameAccount) RequestCheck(proximity: knownPeer);
+        });
     }
 
     private void StopProximityWatcher()
@@ -346,9 +404,11 @@ internal sealed class SameAccountCoordinator : IDisposable
         disposed = true;
         SystemEvents.PowerModeChanged -= OnPowerModeChanged;
         NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged;
+        try { NetworkInformation.NetworkStatusChanged -= OnNetworkStatusChanged; }
+        catch (System.Runtime.InteropServices.COMException) { }
+        CancelCheck();
         lifetime.Cancel();
         StopProximityWatcher();
-        checkGate.Dispose();
         lifetime.Dispose();
     }
 }

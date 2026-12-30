@@ -16,7 +16,9 @@
     <Compile Include="../../src/Desktop/PhoneSignal.cs" />
     <Compile Include="../../src/Desktop/SignalFrame.cs" />
     <Compile Include="../../src/Desktop/TrustStatus.cs" />
-    <Compile Include="../../src/Desktop/SameAccountPolicy.cs" />
+    <Compile Include="../../src/Desktop/AutoConnectPolicy.cs" />
+    <Compile Include="../../src/Desktop/CommShareSettings.cs" />
+    <Compile Include="../../src/Desktop/OfflineCheck.cs" />
     <Compile Include="../../src/Desktop/PairingAttempt.cs" />
     <Compile Include="../../src/Identity/IndependentIdentityStore.cs" />
     <Compile Include="../../src/Identity/IndependentBindingStore.cs" />

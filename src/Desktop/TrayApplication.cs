@@ -5,7 +5,7 @@ internal sealed class TrayApplication : ApplicationContext
     private readonly SharingWindow popup;
     private readonly ShellIndicator network = new();
     private readonly QuickTileChannel tile;
-    private readonly SameAccountCoordinator sameAccount;
+    private readonly AutoConnectCoordinator autoConnect;
     private readonly Dictionary<(bool Light, int Bars, string? Radio), Icon> icons = new();
     private SignalFrame frame;
     private bool light = LightTaskbar();
@@ -31,8 +31,8 @@ internal sealed class TrayApplication : ApplicationContext
         tray = new NotifyIcon { Icon = GetIcon(), Text = "通信共享  未连接", Visible = true };
         popup = new SharingWindow();
         tile = new QuickTileChannel(() => popup.QuickTileState, TileRequested);
-        sameAccount = new SameAccountCoordinator(
-            CommShareSettings.AutoConnectSameAccount,
+        autoConnect = new AutoConnectCoordinator(
+            CommShareSettings.ConnectionMode,
             canUseSavedPhone: () => popup.CanUseSavedPhone,
             grantReady: () => popup.IsGrantReady,
             hasActiveSession: () => popup.IsSessionActive,
@@ -47,15 +47,23 @@ internal sealed class TrayApplication : ApplicationContext
                     catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException) { }
                 }
             });
-        popup.SessionReady += sameAccount.NotifyConnected;
-        popup.SessionEnded += sameAccount.NotifySessionEnd;
-        popup.ManualStopRequested += sameAccount.NotifyManualStop;
-        popup.ManualStartRequested += sameAccount.NotifyManualStart;
-        popup.PairingCompleted += sameAccount.NotifyPairingCompleted;
+        popup.SessionReady += autoConnect.NotifyConnected;
+        popup.SessionEnded += autoConnect.NotifySessionEnd;
+        popup.ManualStopRequested += autoConnect.NotifyManualStop;
+        popup.ManualStartRequested += autoConnect.NotifyManualStart;
+        popup.PairingCompleted += autoConnect.NotifyPairingCompleted;
+        popup.LidChanged += autoConnect.NotifyLidChanged;
+        popup.CheckNetworkBeforeRetry = autoConnect.Mode == AutoConnectMode.Offline;
         var menu = new ContextMenuStrip { ShowImageMargin = false, ShowCheckMargin = true, Padding = new Padding(6) };
         menu.Items.Add("通信共享", null, (_, _) => ShowPopup());
+        var offline = new ToolStripMenuItem("无网时连接已配对手机")
+        {
+            ToolTipText = "开盖、唤醒或断网时自动连接，可能使用手机流量。与同账号自动连接二选一。"
+        };
+        offline.Click += async (_, _) => await ToggleModeAsync(AutoConnectMode.Offline);
+        menu.Items.Add(offline);
         var autoAccount = new ToolStripMenuItem("同账号自动连接");
-        autoAccount.Click += (_, _) => sameAccount.SetAutoConnectEnabled(!sameAccount.AutoConnectEnabled);
+        autoAccount.Click += async (_, _) => await ToggleModeAsync(AutoConnectMode.SameAccount);
         menu.Items.Add(autoAccount);
         var login = new ToolStripMenuItem("登录后自动连接");
         login.Click += (_, _) =>
@@ -77,7 +85,10 @@ internal sealed class TrayApplication : ApplicationContext
         PopupControls.ApplyWindowFrame(menu, PopupTheme.Current, smallCorners: true);
         menu.Opening += (_, _) =>
         {
-            autoAccount.Checked = sameAccount.AutoConnectEnabled;
+            offline.Checked = autoConnect.Mode == AutoConnectMode.Offline;
+            offline.Enabled = offline.Checked || popup.CanUseSavedPhone;
+            autoAccount.Checked = autoConnect.Mode == AutoConnectMode.SameAccount;
+            login.Text = offline.Checked ? "登录后自动启动" : "登录后自动连接";
             login.Checked = LoginConnection.Enabled;
             login.Enabled = login.Checked || popup.CanUseSavedPhone;
             ApplyTheme();
@@ -108,6 +119,23 @@ internal sealed class TrayApplication : ApplicationContext
         Application.Idle += PrepareOnLaunch;
     }
 
+    private async Task ToggleModeAsync(AutoConnectMode mode)
+    {
+        if (autoConnect.Mode == mode) mode = AutoConnectMode.Off;
+        if (!CommShareSettings.TrySetMode(mode))
+        {
+            tray.ShowBalloonTip(3000, "通信共享", "无法保存自动连接设置", ToolTipIcon.Warning);
+            return;
+        }
+        popup.CheckNetworkBeforeRetry = mode == AutoConnectMode.Offline;
+        autoConnect.SetMode(mode);
+        if (mode == AutoConnectMode.Offline && popup.CanUseSavedPhone && !popup.IsGrantReady)
+        {
+            await popup.PrepareSharingAsync();
+            if (popup.IsGrantReady) autoConnect.NotifyGrantReady();
+        }
+    }
+
     private async void PrepareOnLaunch(object? sender, EventArgs args)
     {
         Application.Idle -= PrepareOnLaunch;
@@ -115,12 +143,12 @@ internal sealed class TrayApplication : ApplicationContext
         if (!connectAtLogin) ShowPopup();
         if (popup.CanUseSavedPhone && NpcapSetup.Installed)
         {
-            if (connectAtLogin) await popup.ConnectSavedPhoneAsync();
+            if (connectAtLogin && autoConnect.Mode != AutoConnectMode.Offline) await popup.ConnectSavedPhoneAsync();
             else await popup.PrepareSharingAsync();
         }
         else if (connectAtLogin && !NpcapSetup.Installed)
             tray.ShowBalloonTip(5000, "通信共享", "请打开通信共享面板安装 Npcap。", ToolTipIcon.Info);
-        sameAccount.Start();
+        autoConnect.Start();
     }
 
     private async void TileRequested(bool start)
@@ -182,7 +210,7 @@ internal sealed class TrayApplication : ApplicationContext
         tray.Visible = false;
         tray.ContextMenuStrip?.Dispose();
         tray.Dispose();
-        sameAccount.Dispose();
+        autoConnect.Dispose();
         tile.Dispose();
         network.Dispose();
         popup.Dispose();

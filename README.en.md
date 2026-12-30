@@ -20,6 +20,14 @@ Your Huawei phone must support 通信共享 (communication sharing). You’ll ne
 
 If you’ll be offline when you first use CommShare, install [Npcap](https://npcap.com/#download) ahead of time. Connecting and checking for internet access can use mobile data.
 
+## Connect when you open the lid
+
+After pairing, right-click the signal icon in the tray and select **无网时连接已配对手机** (Connect to the paired phone when offline). To keep CommShare available after a restart, also select **登录后自动启动** (Start at sign-in). Approve any Windows administrator prompt with your current account.
+
+Leave CommShare running in the tray. When you open the lid, wake the PC or lose connectivity, CommShare gives Windows a moment to reconnect to Wi-Fi. If you’re still offline, it connects to the paired phone in the background. This mode works without a Huawei account and replaces **同账号自动连接** (Same account).
+
+**停止共享** (Stop sharing) and **取消连接** (Cancel connection) pause automatic connections for this run. Click **开始共享** (Start sharing) to resume.
+
 ## Switch networks
 
 By default, CommShare prefers Wi-Fi. If the panel says **使用 Wi-Fi** (Using Wi-Fi), your phone is connected and on standby. CommShare tries to switch to your phone if Wi-Fi loses internet access.

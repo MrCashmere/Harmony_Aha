@@ -14,7 +14,7 @@ Sharing requires the [Npcap driver](https://npcap.com/#download). If it’s alre
 
 No. CommShare keeps the pairing under your Windows account. Right-click the signal icon in the system tray, select **退出** (Exit), then replace the old EXE and open the new one.
 
-**登录后自动连接** (Connect at sign-in) saves the full path to the EXE. If you use this option, re-enable it in the tray menu after moving or renaming the file.
+**登录后自动连接** (Connect at sign-in, shown as **登录后自动启动** in offline mode) saves the full path to the EXE. Re-enable it in the tray menu after moving or renaming the file.
 
 ### Windows says the publisher is unknown
 
@@ -34,12 +34,20 @@ The first time you connect, Windows prompts you when you click **开始共享** 
 
 ### Do I need a Huawei account?
 
-You can pair over Bluetooth without signing in. Right-click the tray icon to change either of these settings.
+You can pair over Bluetooth without signing in. Right-click the tray icon to choose one automatic connection mode.
 
 | Tray menu item | When it connects |
 | --- | --- |
 | 同账号自动连接 (Same account) | On by default. CommShare tries to connect to a nearby paired phone if the PC has a compatible version of HMS Core and both devices use the same Huawei account. |
-| 登录后自动连接 (Connect at sign-in) | Off by default. Enable it after pairing to launch CommShare at Windows sign-in and try to connect to the last paired phone. |
+| 无网时连接已配对手机 (Connect when offline) | Off by default. Checks for internet access on startup, lid open, resume and network changes. Connects to the paired phone without requiring a Huawei account. |
+
+**登录后自动连接** (Connect at sign-in) is a separate startup option, off by default. It launches CommShare at Windows sign-in and tries to connect to the last paired phone. In offline mode, it appears as **登录后自动启动** (Start at sign-in) and checks connectivity first.
+
+### Why is there a delay after I open the lid?
+
+Keep Bluetooth and Wi-Fi on and leave CommShare running in the tray with administrator approval. CommShare waits about 0.8 seconds to confirm a disconnection. If Windows is joining Wi-Fi or reports local access only, it allows about four more seconds for recovery. Phone verification and link setup take additional time.
+
+CommShare checks Windows network status without scanning for hotspots. It waits if Wi-Fi is online, a wired default route exists or the default network status is unclear. Click **开始共享** (Start sharing) to connect manually.
 
 Clicking **停止共享** (Stop sharing) pauses automatic reconnection. Click **开始共享** (Start sharing) to reconnect.
 

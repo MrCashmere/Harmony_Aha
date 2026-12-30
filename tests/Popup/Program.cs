@@ -134,6 +134,11 @@ internal static class PopupChecks
             using var popup = new SharingWindow();
             const int ExtendedStyle = -20, NoActivate = 0x08000000;
             SetWindowLong(popup.Handle, ExtendedStyle, GetWindowLong(popup.Handle, ExtendedStyle) | NoActivate);
+            if (args is ["--check-wake"])
+            {
+                WakeChecks.Run(popup);
+                return;
+            }
             popup.ConnectSavedPhoneAsync().GetAwaiter().GetResult();
             foreach (var theme in new[] { PopupTheme.Dark, PopupTheme.Light })
             {
