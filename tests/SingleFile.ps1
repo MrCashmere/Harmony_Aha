@@ -39,12 +39,32 @@ try {
     $roots = @(Get-ChildItem -LiteralPath (Join-Path $cache.FullName 'CommShare/runtime') -Directory)
     if ($roots.Count -ne 1 -or $roots[0].Name -notmatch '^[0-9A-F]{24}$') { throw 'Expected one isolated build cache.' }
     $app = $roots[0].FullName
-    if (Test-Path -LiteralPath (Join-Path $app 'QuickSettings')) {
-        throw 'Unexpected legacy Quick Settings extension in the portable build.'
-    }
     $manifest = Get-Content -LiteralPath (Join-Path $app 'Prepare.ps1') -Raw
-    if ($manifest -match 'QuickSettings|Start-MobileDataTile') { throw 'Unexpected tile startup in the preparation script.' }
-    $entries = [regex]::Matches($manifest, ",@\('([\w.-]+)','([0-9A-F]{64})'\)")
+    $tileRoot = Join-Path $app 'QuickSettings'
+    $tileEntries = [regex]::Matches($manifest, ",@\('((?:runtime/[\w.+/-]+)|Manage-Shell\.ps1|runtime-manifest\.json)','([0-9A-F]{64})'\)")
+    if (Test-Path -LiteralPath $tileRoot) {
+        $tile = Get-Content -LiteralPath (Join-Path $tileRoot 'runtime-manifest.json') -Raw | ConvertFrom-Json
+        if ($tile.surface -ne 'PaginatedGridView' -or $tile.protocol -ne 2 -or !$tile.commShareTileOnly -or
+            !$tile.initialModDisabled -or $tileEntries.Count -ne ($tile.files.Count + 2)) {
+            throw 'Unexpected or incomplete Quick Settings package.'
+        }
+        foreach ($entry in $tileEntries) {
+            $path = Join-Path $tileRoot $entry.Groups[1].Value
+            if ((Get-FileHash -LiteralPath $path).Hash -ne $entry.Groups[2].Value) { throw "Hash mismatch: $path" }
+        }
+        $cfg = Get-Content -LiteralPath (Join-Path $tileRoot 'runtime/Data/Engine/Mods/honor-companion-control-center.ini') -Raw
+        if ($cfg -notmatch '(?m)^Disabled=1\r?$' -or $cfg -notmatch '(?m)^Include=ShellHost\.exe\r?$') {
+            throw 'Unsafe default shell configuration.'
+        }
+        $ini = Get-Content -LiteralPath (Join-Path $tileRoot 'runtime/Data/Engine/settings.ini')
+        if ($ini[0] -cne '[Settings]') { throw 'Unexpected tile runtime section.' }
+        $scope = ConvertFrom-StringData (($ini | Select-Object -Skip 1) -join "`n")
+        if ($scope.Exclude -cne '*' -or $scope.Include -cne 'ShellHost.exe') {
+            throw 'Tile runtime was not restricted to the Quick Settings host.'
+        }
+        Write-Output "Verified $($tileEntries.Count) files in the gated native tile package."
+    } elseif ($tileEntries.Count) { throw 'Quick Settings payload missing.' }
+    $entries = [regex]::Matches($manifest.Split('$tileFiles =')[0], ",@\('([\w.-]+)','([0-9A-F]{64})'\)")
     if (!$entries.Count -or $manifest.Contains('PUBLISH_')) { throw 'Incomplete engine manifest.' }
     foreach ($entry in $entries) {
         $path = Join-Path $app $entry.Groups[1].Value

@@ -298,6 +298,11 @@ internal static partial class PopupChecks
             }
             const int ExtendedStyle = -20, NoActivate = 0x08000000;
             SetWindowLong(popup.Handle, ExtendedStyle, GetWindowLong(popup.Handle, ExtendedStyle) | NoActivate);
+            if (args is ["--check-tile", var samples])
+            {
+                CheckTile(popup, samples);
+                return;
+            }
             if (args is ["--check-session"])
             {
                 CheckSession(popup);

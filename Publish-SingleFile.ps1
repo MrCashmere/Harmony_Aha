@@ -2,6 +2,7 @@
 param(
     [Parameter(Mandatory)][string]$WintunDll,
     [string]$Dotnet = 'dotnet',
+    [string]$QuickSettingsDirectory,
     [string]$OutputDirectory = (Join-Path $PSScriptRoot 'out/single-file')
 )
 
@@ -23,7 +24,7 @@ if (([xml](Get-Content -LiteralPath $manifest -Raw)).assembly.assemblyIdentity.v
 $stage = [IO.Directory]::CreateTempSubdirectory('cs-')
 try {
     $payload = Join-Path $stage.FullName 'app'
-    & (Join-Path $PSScriptRoot 'Publish.ps1') -WintunDll $WintunDll -Dotnet $Dotnet -NoSymbols -OutputDirectory $payload
+    & (Join-Path $PSScriptRoot 'Publish.ps1') -WintunDll $WintunDll -Dotnet $Dotnet -NoSymbols -OutputDirectory $payload -QuickSettingsDirectory $QuickSettingsDirectory
     $files = Get-ChildItem -LiteralPath $payload -Recurse -File | Sort-Object FullName
     foreach ($required in 'CommShare.exe','HwCommShare.Independent.exe','WindowsSharingRuntime.exe',
         'dotnet.exe','HmsDiscovery.dll','wintun.dll','Prepare.ps1','notices/Wintun-LICENSE.txt') {
@@ -31,7 +32,8 @@ try {
     }
     $rows = foreach ($file in $files) {
         $path = [IO.Path]::GetRelativePath($payload, $file.FullName).Replace('\', '/')
-        $allowed = $path -match '^(?:CommShare|HwCommShare\.Independent|WindowsSharingRuntime|dotnet)\.exe$' -or
+        $allowed = ($QuickSettingsDirectory -and $path.StartsWith('QuickSettings/')) -or
+            $path -match '^(?:CommShare|HwCommShare\.Independent|WindowsSharingRuntime|dotnet)\.exe$' -or
             $path -match '^(?:CommShare|HwCommShare\.Independent|WindowsSharingRuntime|HmsDiscovery)\.(?:deps|runtimeconfig)\.json$' -or
             $path -match '^(?:Microsoft|System)(?:\.[\w.-]+)?\.dll$' -or
             $path -match '^(?:Accessibility|BouncyCastle\.Cryptography|clretwrc|clrgc|clrgcexp|clrjit|CommShare|CommShare\.RawIp|coreclr|CryptoCandidate|HmsDiscovery|hostfxr|hostpolicy|HwCommShare\.Independent|mscorrc|msquic|WindowsSharingRuntime|WinRT\.Runtime|wintun|WiseDevice)\.dll$' -or

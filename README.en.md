@@ -44,6 +44,16 @@ Hover over the tray icon to see **通信共享已连接** (Connected) or **通�
 
 Right-click the tray icon to see the session total, uploads and downloads. Only payload bytes sent over the phone link count toward these totals. Your carrier may meter data differently. The last session’s totals remain available until you start another connection or exit the app.
 
+## Mobile data in Win+A
+
+Builds with the Quick Settings component add **移动数据** (Mobile data) to the Wi-Fi and Bluetooth grid. It starts in the third position. Drag it to move it. Blue indicates that traffic is using the phone. **待命** (Standby) means sharing is connected while the PC uses another network.
+
+- Click the left side to use the phone. Click again to return to available Wi-Fi and keep sharing on standby. If Wi-Fi is unavailable, sharing stops.
+- Click the arrow to view the phone, session totals, uploads and downloads, or to select automatic routing, Wi-Fi or mobile data. Click **停止共享** to disconnect.
+- Pairing and driver setup stay in the desktop app.
+
+This optional feature uses a bundled Windhawk 1.7.3 extension for the Windows Quick Settings UI. Only matching Windows 11 x64 files from builds 26320.10022, 26320.10137 and 26320.10270 are eligible. First use may require Microsoft debug symbols. After an OS update, if another Windhawk instance is running, or if loading fails, use the tray instead. The extension unloads on exit. Set `COMMSHARE_NO_TILE=1` before launch to use the tray alone.
+
 ---
 
 [Report an issue](https://github.com/flypigJ/commshare/issues) · [Build from source](https://github.com/flypigJ/commshare/blob/main/docs/BUILD.en.md) · [Third-party notices and icons](notices/)

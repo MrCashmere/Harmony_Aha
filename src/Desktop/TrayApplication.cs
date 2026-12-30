@@ -4,6 +4,7 @@ internal sealed class TrayApplication : ApplicationContext
 {
     private readonly SharingWindow popup;
     private readonly ShellIndicator network = new();
+    private readonly TileChannel? tile;
     private readonly AutoConnectCoordinator autoConnect;
     private readonly Icon appIcon = SignalArtwork.TrayIcon(SystemInformation.SmallIconSize);
     private readonly NotifyIcon tray;
@@ -96,9 +97,22 @@ internal sealed class TrayApplication : ApplicationContext
             string text = status.TrayText;
             if (tray.Text != text) tray.Text = text;
         };
+        if (File.Exists(Path.Combine(AppContext.BaseDirectory, "QuickSettings", "runtime-manifest.json")))
+        {
+            tile = new TileChannel(() => popup.Tile, OnTileCommand);
+            _ = tile.RunAsync();
+        }
         popup.ReadyToExit += ExitThread;
         Microsoft.Win32.SystemEvents.UserPreferenceChanged += ThemeChanged;
         Application.Idle += PrepareOnLaunch;
+    }
+
+    private async void OnTileCommand(TileCommand command)
+    {
+        if (popup.IsDisposed || popup.OwnsDialog) return;
+        if (command == TileCommand.Open) { await ShowPopupAsync(); return; }
+        if (command == TileCommand.Enable && !NpcapSetup.Installed) await ShowPopupAsync();
+        await popup.ApplyTileCommandAsync(command);
     }
 
     private async Task ToggleModeAsync(AutoConnectMode mode)
@@ -187,6 +201,7 @@ internal sealed class TrayApplication : ApplicationContext
         menu.Dispose();
         tray.Dispose();
         autoConnect.Dispose();
+        tile?.Dispose();
         network.Dispose();
         popup.Dispose();
         appIcon.Dispose();

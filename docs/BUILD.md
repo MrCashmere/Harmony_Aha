@@ -23,6 +23,20 @@ $wintun = 'C:\deps\wintun\bin\amd64\wintun.dll'
 .\Publish.ps1 -WintunDll $wintun
 ```
 
+## 可选的 Win+A 磁贴
+
+普通构建只含托盘。带磁贴的构建还需要 OpenMagicHub 工程中的 Shell 适配器和原版 Windhawk 1.7.3 离线工具链。用 `-ShellRoot` 指向包含 `scripts/prepare-shell-runtime.ps1`、`scripts/build-shell-engine-host.ps1` 和 `src/hardware/Shell` 的工程根目录。准备工具链时在 `analysis/implementation/shell/downloads` 放入官方离线包、对应的源代码压缩包和 LICENSE，按适配器脚本的文件名和校验值核对。该外部适配器不随本仓库提供。
+
+```powershell
+.\Build-QuickSettings.ps1 -ShellRoot .. -OutputDirectory .\out\QuickSettings
+.\Publish-SingleFile.ps1 -WintunDll $wintun -QuickSettingsDirectory .\out\QuickSettings -OutputDirectory .\out\with-tile
+.\tests\SingleFile.ps1 -Exe .\out\with-tile\CommShare.exe
+```
+
+打包过程校验组件清单，不启动系统扩展。用户启动时，原有的授权流程会检查系统版本和两个系统文件的摘要。桌面端只接受同一 Windows 用户、同一会话的系统 ShellHost 请求，执行操作时还会检查前台快速设置窗口。未知版本、符号不匹配或其他 Windhawk 实例占用时使用托盘。
+
+运行 `./tests/QuickSettings/Check.ps1 -ManifestTool <Windows SDK 的 mt.exe 路径>` 可生成模拟会话并检查切换、统计、图标、重排和恢复。测试会在独立 XAML 窗口里生成截图，不启动系统扩展或更改网络。
+
 ## 测试
 
 ```powershell

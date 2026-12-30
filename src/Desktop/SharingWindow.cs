@@ -82,6 +82,7 @@ internal sealed class SharingWindow : Form
     private int watcherRefreshQueued;
     private int idleTrimScheduled;
     private SignalFrame trayStatus;
+    internal TileSnapshot Tile { get; private set; }
     private string? notice;
 
     internal event Action<SignalFrame>? TrayStatusChanged;
@@ -339,7 +340,23 @@ internal sealed class SharingWindow : Form
             Run(RefreshState);
     }
 
-    internal async Task ConnectSavedPhoneAsync(bool atLogin = false)
+    internal async Task ApplyTileCommandAsync(TileCommand command)
+    {
+        if (IsDisposed || OwnsDialog || quitWhenStopped) return;
+        switch (command)
+        {
+            case TileCommand.Enable when CanUseSavedPhone && !session.HasValue:
+                if (!NpcapSetup.Installed && (!Visible || !await TryInstallDriverAsync())) return;
+                await ConnectSavedPhoneAsync(preferPhone: true);
+                break;
+            case TileCommand.Stop: Run(StopSharing); break;
+            case TileCommand.Auto when Tile.Ready: SelectOption("auto"); break;
+            case TileCommand.Wifi when Tile.Ready && Tile.Wifi == TileWifi.Online: SelectOption("wifi"); break;
+            case TileCommand.Phone when Tile.Ready: SelectOption("phone"); break;
+        }
+    }
+
+    internal async Task ConnectSavedPhoneAsync(bool atLogin = false, bool preferPhone = false)
     {
         if (!CanUseSavedPhone || session.HasValue || grant.Preparing) return;
         if (!grant.Ready) await PrepareSharingAsync();
@@ -357,6 +374,14 @@ internal sealed class SharingWindow : Form
             return;
         }
         if (atLogin) Run(() => { StartSharing(SharingTrigger.Automatic); RefreshState(); });
+        else if (preferPhone) Run(() =>
+        {
+            notice = null;
+            ManualStartRequested?.Invoke();
+            StartSharing();
+            if (session.HasValue) grant.SetRoutePreference("phone");
+            RefreshState();
+        });
         else Run(PrimaryAction);
     }
 
@@ -905,7 +930,7 @@ internal sealed class SharingWindow : Form
         var activity = Traffic.None;
         string routePreference = "auto";
         string? wifiHint = null;
-        bool mobile = false;
+        bool mobile = false, limitedWifi = false;
         Color statusColor = theme.Muted;
         share.Glyph = confirmingChange ? ActionGlyph.Remove : session.HasValue ? ActionGlyph.Stop :
             pairing is not null ? ActionGlyph.Confirm : needsPairing || !paired ? ActionGlyph.Pair : ActionGlyph.Share;
@@ -980,7 +1005,9 @@ internal sealed class SharingWindow : Form
                     "adapter" => "正在配置网络",
                     _ => reconnecting ? "正在重新连接" : "正在连接"
                 };
-            wifiHint = showRoutes ? Value(status, "selectionReason") switch
+            string? selection = Value(status, "selectionReason");
+            limitedWifi = selection is "wifi-limited" or "checking-wifi" or "wifi-recovering";
+            wifiHint = showRoutes ? selection switch
             {
                 "wifi-recovering" => "正在恢复",
                 "checking-wifi" => "正在检查",
@@ -1031,6 +1058,9 @@ internal sealed class SharingWindow : Form
                 if (option.Route == "wifi") option.Text = wifiHint is null ? "Wi-Fi" : "Wi-Fi " + wifiHint;
             }
         }
+        Tile = TileSnapshot.FromWindow(session.HasValue, preparing || installingDriver || stopping || confirmingChange,
+            paired && !needsPairing && pairing is null, lastWifiConnected, limitedWifi,
+            routePreference, known ? phone.Text : "", notice ?? state.Text, trayStatus, Usage);
         phoneIcon.SetConnectionState(isConnected: showRoutes, isConnecting: session.HasValue && !showRoutes && !stopping);
         radioBadge.UpdateSignal(badge, mobile, activity);
         LayoutSession(session.HasValue);

@@ -422,30 +422,36 @@ internal sealed class RouteOption : RadioButton
         }
         g.TranslateTransform(D(13), middle);
         g.ScaleTransform(DeviceDpi / 96f * .8f, DeviceDpi / 96f * .8f);
+        DrawGlyph(g, Route, color);
+        if (!Checked) return;
+        g.ResetTransform();
+        g.TranslateTransform(Width - D(13), middle);
+        g.ScaleTransform(DeviceDpi / 96f * .8f, DeviceDpi / 96f * .8f);
+        DrawGlyph(g, "check", color, reveal);
+    }
+
+    internal static void DrawGlyph(Graphics g, string glyph, Color color, float reveal = 1)
+    {
         using var pen = new Pen(color, 1.55f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
-        if (Route == "wifi")
+        if (glyph == "wifi")
         {
             foreach (int r in new[] { 6, 10, 14 }) g.DrawArc(pen, -r, 7-r, r*2, r*2, 225, 90);
             using var dot = new SolidBrush(color);
             g.FillEllipse(dot, -1.6f, 5, 3.2f, 3.2f);
         }
-        else if (Route == "auto")
+        else if (glyph == "auto")
         {
             g.DrawArc(pen, -10, -5, 10, 10, 145, 125);
             g.DrawArc(pen, 0, -5, 10, 10, -35, 125);
             g.DrawLines(pen, new Point[] { new(-5,-5), new(7,-5), new(4,-8) });
             g.DrawLines(pen, new Point[] { new(5,5), new(-7,5), new(-4,8) });
         }
-        else
+        else if (glyph == "phone")
         {
             g.DrawLines(pen, new Point[] { new(-3,-8), new(-3,8), new(-7,4) });
             g.DrawLines(pen, new Point[] { new(3,8), new(3,-8), new(7,-4) });
         }
-        if (!Checked) return;
-        g.ResetTransform();
-        g.TranslateTransform(Width - D(13), middle);
-        g.ScaleTransform(DeviceDpi / 96f * .8f, DeviceDpi / 96f * .8f);
-        if (reveal <= .34f)
+        else if (reveal <= .34f)
             g.DrawLine(pen, -7, 0, -7 + 5 * reveal / .34f, 5 * reveal / .34f);
         else
         {

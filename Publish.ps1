@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$WintunDll,
     [string]$Dotnet = 'dotnet',
+    [string]$QuickSettingsDirectory,
     [switch]$NoSymbols,
     [string]$OutputDirectory = (Join-Path $PSScriptRoot 'out/CommShare-win-x64')
 )
@@ -134,6 +135,45 @@ $rows = foreach ($file in (Get-ChildItem -LiteralPath $OutputDirectory -File | W
     "    ,@('$($file.Name)','$((Get-FileHash -LiteralPath $file.FullName).Hash)')"
 }
 $manifest = $rows -join [Environment]::NewLine
+$tileManifest = ''
+if ($QuickSettingsDirectory) {
+    $package = (Resolve-Path -LiteralPath $QuickSettingsDirectory).Path
+    $metadata = Get-Content -LiteralPath (Join-Path $package 'runtime-manifest.json') -Raw | ConvertFrom-Json
+    if ($metadata.commShareTileOnly -ne $true -or $metadata.runtimeVersion -ne '1.7.3' -or
+        $metadata.surface -ne 'PaginatedGridView' -or $metadata.protocol -ne 2 -or
+        !$metadata.initialModDisabled -or !$metadata.supportedShellFingerprints.Count) {
+        throw 'Only a dedicated mobile data tile package can accompany CommShare.'
+    }
+    $tile = Join-Path $OutputDirectory 'QuickSettings'
+    $paths = @('Manage-Shell.ps1','runtime-manifest.json')
+    foreach ($item in $metadata.files) {
+        if ($item.path -notmatch '\A[\w.+-]+(?:/[\w.+-]+)*\z' -or $item.path -match '(^|/)\.{1,2}(/|$)') {
+            throw 'Invalid file path in quick settings package.'
+        }
+        $relative = 'runtime/' + $item.path
+        if ((Get-FileHash -LiteralPath (Join-Path $package $relative)).Hash -ne $item.sha256) {
+            throw "Quick settings file did not match the build manifest: $relative"
+        }
+        $paths += $relative
+    }
+    foreach ($required in @('runtime/Data/Engine/settings.ini','runtime/HardwareSuite.ShellEngine.exe',
+            ('runtime/Data/Engine/Mods/64/'+$metadata.moduleFileName),'runtime/Source/CommShare/CommShare.wh.cpp')) {
+        if ($required -notin $paths) { throw "Missing tile component: $required" }
+    }
+    $scope = Get-Content -LiteralPath (Join-Path $package 'runtime/Data/Engine/settings.ini')
+    $expectedScope = @('[Settings]','Exclude=*','Include=ShellHost.exe','InjectIntoCriticalProcesses=0',
+        'InjectIntoIncompatiblePrograms=0','InjectIntoGames=0')
+    if (($scope -join "`n") -cne ($expectedScope -join "`n")) {
+        throw 'The tile runtime must be restricted to ShellHost.exe.'
+    }
+    $tileRows = foreach ($relative in $paths | Sort-Object -Unique) {
+        $target = Join-Path $tile $relative
+        [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target)) | Out-Null
+        [IO.File]::Copy((Join-Path $package $relative), $target)
+        "    ,@('$relative','$((Get-FileHash -LiteralPath $target).Hash)')"
+    }
+    $tileManifest = $tileRows -join [Environment]::NewLine
+}
 function Get-ShortSha256([string]$Text) {
     $sha = [Security.Cryptography.SHA256]::Create()
     try {
@@ -142,9 +182,10 @@ function Get-ShortSha256([string]$Text) {
     }
     finally { $sha.Dispose() }
 }
+$tileId = Get-ShortSha256 $tileManifest
 $buildId = Get-ShortSha256 $manifest
 $template = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'Prepare.ps1') -Raw
-$rendered = $template.Replace('# PUBLISH_FILE_HASHES',$manifest).Replace('PUBLISH_BUILD_ID',$buildId)
+$rendered = $template.Replace('# PUBLISH_FILE_HASHES',$manifest).Replace('PUBLISH_BUILD_ID',$buildId).Replace('# PUBLISH_TILE_HASHES',$tileManifest).Replace('PUBLISH_TILE_ID',$tileId)
 [IO.File]::WriteAllText((Join-Path $OutputDirectory 'Prepare.ps1'), $rendered, (New-Object Text.UTF8Encoding $true))
 foreach ($doc in 'README.md', 'README.en.md') {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $doc) -Destination $OutputDirectory

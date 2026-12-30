@@ -23,6 +23,20 @@ For debugging, you can build just the folder. Keep everything in `out\CommShare-
 .\Publish.ps1 -WintunDll $wintun
 ```
 
+## Optional Win+A tile
+
+The default build includes the tray. To add a tile, supply the external OpenMagicHub shell adapter and the original Windhawk 1.7.3 offline toolchain. Point `-ShellRoot` to the project containing `scripts/prepare-shell-runtime.ps1`, `scripts/build-shell-engine-host.ps1` and `src/hardware/Shell`. Place the official offline installer, corresponding source zip and LICENSE in that project's `analysis/implementation/shell/downloads` directory using the names and checksums in the preparation script. The adapter is an external build dependency.
+
+```powershell
+.\Build-QuickSettings.ps1 -ShellRoot .. -OutputDirectory .\out\QuickSettings
+.\Publish-SingleFile.ps1 -WintunDll $wintun -QuickSettingsDirectory .\out\QuickSettings -OutputDirectory .\out\with-tile
+.\tests\SingleFile.ps1 -Exe .\out\with-tile\CommShare.exe
+```
+
+Packaging verifies the manifest and leaves the extension disabled. At launch the existing approval flow checks the build and both shell binaries. The desktop accepts requests from the Windows ShellHost in the same account and session and only accepts actions from the foreground Quick Settings panel. Other builds, missing symbols and conflicting Windhawk instances leave the tray available.
+
+Run `./tests/QuickSettings/Check.ps1 -ManifestTool <path-to-Windows-SDK-mt.exe>` to verify routing, counters, artwork, reordering and restoration. This renders an isolated XAML fixture and does not activate the extension or change networks.
+
 ## Run the tests
 
 ```powershell
