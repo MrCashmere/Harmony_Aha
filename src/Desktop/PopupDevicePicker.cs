@@ -3,184 +3,248 @@ using System.Drawing.Drawing2D;
 
 namespace CommShare.Desktop;
 
-internal sealed class DevicePicker : Button
+// Keep the current row next to the tray. Alternatives are ordinary buttons
+// inside the popup, so dismissing a menu cannot replay the opening click.
+internal sealed class DevicePicker : Panel
 {
-    private readonly ContextMenuStrip menu = new() { ShowImageMargin = false, ShowCheckMargin = true };
-    private readonly Font tagFont = new(PopupTheme.Typeface, 7.5f);
+    private const int PageSize = 3;
+    private readonly Bitmap phone = SignalArtwork.LoadGlyph("phone.png");
+    private readonly Font nameFont = new(PopupTheme.Typeface, 9f, FontStyle.Bold);
+    private readonly Font hintFont = new(PopupTheme.Typeface, 8.25f);
+    private readonly PhoneRow current;
     private NearbyDevice[] options = [];
     private string? preferredAddress;
+    private string placeholder = "正在搜索";
     private PopupTheme theme = PopupTheme.Current;
-    private bool hovering;
+    private int page;
+    private bool openAbove = true;
+
     internal NearbyDevice? SelectedItem { get; private set; }
-    internal bool DroppedDown => menu.Visible;
+    internal bool CanExpand => options.Length > 1;
+    internal bool DroppedDown { get; private set; }
+    internal int RowHeight => LogicalToDeviceUnits(44);
+    internal Rectangle ToggleBounds => current.RectangleToScreen(current.ClientRectangle);
     internal event Action? SelectionChanged;
+    internal event Action? ExpansionChanged;
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal bool OpenAbove
+    {
+        get => openAbove;
+        set { if (openAbove != value) { openAbove = value; PerformLayout(); Invalidate(true); } }
+    }
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal PopupTheme Theme
     {
-        set
-        {
-            theme = value;
-            menu.BackColor = value.Card;
-            menu.ForeColor = value.Text;
-            menu.Renderer = new PopupMenuRenderer(value);
-            Invalidate();
-        }
+        set { theme = value; BackColor = value.Canvas; Invalidate(true); }
     }
 
     internal DevicePicker()
     {
-        AccessibleRole = AccessibleRole.ComboBox;
-        AccessibleName = "附近的华为手机";
-        FlatStyle = FlatStyle.Flat;
-        FlatAppearance.BorderSize = 0;
         DoubleBuffered = true;
-        Font = new Font(PopupTheme.Typeface, 9f);
-        Height = LogicalToDeviceUnits(32);
-        Cursor = Cursors.Hand;
-        menu.Closed += (_, _) => Invalidate();
-        menu.Opened += (_, _) =>
-        {
-            PopupControls.ApplyWindowFrame(menu, theme, smallCorners: true);
-            Invalidate();
-        };
+        TabStop = false;
+        AccessibleRole = AccessibleRole.Grouping;
+        AccessibleName = "附近的手机";
+        Height = RowHeight;
+        current = new PhoneRow(this);
+        current.Click += (_, _) => Toggle();
+        Controls.Add(current);
     }
 
-    internal void SetOptions(NearbyDevice[] phones, string placeholder)
+    internal void SetOptions(NearbyDevice[] phones, string hint)
     {
-        if (options.SequenceEqual(phones) && (phones.Length != 0 || Text == placeholder)) return;
+        if (options.SequenceEqual(phones) && placeholder == hint) return;
         options = phones;
-        if (menu.Visible && menu.Items.OfType<Choice>().Any(item => !phones.Contains(item.Phone))) menu.Close();
+        placeholder = hint;
         var selected = phones.FirstOrDefault(p => p.Address == preferredAddress);
         if (selected == null && (phones.Length == 1 || phones.FirstOrDefault()?.AccountCandidate == true))
             selected = phones[0];
-        Enabled = phones.Length > 0;
-        SelectDevice(selected, placeholder);
+        SelectDevice(selected);
+        if (!CanExpand) DroppedDown = false;
+        Rebuild();
     }
 
-    private void SelectDevice(NearbyDevice? device, string placeholder = "请选择手机")
+    private void SelectDevice(NearbyDevice? device)
     {
+        var previous = SelectedItem;
         SelectedItem = device;
         if (device != null) preferredAddress = device.Address;
-        Text = device?.Name ?? placeholder;
-        AccessibleDescription = device?.ToString() ?? placeholder;
-        SelectionChanged?.Invoke();
-        Invalidate();
+        current.Bind(device, placeholder);
+        current.Enabled = current.TabStop = CanExpand;
+        current.AccessibleRole = CanExpand ? AccessibleRole.ComboBox : AccessibleRole.StaticText;
+        if (previous != device) SelectionChanged?.Invoke();
     }
 
-    protected override void OnClick(EventArgs e)
+    internal void Toggle()
     {
-        base.OnClick(e);
-        if (!Enabled || options.Length == 0) return;
-        if (menu.Visible) { menu.Close(); return; }
-        while (menu.Items.Count > 0) menu.Items[0].Dispose();
-        int padding = LogicalToDeviceUnits(4);
-        menu.Padding = new Padding(0, padding, 0, padding);
-        menu.Font = Font;
-        menu.MinimumSize = new Size(Width, 0);
-        menu.MaximumSize = new Size(Width, 0);
-        foreach (var device in options)
+        if (!CanExpand) return;
+        DroppedDown = !DroppedDown;
+        page = 0;
+        current.Focus();
+        Rebuild();
+        ExpansionChanged?.Invoke();
+    }
+
+    internal void Collapse()
+    {
+        if (DroppedDown) Toggle();
+    }
+
+    private void Rebuild()
+    {
+        SuspendLayout();
+        try
         {
-            var item = new Choice(this, device)
+            while (Controls.Count > 1) Controls[Controls.Count - 1].Dispose();
+            if (DroppedDown)
             {
-                Checked = device.Address == SelectedItem?.Address,
-                AutoSize = false, Size = new Size(Width, LogicalToDeviceUnits(33)),
-                AccessibleName = device.ToString()
-            };
-            item.Click += (_, _) =>
-            {
-                if (options.FirstOrDefault(p => p.Address == device.Address) is { } current) SelectDevice(current);
-            };
-            menu.Items.Add(item);
+                var alternatives = options.Where(p => p.Address != SelectedItem?.Address).ToArray();
+                bool paged = alternatives.Length > PageSize;
+                if (page * PageSize >= alternatives.Length) page = 0;
+                foreach (var phone in alternatives.Skip(page * PageSize).Take(PageSize))
+                {
+                    var row = new PhoneRow(this);
+                    row.Bind(phone, "");
+                    row.Click += (_, _) =>
+                    {
+                        if (options.FirstOrDefault(p => p.Address == phone.Address) is not { } selected) return;
+                        SelectDevice(selected);
+                        Collapse();
+                    };
+                    Controls.Add(row);
+                }
+                if (paged)
+                {
+                    var next = new PhoneRow(this) { Text = "更多手机", AccessibleName = "更多手机" };
+                    next.Click += (_, _) =>
+                    {
+                        page++;
+                        current.Focus();
+                        Rebuild();
+                        ExpansionChanged?.Invoke();
+                    };
+                    Controls.Add(next);
+                }
+            }
+            Height = RowHeight * Controls.Count;
+            current.AccessibleDescription = CanExpand
+                ? DroppedDown ? "收起手机列表" : "展开手机列表" : current.Hint;
+            Invalidate(true);
         }
-        menu.Show(this, new Point(0, -padding), ToolStripDropDownDirection.AboveRight);
-        foreach (ToolStripMenuItem item in menu.Items)
-            if (item.Checked) { item.Select(); break; }
+        finally { ResumeLayout(true); }
+    }
+
+    protected override void OnLayout(LayoutEventArgs e)
+    {
+        base.OnLayout(e);
+        for (int i = 0; i < Controls.Count; i++)
+        {
+            int position = openAbove ? Controls.Count - 1 - i : i;
+            Controls[i].Bounds = new Rectangle(0, position * RowHeight, ClientSize.Width, RowHeight);
+        }
+    }
+
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        base.OnVisibleChanged(e);
+        if (!Visible && DroppedDown)
+        {
+            DroppedDown = false;
+            page = 0;
+            Rebuild();
+        }
     }
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
-        if (keyData is Keys.F4 or (Keys.Alt | Keys.Down) or Keys.Down or Keys.Up)
+        if (!CanExpand) return base.ProcessCmdKey(ref msg, keyData);
+        if (keyData is Keys.F4 or (Keys.Alt | Keys.Down) or (Keys.Alt | Keys.Up))
         {
-            PerformClick();
+            Toggle();
+            return true;
+        }
+        if (keyData is Keys.Up or Keys.Down)
+        {
+            bool opening = !DroppedDown;
+            if (opening) Toggle();
+            int index = Controls.Cast<Control>().ToList().FindIndex(c => c.Focused);
+            int step = (keyData == Keys.Up) == openAbove ? 1 : -1;
+            Controls[opening ? 1 : (index + step + Controls.Count) % Controls.Count].Focus();
             return true;
         }
         return base.ProcessCmdKey(ref msg, keyData);
     }
 
-    protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); hovering = true; Invalidate(); }
-    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hovering = false; Invalidate(); }
-    protected override void OnVisibleChanged(EventArgs e)
+    private sealed class PhoneRow : Button
     {
-        base.OnVisibleChanged(e);
-        if (!Visible && menu.Visible) menu.Close();
-    }
+        private readonly DevicePicker picker;
+        private bool hovering;
+        internal string Hint { get; private set; } = "";
 
-    protected override void OnPaint(PaintEventArgs e)
-    {
-        var g = e.Graphics;
-        g.Clear(theme.Canvas);
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        int D(int n) => LogicalToDeviceUnits(n);
-        var rect = new Rectangle(0, 0, Width - 1, Height - 1);
-        var corners = new Size(D(20), D(20));
-        using var fill = new SolidBrush(hovering && Enabled ? UiMotion.Lerp(theme.Card, theme.Tint, .32f) : theme.Card);
-        g.FillRoundedRectangle(fill, rect, corners);
-        bool active = menu.Visible || Focused && ShowFocusCues;
-        using var border = new Pen(active ? theme.Accent : theme.Border, active ? D(1) : 1);
-        g.DrawRoundedRectangle(border, rect, corners);
-        DrawLabel(g, Text, SelectedItem, Width, Height, theme.Text);
-        if (!Enabled) return;
-        int cx = Width - D(16), mid = Height / 2, dy = menu.Visible ? -D(2) : D(2);
-        using var pen = new Pen(active ? theme.Accent : theme.Muted, 1.45f * DeviceDpi / 96f)
-            { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
-        g.DrawLines(pen, new Point[] { new(cx - D(4), mid - dy), new(cx, mid + dy), new(cx + D(4), mid - dy) });
-    }
-
-    private void DrawLabel(Graphics g, string name, NearbyDevice? device, int width, int height, Color ink)
-    {
-        int D(int n) => LogicalToDeviceUnits(n);
-        int x = D(11), mid = height / 2;
-        const TextFormatFlags flags = TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding |
-            TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis;
-        if (device?.AccountCandidate == true)
+        internal PhoneRow(DevicePicker picker)
         {
-            var tag = new Rectangle(x, mid - D(9), D(42), D(18));
-            using var tint = new SolidBrush(theme.Tint);
-            g.FillRoundedRectangle(tint, tag, new Size(D(10), D(10)));
-            TextRenderer.DrawText(g, "同账号", tagFont, tag, theme.Accent, flags | TextFormatFlags.HorizontalCenter);
-            x = tag.Right + D(7);
+            this.picker = picker;
+            FlatStyle = FlatStyle.Flat;
+            FlatAppearance.BorderSize = 0;
+            DoubleBuffered = true;
+            Margin = Padding.Empty;
+            Cursor = Cursors.Hand;
         }
-        TextRenderer.DrawText(g, name, Font, new Rectangle(x, 0, Math.Max(0, width - x - D(30)), height),
-            device == null ? theme.Muted : ink, flags);
-    }
 
-    private sealed class Choice(DevicePicker picker, NearbyDevice device) : ToolStripMenuItem(device.Name)
-    {
-        internal NearbyDevice Phone => device;
+        internal void Bind(NearbyDevice? device, string empty)
+        {
+            Text = device?.Name ?? "附近的手机";
+            Hint = device == null ? empty : device.AccountCandidate ? "同账号手机" : "附近的手机";
+            AccessibleName = Text + "，" + Hint;
+            Invalidate();
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); hovering = true; Invalidate(); }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hovering = false; Invalidate(); }
         protected override void OnPaint(PaintEventArgs e)
         {
+            int D(int n) => LogicalToDeviceUnits(n);
             var g = e.Graphics;
             var theme = picker.theme;
-            int D(int n) => picker.LogicalToDeviceUnits(n);
+            g.Clear(theme.Canvas);
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            if (Selected)
+            bool toggle = this == picker.current && picker.CanExpand;
+            if (picker.CanExpand)
             {
-                using var hover = new SolidBrush(UiMotion.Lerp(theme.Card, theme.Tint, .52f));
-                g.FillRoundedRectangle(hover, new Rectangle(D(4), 0, Width - D(8), Height), new Size(D(14), D(14)));
+                var fill = Focused && ShowFocusCues ? theme.Tint :
+                    hovering ? UiMotion.Lerp(theme.Card, theme.Text, .06f) : theme.Card;
+                using var brush = new SolidBrush(fill);
+                g.FillRoundedRectangle(brush, new Rectangle(0, -Top, Width - 1, picker.Height - 1), new Size(D(20), D(20)));
+                if (Top > 0)
+                {
+                    using var line = new Pen(theme.Border);
+                    g.DrawLine(line, D(41), 0, Width - D(12), 0);
+                }
             }
-            picker.DrawLabel(g, device.Name, device, Width, Height, Checked ? theme.Accent : theme.Text);
-            if (!Checked) return;
-            int x = Width - D(16), y = Height / 2;
-            using var pen = new Pen(theme.Accent, 1.6f * picker.DeviceDpi / 96f)
+            const TextFormatFlags flags = TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding |
+                TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis;
+            if (Hint.Length == 0)
+            {
+                TextRenderer.DrawText(g, Text, picker.hintFont, ClientRectangle, theme.Accent, flags | TextFormatFlags.HorizontalCenter);
+                return;
+            }
+            int left = picker.CanExpand ? D(4) : 0;
+            PhoneAvatar.DrawGlyph(g, picker.phone, new Rectangle(left, (Height - D(32)) / 2, D(32), D(32)), theme.Muted);
+            int x = left + D(36), w = Math.Max(1, Width - x - D(toggle ? 30 : 6));
+            TextRenderer.DrawText(g, Text, picker.nameFont, new Rectangle(x, Height / 2 - D(17), w, D(17)), theme.Text, flags);
+            TextRenderer.DrawText(g, Hint, picker.hintFont, new Rectangle(x, Height / 2 + D(1), w, D(16)), theme.Muted, flags);
+            if (!toggle) return;
+            int cx = Width - D(16), mid = Height / 2, dy = picker.DroppedDown ? -D(2) : D(2);
+            using var pen = new Pen(theme.Muted, 1.4f * DeviceDpi / 96f)
                 { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
-            g.DrawLines(pen, new Point[] { new(x - D(5), y), new(x - D(1), y + D(4)), new(x + D(6), y - D(4)) });
+            g.DrawLines(pen, new Point[] { new(cx - D(4), mid - dy), new(cx, mid + dy), new(cx + D(4), mid - dy) });
         }
     }
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { menu.Dispose(); tagFont.Dispose(); }
+        if (disposing) { phone.Dispose(); nameFont.Dispose(); hintFont.Dispose(); }
         base.Dispose(disposing);
     }
 }

@@ -98,8 +98,9 @@ internal static partial class PopupChecks
             using (var tray = SignalArtwork.TrayIcon(SystemInformation.SmallIconSize))
             using (var image = tray.ToBitmap())
             {
-                var blue = image.GetPixel(image.Width / 2, image.Height / 8);
-                if (blue.B < 175 || blue.B - blue.R < 80)
+                // The white signal now reaches the top-center of the old probe.
+                var blue = image.GetPixel(image.Width / 6, image.Height / 6);
+                if (blue.A < 240 || blue.B < 175 || blue.B - blue.R < 80)
                     throw new Exception("Expected the blue communication sharing tray icon.");
                 image.Save(Path.Combine(outDir, "tray.png"), System.Drawing.Imaging.ImageFormat.Png);
             }
@@ -109,26 +110,40 @@ internal static partial class PopupChecks
                 File.WriteAllText(ProductStorage.TargetFile, "synthetic");
                 File.WriteAllText(ProductStorage.TargetNameFile, "华为 Pura 80 Pro");
                 File.WriteAllText(Path.Combine(captureRoot, "identity.dpapi"), "");
-                File.WriteAllText(Path.Combine(captureRoot, "binding.dpapi"), "");
                 NpcapSetup.Installed = false;
                 using var grant = new SharingGrant();
                 grant.PrepareAsync().GetAwaiter().GetResult();
+                var work = Screen.PrimaryScreen!.WorkingArea;
+                var traySlot = new Rectangle(work.Left + work.Width / 4, work.Bottom, 32, 32);
+                using (var incomplete = new SharingWindow(grant, _ => Task.FromResult(WifiReadiness.Unchanged)))
+                {
+                    incomplete.ApplyTheme(PopupTheme.Dark);
+                    incomplete.FitTo(work, traySlot);
+                    incomplete.ShowAnimated();
+                    Pump(300);
+                    if (!FindButton(incomplete, "重新配对").Visible || !FindButton(incomplete, "更换手机").Visible ||
+                        Descendants(incomplete).Any(c => c.Text == "我的电脑"))
+                        throw new Exception("Unexpected re-pairing actions or header.");
+                    CaptureWindow(incomplete, Path.Combine(outDir, "incomplete.png"));
+                    incomplete.Hide();
+                }
+                File.WriteAllText(Path.Combine(captureRoot, "binding.dpapi"), "");
                 using var popup = new SharingWindow(grant, _ => Task.FromResult(WifiReadiness.Unchanged));
                 popup.ApplyTheme(PopupTheme.Dark);
-                popup.FitTo(Screen.PrimaryScreen!.WorkingArea);
+                popup.FitTo(work, traySlot);
                 popup.ShowAnimated();
                 Pump(280);
                 if (!popup.Visible) throw new Exception("ShowAnimated left SharingWindow hidden.");
-                var computer = Descendants(popup).OfType<Label>().Single(l => l.Text == "我的电脑");
-                if (!computer.Visible || computer.Width < computer.PreferredWidth ||
-                    !popup.ClientRectangle.Contains(popup.RectangleToClient(computer.RectangleToScreen(computer.ClientRectangle))))
-                    throw new Exception("The header must show the computer label completely.");
+                var title = Descendants(popup).OfType<Label>().Single(l => l.Text == "通信共享");
+                if (!title.Visible || title.Width < title.PreferredWidth ||
+                    Descendants(popup).Any(c => c.Text == "我的电脑"))
+                    throw new Exception("The popup header should only contain the title.");
                 var share = FindButton(popup, "开始共享");
                 bool MentionsDriver() => Descendants(popup).Any(c => c.Visible &&
                     c.Text.Contains("Npcap", StringComparison.OrdinalIgnoreCase));
                 var idleBounds = popup.Bounds;
                 if (MentionsDriver() || !share.Visible || !share.Enabled || popup.IsGrantReady ||
-                    popup.Height > popup.LogicalToDeviceUnits(135) ||
+                    popup.Height > popup.LogicalToDeviceUnits(156) ||
                     !Descendants(popup).Any(c => c.Visible && c.Text == "已配对"))
                     throw new Exception("Missing drivers must not add controls or disable Start sharing.");
                 CaptureWindow(popup, Path.Combine(outDir, "popup-driver.png"));
@@ -398,10 +413,11 @@ internal static partial class PopupChecks
         var rect = popup.Bounds;
         rect.Intersect(screen);
         int inset = popup.LogicalToDeviceUnits(10);
-        foreach (int x in new[] { rect.Left + inset, rect.Right - inset })
-        foreach (int y in new[] { rect.Top + inset, rect.Bottom - inset })
+        foreach (int x in new[] { rect.Left + inset, rect.Left + rect.Width / 2, rect.Right - inset })
+        foreach (int y in new[] { rect.Top + inset, rect.Top + rect.Height / 2, rect.Bottom - inset })
             if (GetAncestor(WindowFromPoint(new Point(x, y)), 2) != popup.Handle)
-                throw new InvalidOperationException("The popup must be fully visible before capture.");
+                throw new InvalidOperationException($"The popup must be fully visible before capture of {Path.GetFileName(path)}. " +
+                    $"Point {x}, {y} in {rect} is covered. Popup={popup.Handle}, top window={GetAncestor(WindowFromPoint(new Point(x, y)), 2)}.");
         using var bmp = new Bitmap(rect.Width, rect.Height);
         using (var g = Graphics.FromImage(bmp))
             g.CopyFromScreen(rect.Location, Point.Empty, rect.Size);
@@ -424,8 +440,7 @@ internal static partial class PopupChecks
         var center = new Point(area.Left + area.Width / 2, area.Top + area.Height / 2);
         if (!popup.Bounds.Contains(area) || GetAncestor(WindowFromPoint(center), 2) != popup.Handle)
             throw new Exception("The desktop must fully expose the popup header.");
-        // The header contains the canvas in its margins and the computer icon
-        // and name inside. A blank or unpainted footer must fail even if layout ran.
+        // Verify that the title is painted and the trailing half stays clear.
         using var pixels = new Bitmap(area.Width, area.Height);
         using (var graphics = Graphics.FromImage(pixels))
             graphics.CopyFromScreen(area.Location, Point.Empty, area.Size);
@@ -436,10 +451,12 @@ internal static partial class PopupChecks
             var color = pixels.GetPixel(x, y);
             float difference = Math.Abs(color.GetBrightness() - theme.Canvas.GetBrightness());
             if (difference < .02f) canvas++;
-            if (difference > .32f) text++;
+            if (difference <= .32f) continue;
+            if (x >= pixels.Width / 2) throw new Exception("Unexpected content at the trailing edge of the header.");
+            text++;
         }
         if (canvas < area.Width * area.Height / 2 || text < popup.LogicalToDeviceUnits(30))
-            throw new Exception("Missing popup background or computer details.");
+            throw new Exception("Missing popup background or title.");
     }
 
     [DllImport("user32.dll")] private static extern int GetWindowLong(nint hwnd, int index);

@@ -207,10 +207,9 @@ internal sealed class RadioBadge : Control
     }
 }
 
-internal sealed class DeviceAvatar : Control
+internal sealed class PhoneAvatar : Control
 {
-    private readonly bool isPhone;
-    private readonly Bitmap glyph;
+    private readonly Bitmap glyph = SignalArtwork.LoadGlyph("phone.png");
     private readonly System.Windows.Forms.Timer pulseTimer = new() { Interval = 15 };
     private PopupTheme theme = PopupTheme.Dark;
     private bool connected;
@@ -224,15 +223,13 @@ internal sealed class DeviceAvatar : Control
         set { if (theme != value) { theme = value; Invalidate(); } }
     }
 
-    internal DeviceAvatar(bool phone, int logicalSize)
+    internal PhoneAvatar()
     {
-        isPhone = phone;
-        glyph = SignalArtwork.LoadGlyph(phone ? "phone.png" : "computer.png");
         DoubleBuffered = true;
         TabStop = false;
         Anchor = AnchorStyles.Left;
         Margin = Padding.Empty;
-        Size = LogicalToDeviceUnits(new Size(logicalSize, logicalSize));
+        Size = LogicalToDeviceUnits(new Size(32, 32));
         pulseTimer.Tick += (_, _) =>
         {
             if (!Visible || !connecting) { pulseTimer.Stop(); return; }
@@ -251,7 +248,7 @@ internal sealed class DeviceAvatar : Control
 
     private void SyncPulse()
     {
-        bool shouldRun = isPhone && connecting && Visible && UiMotion.Enabled;
+        bool shouldRun = connecting && Visible && UiMotion.Enabled;
         if (pulseTimer.Enabled == shouldRun) return;
         if (shouldRun) pulse.Restart();
         else pulse.Reset();
@@ -274,37 +271,27 @@ internal sealed class DeviceAvatar : Control
 
         float D(float v) => LogicalToDeviceUnits((int)MathF.Round(v * 10f)) / 10f;
 
-        if (isPhone)
+        DrawGlyph(g, glyph, ClientRectangle, theme.Muted);
+        if (connected || connecting)
         {
-            DrawGlyph(g, ClientRectangle, theme.Muted);
-
-            // Live status indicator dot at bottom-right
-            if (connected || connecting)
-            {
-                float wave = pulse.IsRunning ? (float)(0.5 - 0.5 * Math.Cos(pulse.Elapsed.TotalSeconds * Math.Tau / 1.25)) : 1;
-                float dot = D(5 + 2 * wave);
-                float dx = Width - D(7) - dot / 2;
-                float dy = Height - D(6) - dot / 2;
-                float cutout = D(2.0f);
-                using (var cut = new SolidBrush(backdrop))
-                    g.FillEllipse(cut, dx - cutout, dy - cutout, dot + cutout * 2f, dot + cutout * 2f);
-                using var fill = new SolidBrush(connected ? theme.Success : UiMotion.Lerp(theme.Canvas, theme.Muted, .4f + .6f * wave));
-                g.FillEllipse(fill, dx, dy, dot, dot);
-            }
-        }
-        else
-        {
-            var box = new Rectangle(0, 0, Width - 1, Height - 1);
-            DrawGlyph(g, box, theme.Muted);
+            float wave = pulse.IsRunning ? (float)(0.5 - 0.5 * Math.Cos(pulse.Elapsed.TotalSeconds * Math.Tau / 1.25)) : 1;
+            float dot = D(5 + 2 * wave);
+            float dx = Width - D(7) - dot / 2;
+            float dy = Height - D(6) - dot / 2;
+            float cutout = D(2.0f);
+            using (var cut = new SolidBrush(backdrop))
+                g.FillEllipse(cut, dx - cutout, dy - cutout, dot + cutout * 2f, dot + cutout * 2f);
+            using var fill = new SolidBrush(connected ? theme.Success : UiMotion.Lerp(theme.Canvas, theme.Muted, .4f + .6f * wave));
+            g.FillEllipse(fill, dx, dy, dot, dot);
         }
     }
 
-    private void DrawGlyph(Graphics g, Rectangle box, Color tint)
+    internal static void DrawGlyph(Graphics g, Bitmap glyph, Rectangle box, Color tint)
     {
-        float scale = Math.Min((float)box.Width / glyph.Width, (float)box.Height / glyph.Height) * (isPhone ? 0.86f : 0.90f);
+        float scale = Math.Min((float)box.Width / glyph.Width, (float)box.Height / glyph.Height) * 0.86f;
         int width = (int)MathF.Round(glyph.Width * scale);
         int height = (int)MathF.Round(glyph.Height * scale);
-        var target = new Rectangle((box.Width - width) / 2, (box.Height - height) / 2, width, height);
+        var target = new Rectangle(box.X + (box.Width - width) / 2, box.Y + (box.Height - height) / 2, width, height);
         PopupControls.DrawTinted(g, glyph, target, tint);
     }
 
@@ -447,10 +434,10 @@ internal static class PopupControls
         g.DrawImage(glyph, target, crop.X, crop.Y, crop.Width, crop.Height, GraphicsUnit.Pixel, attributes);
     }
 
-    internal static void ApplyWindowFrame(Control window, PopupTheme theme, bool smallCorners = false)
+    internal static void ApplyWindowFrame(Control window, PopupTheme theme)
     {
         if (!window.IsHandleCreated) return;
-        int corner = smallCorners ? 3 : 2; // DWMWCP_ROUNDSMALL / DWMWCP_ROUND
+        int corner = 2; // DWMWCP_ROUND
         if (DwmSetWindowAttribute(window.Handle, 33, ref corner, sizeof(int)) == 0)
         {
             if (window.Region is not null)
@@ -465,7 +452,7 @@ internal static class PopupControls
             _ = DwmSetWindowAttribute(window.Handle, 34, ref border, sizeof(uint));
             return;
         }
-        Round(window, smallCorners ? 8 : 14);
+        Round(window, 14);
     }
 
     internal static void Round(Control control, int radius)

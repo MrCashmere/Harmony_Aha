@@ -4,7 +4,7 @@ using Microsoft.Win32;
 
 namespace CommShare.Desktop;
 
-internal enum ButtonTone { Primary, Secondary, StopAction, Danger }
+internal enum ActionGlyph { Pair, Confirm, Share, Remove, Stop, Cancel, Switch, Refresh }
 
 internal static class UiMotion
 {
@@ -92,19 +92,20 @@ internal sealed record PopupTheme(
         "AppsUseLightTheme", 1) is 0 ? Dark : Light;
 }
 
-internal sealed class CapsuleButton : Button
+internal sealed class ActionButton : Button
 {
     private readonly System.Windows.Forms.Timer anim = new() { Interval = 16 };
     private bool hovering, pressed;
     private float hoverAnim, pressAnim;
-    private ButtonTone tone = ButtonTone.Primary;
+    internal const int RowHeight = 56;
+    private ActionGlyph glyph;
     private PopupTheme theme = PopupTheme.Dark;
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
-    internal ButtonTone Tone
+    internal ActionGlyph Glyph
     {
-        get => tone;
-        set { if (tone != value) { tone = value; Invalidate(); } }
+        get => glyph;
+        set { if (glyph != value) { glyph = value; Invalidate(); } }
     }
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -114,16 +115,16 @@ internal sealed class CapsuleButton : Button
         set { if (theme != value) { theme = value; Invalidate(); } }
     }
 
-    internal CapsuleButton(string label, ButtonTone initialTone = ButtonTone.Primary)
+    internal ActionButton(string label, ActionGlyph initialGlyph)
     {
-        tone = initialTone;
+        glyph = initialGlyph;
         Text = label;
         FlatStyle = FlatStyle.Flat;
         FlatAppearance.BorderSize = 0;
         Cursor = Cursors.Hand;
         Dock = DockStyle.Fill;
         Font = new Font(PopupTheme.Typeface, 9f);
-        MinimumSize = LogicalToDeviceUnits(new Size(68, 32));
+        MinimumSize = LogicalToDeviceUnits(new Size(68, RowHeight));
         Margin = Padding.Empty;
         DoubleBuffered = true;
         anim.Tick += (_, _) => StepAnimation();
@@ -170,70 +171,96 @@ internal sealed class CapsuleButton : Button
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
-        var surface = Parent?.BackColor ?? theme.Card;
-        g.Clear(surface);
+        int D(int value) => LogicalToDeviceUnits(value);
+        Color canvas = theme.Canvas;
+        g.Clear(canvas);
         g.SmoothingMode = SmoothingMode.AntiAlias;
+        bool primary = glyph is ActionGlyph.Pair or ActionGlyph.Confirm or ActionGlyph.Share;
+        bool danger = glyph == ActionGlyph.Remove;
+        float hover = UiMotion.EaseOutCubic(hoverAnim);
+        float press = UiMotion.EaseOutCubic(pressAnim);
+        bool focus = Focused && ShowFocusCues;
 
-        float hEase = UiMotion.EaseOutCubic(hoverAnim);
-        float pEase = UiMotion.EaseOutCubic(pressAnim);
-        int inset = pEase > 0.05f ? Math.Max(1, (int)MathF.Round(LogicalToDeviceUnits(1) * pEase)) : 0;
-        var rect = new Rectangle(inset, inset, Math.Max(2, Width - 1 - inset * 2), Math.Max(2, Height - 1 - inset * 2));
-        int corner = Math.Min(rect.Width, rect.Height);
-        var radius = new Size(corner, corner);
-
-        Color baseFill, hoverFill, fg, hoverFg, borderColor;
-        switch (tone)
+        // As in PC Manager, only the symbol is on a colored disc. The entire
+        // column (including its caption) remains a native button target.
+        Color fill = primary ? PopupTheme.Light.Primary : danger ? PopupTheme.Light.Danger : theme.Secondary;
+        Color ink = primary || danger ? Color.White : theme.Text;
+        if (!Enabled)
         {
-            case ButtonTone.Primary:
-                baseFill = theme.Primary;
-                hoverFill = UiMotion.BlendOver(baseFill, Color.FromArgb(theme.IsDark ? 28 : 24, theme.IsDark ? Color.White : Color.Black));
-                fg = hoverFg = theme.OnPrimary;
-                borderColor = Color.Transparent;
+            fill = UiMotion.Lerp(canvas, theme.Secondary, .7f);
+            ink = theme.Muted;
+        }
+        else
+        {
+            fill = UiMotion.Lerp(fill, theme.Text, hover * .09f);
+            fill = UiMotion.Lerp(fill, Color.Black, press * .10f);
+        }
+        int diameter = D(34) - (int)MathF.Round(D(2) * press);
+        int center = D(18);
+        using (var brush = new SolidBrush(fill))
+            g.FillEllipse(brush, (Width - diameter) / 2, center - diameter / 2, diameter, diameter);
+        var frame = g.Save();
+        g.TranslateTransform(Width / 2f, center);
+        float scale = diameter / 42f;
+        g.ScaleTransform(scale, scale);
+        DrawSymbol(g, ink);
+        g.Restore(frame);
+
+        var label = new Rectangle(0, D(38), Width, Height - D(38));
+        Color text = !Enabled ? theme.Muted : focus ? theme.Accent : danger ? theme.DangerText : theme.Text;
+        TextRenderer.DrawText(g, Text, Font, label, text, TextFormatFlags.HorizontalCenter |
+            TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+    }
+
+    private void DrawSymbol(Graphics g, Color ink)
+    {
+        using var pen = new Pen(ink, 1.9f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+        using var brush = new SolidBrush(ink);
+        switch (glyph)
+        {
+            case ActionGlyph.Pair:
+                g.RotateTransform(-45);
+                g.DrawLine(pen, -3.5f, 0, 3.5f, 0);
+                for (int i = 0; i < 2; i++)
+                {
+                    g.DrawArc(pen, 2, -4, 8, 8, -90, 180);
+                    g.DrawLine(pen, 2.5f, -4, 6, -4);
+                    g.DrawLine(pen, 2.5f, 4, 6, 4);
+                    g.RotateTransform(180);
+                }
                 break;
-            case ButtonTone.Danger:
-                baseFill = theme.Danger;
-                hoverFill = UiMotion.BlendOver(baseFill, Color.FromArgb(24, Color.Black));
-                fg = hoverFg = theme.IsDark ? theme.Canvas : Color.White;
-                borderColor = Color.Transparent;
+            case ActionGlyph.Refresh:
+                g.DrawArc(pen, -8, -8, 16, 16, 22, 313);
+                g.DrawLines(pen, new Point[] { new(3, -3), new(8, -3), new(8, -8) });
                 break;
-            case ButtonTone.StopAction:
-                baseFill = theme.Secondary;
-                hoverFill = UiMotion.BlendOver(theme.Card, theme.DangerTint);
-                fg = theme.Text;
-                hoverFg = theme.DangerText;
-                borderColor = Color.Transparent;
+            case ActionGlyph.Switch:
+                g.DrawLines(pen, new Point[] { new(-8, -4), new(8, -4), new(4, -8) });
+                g.DrawLines(pen, new Point[] { new(8, 4), new(-8, 4), new(-4, 8) });
                 break;
-            default: // Secondary
-                baseFill = theme.Secondary;
-                hoverFill = UiMotion.BlendOver(baseFill, Color.FromArgb(theme.IsDark ? 18 : 14, theme.Text));
-                fg = theme.Text;
-                hoverFg = theme.Text;
-                borderColor = theme.Border;
+            case ActionGlyph.Share:
+                g.FillEllipse(brush, -2, -3, 4, 4);
+                g.DrawLine(pen, 0, -1, 0, 9);
+                g.DrawArc(pen, -5, -6, 10, 10, 130, 280);
+                g.DrawArc(pen, -9, -10, 18, 18, 130, 280);
+                break;
+            case ActionGlyph.Confirm:
+                g.DrawLines(pen, new Point[] { new(-8, 0), new(-3, 5), new(8, -6) });
+                break;
+            case ActionGlyph.Stop:
+                g.FillRoundedRectangle(brush, new Rectangle(-6, -6, 12, 12), new Size(4, 4));
+                break;
+            case ActionGlyph.Cancel:
+                g.DrawLine(pen, -6, -6, 6, 6);
+                g.DrawLine(pen, -6, 6, 6, -6);
+                break;
+            case ActionGlyph.Remove:
+                g.DrawLine(pen, -8, -5, 8, -5);
+                g.DrawLine(pen, -3, -8, 3, -8);
+                g.DrawLines(pen, new Point[] { new(-6, -5), new(-5, 8), new(5, 8), new(6, -5) });
+                g.DrawLine(pen, -2, -1, -2, 4);
+                g.DrawLine(pen, 2, -1, 2, 4);
                 break;
         }
-
-        Color fillColor = Enabled ? UiMotion.Lerp(baseFill, hoverFill, hEase) : UiMotion.Lerp(baseFill, surface, 0.52f);
-        if (Enabled && pEase > 0.01f)
-            fillColor = UiMotion.BlendOver(fillColor, Color.FromArgb((int)(28 * pEase), theme.IsDark ? Color.Black : theme.Text));
-        Color textColor = Enabled ? UiMotion.Lerp(fg, hoverFg, hEase) : theme.Muted;
-
-        using (var fill = new SolidBrush(fillColor))
-            g.FillRoundedRectangle(fill, rect, radius);
-        if (borderColor.A > 0)
-        {
-            using var pen = new Pen(borderColor, 1f);
-            g.DrawRoundedRectangle(pen, rect, radius);
-        }
-        if (Focused && ShowFocusCues)
-        {
-            var focusRect = Rectangle.Inflate(rect, -LogicalToDeviceUnits(2), -LogicalToDeviceUnits(2));
-            int fCorner = Math.Max(4, corner - LogicalToDeviceUnits(4));
-            using var outline = new Pen(Color.FromArgb(165, textColor), Math.Max(1f, LogicalToDeviceUnits(1)));
-            g.DrawRoundedRectangle(outline, focusRect, new Size(fCorner, fCorner));
-        }
-
-        TextRenderer.DrawText(g, Text, Font, rect, textColor,
-            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
     }
 
     protected override void Dispose(bool disposing)

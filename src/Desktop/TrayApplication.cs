@@ -79,7 +79,7 @@ internal sealed class TrayApplication : ApplicationContext
         popup.Deactivate += (_, _) =>
         {
             if (Environment.TickCount64 - popup.LastShownTick < 220) return;
-            if (popup.ContainsFocus || popup.OwnsDialog || popup.ChoosingPhone) return;
+            if (popup.ContainsFocus || popup.OwnsDialog) return;
             popup.Hide();
             dismissedAt = DateTime.UtcNow;
         };

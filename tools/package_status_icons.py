@@ -16,10 +16,10 @@ if hashlib.sha256(tray.read_bytes()).hexdigest() != "c7e40c19ded36ef71ef42647815
     raise ValueError("Unexpected communicationshare.png")
 
 with Image.open(tray) as original:
-    # Fit the firmware mark to ~2/3 of the Windows tile (22 px at 200%).
-    # Scale both axes equally and retain the original rounded silhouette.
+    # The blue tile already fills Windows' slot. Give the thin white mark
+    # about 25 of its 32 pixels at 200%, keeping the firmware's alpha mask.
     rgba = original.convert("RGBA")
-    icon = rgba.resize(rgba.size, Image.Resampling.LANCZOS, box=(10, 10, 118, 118))
+    icon = rgba.resize(rgba.size, Image.Resampling.LANCZOS, box=(18, 18, 110, 110))
     icon.putalpha(rgba.getchannel("A"))
     icon.save(assets / "communicationshare.ico", sizes=[(s, s) for s in (16, 20, 24, 28, 32, 40, 48, 64, 128)])
 

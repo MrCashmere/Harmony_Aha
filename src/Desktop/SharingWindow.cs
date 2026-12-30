@@ -13,10 +13,8 @@ internal sealed class SharingWindow : Form
     private const string BluetoothBusy = "蓝牙通道被占用，请重开手机蓝牙";
     private PopupTheme theme = PopupTheme.Current;
     private readonly TableLayoutPanel connection = Stack(0);
-    private readonly DeviceAvatar phoneIcon = new(phone: true, logicalSize: 32);
-    private readonly DeviceAvatar computerIcon = new(phone: false, logicalSize: 17);
-    private readonly Label computerName = TextLabel("我的电脑", 8.25f);
-    private readonly ToolTip computerInfo = new();
+    private readonly PhoneAvatar phoneIcon = new();
+    private readonly TableLayoutPanel identity;
     private readonly Panel pinField = new() { TabStop = false };
     private bool confirmingChange;
     private readonly Label phone = TextLabel("", 9f, true);
@@ -34,8 +32,8 @@ internal sealed class SharingWindow : Form
     private readonly ActionChip renew = new("重新配对");
     private readonly DevicePicker devices = new();
     private readonly TextBox pin = new() { MaxLength = 6, UseSystemPasswordChar = true, AccessibleName = "六位配对码" };
-    private readonly CapsuleButton share = new("配对", ButtonTone.Primary);
-    private readonly CapsuleButton secondary = new("更换手机", ButtonTone.Secondary);
+    private readonly ActionButton share = new("配对", ActionGlyph.Pair);
+    private readonly ActionButton secondary = new("更换手机", ActionGlyph.Switch);
     private readonly IPhoneDiscovery discovery;
     private readonly Func<CancellationToken, Task<WifiReadiness>> ensureWifi;
     private CancellationTokenSource? preparingSearch;
@@ -90,7 +88,6 @@ internal sealed class SharingWindow : Form
     internal event Action? PairingCompleted;
     internal event Action<bool>? LidChanged;
     internal bool OwnsDialog { get; private set; }
-    internal bool ChoosingPhone => devices.DroppedDown;
 
     internal SharingWindow(SharingGrant grant, Func<CancellationToken, Task<WifiReadiness>> ensureWifi,
         IPhoneDiscovery? discovery = null)
@@ -117,25 +114,10 @@ internal sealed class SharingWindow : Form
         Controls.Add(viewport);
         Controls.Add(resize);
         page.Padding = new Padding(LogicalToDeviceUnits(12));
-        var header = Row(SizeType.Percent, 100, SizeType.AutoSize, 0);
         var title = TextLabel("通信共享", 11.25f, true);
-        title.Anchor = AnchorStyles.Left;
-        var computer = WindowsDeviceInfo.Read();
-        string model = computer.MarketingName ?? $"{computer.Manufacturer} {computer.Model}";
-        string description = $"{DisplayName(computer.Name)}\n{DisplayName(model)}".Trim();
-        computerName.AccessibleDescription = description;
-        computerInfo.SetToolTip(computerName, description);
-        computerInfo.SetToolTip(computerIcon, description);
-        computerName.Anchor = AnchorStyles.Left;
-        var device = Row(SizeType.Absolute, LogicalToDeviceUnits(21), SizeType.AutoSize, 0);
-        device.Anchor = AnchorStyles.Right;
-        device.Controls.Add(computerIcon, 0, 0);
-        device.Controls.Add(computerName, 1, 0);
-        header.Controls.Add(title, 0, 0);
-        header.Controls.Add(device, 1, 0);
-        Add(page, header, bottom: 8);
-
-        var identity = Row(SizeType.Absolute, LogicalToDeviceUnits(36), SizeType.Percent, 100);
+        Add(page, title, bottom: 8);
+        title.Click += (_, _) => devices.Collapse();
+        identity = Row(SizeType.Absolute, LogicalToDeviceUnits(36), SizeType.Percent, 100);
         identity.Controls.Add(phoneIcon, 0, 0);
         var identityText = Stack(0);
         identityText.Anchor = AnchorStyles.Left | AnchorStyles.Right;
@@ -156,6 +138,7 @@ internal sealed class SharingWindow : Form
         renew.Anchor = AnchorStyles.Right;
         identity.Controls.Add(info, 1, 0);
         Add(connection, identity, bottom: 8);
+        Add(connection, devices, bottom: 8);
         // Inset the opaque rows past the card corners. The first row includes a secondary line.
         routes.Padding = new Padding(LogicalToDeviceUnits(6), LogicalToDeviceUnits(4), LogicalToDeviceUnits(6), LogicalToDeviceUnits(4));
         Add(routes, new RouteOption("auto", "自动切换", SelectOption));
@@ -171,15 +154,14 @@ internal sealed class SharingWindow : Form
         pin.Dock = DockStyle.Top;
         pinField.Controls.Add(pin);
         PopupControls.RoundSurface(pinField, 10, () => theme.Border);
-        Add(connection, devices, bottom: 8);
         Add(connection, pinField, bottom: 8);
         actions.ColumnCount = 2;
-        actions.MinimumSize = new Size(0, LogicalToDeviceUnits(32));
+        actions.MinimumSize = new Size(0, LogicalToDeviceUnits(ActionButton.RowHeight));
         actions.RowCount = 1;
-        actions.RowStyles.Add(new RowStyle(SizeType.Absolute, LogicalToDeviceUnits(32)));
+        actions.RowStyles.Add(new RowStyle(SizeType.Absolute, LogicalToDeviceUnits(ActionButton.RowHeight)));
         actions.ColumnStyles.Clear();
-        actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        actions.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
         secondary.Margin = new Padding(LogicalToDeviceUnits(8), 0, 0, 0);
         actions.Controls.Add(share, 0, 0);
         actions.Controls.Add(secondary, 1, 0);
@@ -209,6 +191,20 @@ internal sealed class SharingWindow : Form
         devices.SelectionChanged += () =>
         {
             if (devices.Visible) share.Enabled = devices.SelectedItem is NearbyDevice;
+        };
+        devices.ExpansionChanged += () =>
+        {
+            fitPending = true;
+            FitContent();
+        };
+        resize.MouseClick += (_, args) =>
+        {
+            if (!devices.Visible || args.Button != MouseButtons.Left) return;
+            // During a height animation the snapshot covers the real buttons.
+            // Map a second click to the stationary row at the tray edge.
+            var row = devices.ToggleBounds;
+            row.Offset(targetBounds.X - Left, targetBounds.Y - Top);
+            if (row.Contains(resize.PointToScreen(args.Location))) devices.Toggle();
         };
         VisibleChanged += (_, _) =>
         {
@@ -288,8 +284,8 @@ internal sealed class SharingWindow : Form
         BackColor = theme.Canvas;
         ForeColor = theme.Text;
         connection.BackColor = theme.Canvas;
-        detail.ForeColor = computerName.ForeColor = theme.Muted;
-        phoneIcon.Theme = computerIcon.Theme = theme;
+        detail.ForeColor = theme.Muted;
+        phoneIcon.Theme = theme;
         radioBadge.ForeColor = theme.Muted;
         renew.Theme = theme;
         devices.Theme = theme;
@@ -477,6 +473,7 @@ internal sealed class SharingWindow : Form
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
         if (keyData != Keys.Escape) return base.ProcessCmdKey(ref msg, keyData);
+        if (devices.DroppedDown) { devices.Collapse(); return true; }
         if (confirmingChange) { confirmingChange = false; Run(RefreshState); return true; }
         Hide();
         return true;
@@ -487,7 +484,6 @@ internal sealed class SharingWindow : Form
         if (disposing && !IsDisposed)
         {
             lifetime.Cancel();
-            computerInfo.Dispose();
             lifetime.Dispose();
             sessionWatcher?.Dispose();
             sessionWatcher = null;
@@ -504,6 +500,7 @@ internal sealed class SharingWindow : Form
         workArea = area;
         iconBounds = icon ?? new Rectangle(area.Left + area.Width / 2, area.Bottom, 1, 1);
         alignTop = iconBounds.Top + iconBounds.Height / 2 < area.Top + area.Height / 2;
+        devices.OpenAbove = !alignTop;
         fitPending = true;
         if (Visible) FitContent();
         else Bounds = Placement(Size);
@@ -563,8 +560,10 @@ internal sealed class SharingWindow : Form
         bool heightChange = targetBounds.Width == width && targetBounds.Height != next.Height;
         bool canAnimate = !overflow && UiMotion.Enabled;
         targetBounds = next;
+        int pinned = devices.Visible && !alignTop && devices.CanExpand
+            ? devices.RowHeight + devices.Margin.Bottom : LogicalToDeviceUnits(5);
         if (heightChange && canAnimate && page.Size == next.Size && Opacity == 1 &&
-            resize.Begin(page, actions.Height + page.Padding.Bottom + LogicalToDeviceUnits(5)))
+            resize.Begin(page, actions.Height + page.Padding.Bottom + pinned))
         {
             entrance.Restart();
             motionTimer.Start();
@@ -855,10 +854,12 @@ internal sealed class SharingWindow : Form
         var nearby = selecting && Visible && preparingSearch == null
             ? discovery.Snapshot()
             : (Devices: Array.Empty<NearbyDevice>(), Searching: preparingSearch != null, Failed: false);
+        identity.Visible = !selecting;
         devices.Visible = selecting;
         if (selecting && Visible)
-            devices.SetOptions(nearby.Devices, nearby.Devices.Length != 0 ? "请选择手机" :
-                nearby.Failed ? "请开启电脑蓝牙" : "请打开手机蓝牙设置");
+            devices.SetOptions(nearby.Devices, nearby.Devices.Length > 0 ? "请选择手机" :
+                wifiBlocked ? "请开启电脑 Wi-Fi" : nearby.Failed ? "请开启电脑蓝牙" :
+                nearby.Searching ? "正在搜索，请打开手机蓝牙设置" : "未找到手机，请检查手机蓝牙");
         bool focusPin = waitingForPin && !pin.Visible && Visible;
         pinField.Visible = waitingForPin;
         if (focusPin) pin.Focus();
@@ -866,6 +867,8 @@ internal sealed class SharingWindow : Form
             !preparing && !(installingDriver && notice != null);
         renew.Enabled = !installingDriver;
         secondary.Visible = session is null;
+        int span = session.HasValue ? 2 : 1;
+        if (actions.GetColumnSpan(share) != span) actions.SetColumnSpan(share, span);
         secondary.Enabled = (!preparing && !installingDriver) || pairing is not null;
         secondary.Text = confirmingChange ? "取消" : pairing is not null ? "取消配对" : known ? "更换手机" : "重新搜索";
         share.Enabled = session is not null ? !stopping : pairing is not null ? waitingForPin :
@@ -880,8 +883,10 @@ internal sealed class SharingWindow : Form
         string? wifiHint = null;
         bool mobile = false;
         Color statusColor = theme.Muted;
-        share.Tone = confirmingChange ? ButtonTone.Danger : session.HasValue ? ButtonTone.StopAction : ButtonTone.Primary;
-        secondary.Tone = ButtonTone.Secondary;
+        share.Glyph = confirmingChange ? ActionGlyph.Remove : session.HasValue ? ActionGlyph.Stop :
+            pairing is not null ? ActionGlyph.Confirm : needsPairing || !paired ? ActionGlyph.Pair : ActionGlyph.Share;
+        secondary.Glyph = confirmingChange || pairing is not null ? ActionGlyph.Cancel :
+            known ? ActionGlyph.Switch : ActionGlyph.Refresh;
         AcceptButton = confirmingChange ? secondary : share;
         if (session is Guid id)
         {

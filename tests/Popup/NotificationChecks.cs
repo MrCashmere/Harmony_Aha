@@ -25,8 +25,8 @@ internal static class NotificationChecks
             // Match the visual weight of neighbouring tray icons without
             // stretching the signal glyph or expanding the rounded tile.
             if (image.Size != new Size(size, size) || image.GetPixel(0, 0).A > 20 ||
-                Math.Abs(mark.Width - Math.Round(size * .67)) > 1 ||
-                Math.Abs(mark.Height - Math.Round(size * .65)) > 1 ||
+                Math.Abs(mark.Width - Math.Round(size * .79)) > 1 ||
+                Math.Abs(mark.Height - Math.Round(size * .76)) > 1 ||
                 Math.Abs(mark.Left + mark.Right - size) > 2 || Math.Abs(mark.Top + mark.Bottom - size) > 2)
                 throw new Exception($"Unexpected {size}px tray icon. Image={image.Size}, signal={mark}");
         }

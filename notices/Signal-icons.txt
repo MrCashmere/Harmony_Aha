@@ -3,7 +3,7 @@ Source in the MateBook 320 and handset 207 system images:
 /system/etc/boosternet/communicationshare.png
 SHA-256: c7e40c19ded36ef71ef426478150e9dc254e7fecfd7008e32911fa39462f3e42
 The same 128 x 128 PNG appears in both images. The Windows ICO scales
-the mark uniformly to about two thirds of the tile width, preserving the
+the mark uniformly to about four fifths of the tile width, preserving the
 original rounded alpha outline. The firmware PNG remains unchanged.
 
 Huawei MateBook SceneBoard network indicator
