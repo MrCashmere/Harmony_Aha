@@ -204,6 +204,7 @@ internal sealed class TrayApplication : ApplicationContext
         tile?.Dispose();
         network.Dispose();
         popup.Dispose();
+        SignalArtwork.Release();
         appIcon.Dispose();
         base.ExitThreadCore();
     }

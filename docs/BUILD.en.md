@@ -15,7 +15,7 @@ $wintun = 'C:\deps\wintun\bin\amd64\wintun.dll'
 
 The resulting file is `out\single-file\CommShare.exe`. The script checks the SHA-256 of the DLL and accepts only the AMD64 build from the official archive. For subsequent builds, pass a new directory such as `-OutputDirectory .\out\build-2` to keep the previous output.
 
-[Publish-SingleFile.ps1](../Publish-SingleFile.ps1) calls [Publish.ps1](../Publish.ps1) to produce a self-contained folder. It then uses the .NET Framework compiler included with Windows to embed that folder and its file hashes in the [launcher](../src/Launcher/Program.cs).
+[Publish-SingleFile.ps1](../Publish-SingleFile.ps1) calls [Publish.ps1](../Publish.ps1) to produce a self-contained folder. It then uses the .NET Framework compiler included with Windows to embed each distinct file once in the [launcher](../src/Launcher/Program.cs). The launcher uses Windows LZMS, verifies each file's length and SHA-256, and repairs only missing or damaged files. A regular double-click signals a running tray instance directly.
 
 For debugging, you can build just the folder. Keep everything in `out\CommShare-win-x64` together and run `CommShare.exe` from there.
 
@@ -24,6 +24,8 @@ For debugging, you can build just the folder. Keep everything in `out\CommShare-
 ```
 
 ## Optional Win+A tile
+
+Building the tile requires Windows `tar.exe` with XZ support. The build repacks the complete verified Windhawk source tree in `Source/windhawk-v1.7.3-source.tar.xz`. The manifest records SHA-256 hashes for both the upstream ZIP and the bundled archive.
 
 The default build includes the tray. To add a tile, supply the external OpenMagicHub shell adapter and the original Windhawk 1.7.3 offline toolchain. Point `-ShellRoot` to the project containing `scripts/prepare-shell-runtime.ps1`, `scripts/build-shell-engine-host.ps1` and `src/hardware/Shell`. Place the official offline installer, corresponding source zip and LICENSE in that project's `analysis/implementation/shell/downloads` directory using the names and checksums in the preparation script. The adapter is an external build dependency.
 

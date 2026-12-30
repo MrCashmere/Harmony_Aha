@@ -69,6 +69,32 @@ foreach ($name in 'CommShare.wh.cpp','TileView.h','TileGrid.h','TrayLink.h','NOT
     Copy-Item -LiteralPath (Join-Path $src $name) -Destination $source
 }
 Copy-Item -LiteralPath $PSCommandPath -Destination $source
+# The upstream ZIP contains large, highly similar libraries for several
+# architectures. Keep all of them, compressed together in a standard tar.xz.
+$archive = 'Source/windhawk-v1.7.3-source'
+$original = Join-Path $runtime ($archive + '.zip')
+$packed = Join-Path $runtime ($archive + '.tar.xz')
+$tar = Join-Path ([Environment]::SystemDirectory) 'tar.exe'
+if ((Get-FileHash -LiteralPath $original).Hash -ne $manifest.sourceArchiveSha256) {
+    throw 'Windhawk source did not match the verified download.'
+}
+& $tar -cJf $packed "@$original"
+if ($LASTEXITCODE) { throw 'Packing the Windhawk sources failed.' }
+$manifest.upstreamSourceSha256 = $manifest.sourceArchiveSha256
+$manifest.sourceArchiveSha256 = (Get-FileHash -LiteralPath $packed).Hash
+$notices = Join-Path $runtime 'THIRD-PARTY-NOTICES.md'
+$noticeText = [IO.File]::ReadAllText($notices)
+$noticeText = $noticeText.Replace("$archive.zip", "$archive.tar.xz").Replace(
+    "The archive's SHA-256 is", "The upstream ZIP's SHA-256 before lossless repacking is")
+[IO.File]::WriteAllText($notices, $noticeText)
+foreach ($entry in $manifest.files) {
+    if ($entry.path -eq "$archive.zip") { $entry.path = "$archive.tar.xz" }
+    if ($entry.path -in "$archive.tar.xz",'THIRD-PARTY-NOTICES.md') {
+        $file = Get-Item -LiteralPath (Join-Path $runtime $entry.path)
+        $entry.bytes = $file.Length
+        $entry.sha256 = (Get-FileHash -LiteralPath $file.FullName).Hash
+    }
+}
 # Do not ship the companion suite's unrelated UI implementations or assets.
 $manifest.files = @($manifest.files | Where-Object {
     $_.path -notlike 'Data/Engine/Mods/64/Assets/*' -and (

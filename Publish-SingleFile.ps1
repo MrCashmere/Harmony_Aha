@@ -30,6 +30,8 @@ try {
         'dotnet.exe','HmsDiscovery.dll','wintun.dll','Prepare.ps1','notices/Wintun-LICENSE.txt') {
         if (!(Test-Path -LiteralPath (Join-Path $payload $required) -PathType Leaf)) { throw "Missing $required" }
     }
+    Add-Type -Path (Join-Path $PSScriptRoot 'tools/CommSharePacker.cs')
+    $resources = [Collections.Generic.List[string]]::new()
     $rows = foreach ($file in $files) {
         $path = [IO.Path]::GetRelativePath($payload, $file.FullName).Replace('\', '/')
         $allowed = ($QuickSettingsDirectory -and $path.StartsWith('QuickSettings/')) -or
@@ -44,19 +46,25 @@ try {
         if (!$allowed) {
             throw "Unexpected release file $path"
         }
-        "$((Get-FileHash -LiteralPath $file.FullName).Hash) $path"
+        $hash = (Get-FileHash -LiteralPath $file.FullName).Hash
+        $part = Join-Path $stage.FullName $hash
+        if (![IO.File]::Exists($part)) {
+            [CommSharePacker]::Pack($file.FullName, $part)
+            $resources.Add('/resource:"' + $part + '",part.' + $hash)
+        }
+        "$hash $($file.Length) $path"
     }
     $hashes = Join-Path $stage.FullName 'files.sha256'
     [IO.File]::WriteAllLines($hashes, [string[]]$rows)
-    $package = Join-Path $stage.FullName 'app.zip'
-    [IO.Compression.ZipFile]::CreateFromDirectory($payload, $package, 'Optimal', $false)
+    $response = Join-Path $stage.FullName 'resources.rsp'
+    [IO.File]::WriteAllLines($response, $resources, [Text.Encoding]::UTF8)
     $metadata = Join-Path $stage.FullName 'Version.cs'
     [IO.File]::WriteAllText($metadata, "[assembly: System.Reflection.AssemblyVersion(`"$version.0`")]")
     $exe = Join-Path $stage.FullName 'CommShare.exe'
     & $compiler /nologo /target:winexe /platform:x64 /optimize+ /debug- /warnaserror+ /codepage:65001 `
-        /reference:System.IO.Compression.dll /reference:System.Windows.Forms.dll `
+        /reference:System.Windows.Forms.dll `
         "/win32icon:$icon" "/win32manifest:$manifest" "/out:$exe" `
-        "/resource:$package,app.zip" "/resource:$hashes,files.sha256" `
+        "@$response" "/resource:$hashes,files.sha256" `
         $metadata (Join-Path $PSScriptRoot 'src/Launcher/Program.cs')
     if ($LASTEXITCODE -ne 0) { throw 'Compiling the Windows launcher failed.' }
     [void][IO.Directory]::CreateDirectory($OutputDirectory)

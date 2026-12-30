@@ -35,6 +35,18 @@ function Invoke-PackageProcess([string]$Path, [string[]]$Arguments, [int]$Expect
 
 try {
     $source.CopyTo($copy) | Out-Null
+    # Exercise activation with a private event even if the real tray is open.
+    $launcher = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($copy))
+    $activate = $launcher.GetType('Program').GetMethod('ActivateExisting', [Reflection.BindingFlags]'Static,NonPublic')
+    $testName = 'Local\CommShare.Test.' + [guid]::NewGuid().ToString('N')
+    if ($activate.Invoke($null, @($testName))) { throw 'Signaled a missing desktop.' }
+    $receiver = [Threading.EventWaitHandle]::new($false, 'AutoReset', $testName)
+    try {
+        if (!$activate.Invoke($null, @($testName)) -or !$receiver.WaitOne(1000)) {
+            throw 'Launcher did not notify the existing desktop.'
+        }
+    } finally { $receiver.Dispose() }
+    Write-Output 'Isolated launcher activation passed.'
     Invoke-PackageProcess $copy '--check-package'
     $roots = @(Get-ChildItem -LiteralPath (Join-Path $cache.FullName 'CommShare/runtime') -Directory)
     if ($roots.Count -ne 1 -or $roots[0].Name -notmatch '^[0-9A-F]{24}$') { throw 'Expected one isolated build cache.' }
@@ -62,6 +74,11 @@ try {
         if ($scope.Exclude -cne '*' -or $scope.Include -cne 'ShellHost.exe') {
             throw 'Tile runtime was not restricted to the Quick Settings host.'
         }
+        $archive = Join-Path $tileRoot 'runtime/Source/windhawk-v1.7.3-source.tar.xz'
+        if ((Get-FileHash -LiteralPath $archive).Hash -ne $tile.sourceArchiveSha256 -or
+            $tile.upstreamSourceSha256 -ne '7DCCE5A390081B8EB241A4661F306E8B3E56B85F26DEF5AAC4B36385783D855F') {
+            throw 'Unexpected Windhawk source archive.'
+        }
         Write-Output "Verified $($tileEntries.Count) files in the gated native tile package."
     } elseif ($tileEntries.Count) { throw 'Quick Settings payload missing.' }
     $entries = [regex]::Matches($manifest.Split('$tileFiles =')[0], ",@\('([\w.-]+)','([0-9A-F]{64})'\)")
@@ -78,7 +95,9 @@ try {
     # Only damage disposable test files under the new temporary cache.
     $script = Join-Path $app 'Prepare.ps1'
     $expected = (Get-FileHash -LiteralPath $script).Hash
-    [IO.File]::WriteAllText($script, 'damaged')
+    $corrupt = [IO.File]::ReadAllBytes($script)
+    $corrupt[6] = $corrupt[6] -bxor 1
+    [IO.File]::WriteAllBytes($script, $corrupt)
     [IO.File]::Delete((Join-Path $app 'HmsDiscovery.dll'))
     Invoke-PackageProcess $copy '--check-package'
     if ((Get-FileHash -LiteralPath $script).Hash -ne $expected) { throw 'Failed to repair a modified script.' }

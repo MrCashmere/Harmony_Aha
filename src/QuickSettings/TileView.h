@@ -109,7 +109,9 @@ T node(C::Grid const& root, const wchar_t* name) { return root.FindName(name).as
 using Icons = std::array<BYTE, 64*64 + 4*40*40>;
 
 inline void paint(C::Image const& image, int w, int h, const BYTE* mask, Color color) {
-    M::Imaging::WriteableBitmap bitmap(w, h);
+    auto bitmap = image.Source().try_as<M::Imaging::WriteableBitmap>();
+    bool create = !bitmap || bitmap.PixelWidth()!=w || bitmap.PixelHeight()!=h;
+    if (create) bitmap = M::Imaging::WriteableBitmap(w,h);
     auto pixels = bitmap.PixelBuffer();
     auto out = pixels.data();
     for (int i = 0; i < w*h; ++i) {
@@ -120,7 +122,7 @@ inline void paint(C::Image const& image, int w, int h, const BYTE* mask, Color c
         *out++ = alpha;
     }
     bitmap.Invalidate();
-    image.Source(bitmap);
+    if (create) image.Source(bitmap);
 }
 
 inline void signal(C::Image const& image, Snapshot const& state, Color color) {
@@ -168,7 +170,7 @@ inline constexpr wchar_t faceXaml[] = LR"xml(
 inline constexpr wchar_t pageXaml[] = LR"xml(
 <Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:Name="CommShareMobileDataPage"
-      AutomationProperties.Name="移动数据详情" Background="#252525" XYFocusKeyboardNavigation="Enabled" TabFocusNavigation="Cycle">
+      AutomationProperties.Name="移动数据详情" Background="Transparent" XYFocusKeyboardNavigation="Enabled" TabFocusNavigation="Cycle">
     <Grid.Resources>
         <Style TargetType="Button">
             <Setter Property="HorizontalAlignment" Value="Stretch"/>
@@ -288,6 +290,7 @@ class TileView {
     std::function<void(Command)> send;
     Subscriptions events;
     bool hasArt = false;
+    Color faceInk{}, detailInk{};
 
     void request(Command cmd) noexcept {
         try { if (!state.busy() && cmd != Command::Poll) send(cmd); } catch (...) {}
@@ -337,7 +340,8 @@ class TileView {
         node<C::Border>(face,L"Rule").Background(brush(p.stroke));
         node(face,L"Chevron").Foreground(brush(fg));
         node(face,L"Label").Foreground(brush(p.ink));
-        signal(node<C::Image>(face,L"Signal"),state,fg);
+        faceInk=fg;
+        signal(node<C::Image>(face,L"Signal"),state,faceInk);
         auto fallback = node<C::Image>(face,L"IdleIcon");
         fallback.Visibility(visible(!state.hasMask));
         if (!state.hasMask) icon(face,L"IdleIcon",2,fg);
@@ -353,6 +357,12 @@ class TileView {
         Auto::SetName(item, winrt::hstring(L"移动数据，") + subtitle);
         Auto::SetName(node<C::Button>(face,L"SwitchButton"), on ? L"关闭移动数据" :
             state.phase == Phase::Connecting ? L"取消连接" : L"开启移动数据");
+    }
+
+    void renderCounters() {
+        node(page,L"Total").Text(*state.total ? state.total : L"—");
+        node(page,L"Up").Text(*state.upload ? state.upload : L"—");
+        node(page,L"Down").Text(*state.download ? state.download : L"—");
     }
 
     void renderPage(Palette const& p) {
@@ -383,10 +393,9 @@ class TileView {
         node(page,L"Phone").Text(*state.phone ? state.phone : L"通信共享");
         node(page,L"Status").Text(state.phase == Phase::Pair ? L"请先配对手机" :
             state.phase == Phase::Off ? L"未连接" : *state.status ? state.status : L"正在读取状态");
-        signal(node<C::Image>(page,L"DetailSignal"),state,p.ink);
-        node(page,L"Total").Text(*state.total ? state.total : L"—");
-        node(page,L"Up").Text(*state.upload ? state.upload : L"—");
-        node(page,L"Down").Text(*state.download ? state.download : L"—");
+        detailInk=p.ink;
+        signal(node<C::Image>(page,L"DetailSignal"),state,detailInk);
+        renderCounters();
         node(page,L"WifiName").Text(state.wifi == Wifi::Limited ? L"Wi-Fi 连接受限" :
             state.wifi == Wifi::Offline ? L"Wi-Fi 未连接" : L"Wi-Fi");
         constexpr const wchar_t *choices[] = {L"Automatic", L"Wifi", L"Mobile"};
@@ -513,8 +522,21 @@ public:
     void setArt(Icons const& icons) { art = icons; hasArt = true; render(); }
     void update(Snapshot const& next) {
         if (std::memcmp(&state,&next,sizeof(next)) == 0) return;
+        // Counters and traffic arrows change once a second. They don't affect
+        // layout, route selection, theme or any of the other icons.
+        bool sameView = state.phase==next.phase && state.wifi==next.wifi &&
+            state.route==next.route && state.hasMask==next.hasMask &&
+            !wcscmp(state.phone,next.phone) && !wcscmp(state.status,next.status);
+        bool repaint = next.hasMask && state.mask!=next.mask;
+        bool totals = wcscmp(state.total,next.total) || wcscmp(state.upload,next.upload) ||
+            wcscmp(state.download,next.download);
         state = next;
-        render();
+        if (!sameView) { render(); return; }
+        if (repaint) signal(node<C::Image>(face,L"Signal"),state,faceInk);
+        if (expanded()) {
+            if (repaint) signal(node<C::Image>(page,L"DetailSignal"),state,detailInk);
+            if (totals) renderCounters();
+        }
     }
     ~TileView() {
         events.clear();

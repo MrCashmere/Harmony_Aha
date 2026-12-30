@@ -42,11 +42,10 @@ internal readonly record struct TileSnapshot(
 // V2 is a bounded presentation-only frame. UTF-16 strings occupy fixed slots.
 // The last 56x32 bytes are the alpha mask from the same firmware renderer as
 // the tray. ShellHost only supplies the foreground color for the current theme.
-internal sealed class TileFrame : IDisposable
+internal sealed class TileFrame
 {
     internal const int Width = 56, Height = 32, Mask = 384, Size = Mask + Width * Height;
     private readonly byte[] bytes = new byte[Size];
-    private readonly SignalArtwork artwork = new();
     private SignalFrame? previous;
 
     internal ReadOnlyMemory<byte> Render(TileSnapshot state)
@@ -114,7 +113,7 @@ internal sealed class TileFrame : IDisposable
             // Firmware reserves the left 1/3 for the radio label and arrows.
             // Center bare standby bars when neither layer is present.
             if (!signal.ShowOnTaskbar && string.IsNullOrEmpty(signal.Radio)) rect.X -= 9;
-            artwork.Draw(g, rect, Color.White, signal.Bars ?? 0, signal.Radio, signal.ShowOnTaskbar, signal.Activity);
+            SignalArtwork.Draw(g, rect, Color.White, signal.Bars ?? 0, signal.Radio, signal.ShowOnTaskbar, signal.Activity);
         });
 
     private static void DrawAlpha(byte[] dest, int offset, int width, int height, Action<Graphics, Rectangle> paint)
@@ -136,6 +135,4 @@ internal sealed class TileFrame : IDisposable
         }
         finally { image.UnlockBits(pixels); }
     }
-
-    public void Dispose() => artwork.Dispose();
 }

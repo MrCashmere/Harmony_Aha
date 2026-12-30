@@ -15,7 +15,7 @@ $wintun = 'C:\deps\wintun\bin\amd64\wintun.dll'
 
 输出文件为 `out\single-file\CommShare.exe`。脚本会核对 DLL 的 SHA-256，只接受官方压缩包里的 AMD64 版本。再次构建时，用 `-OutputDirectory .\out\build-2` 指定新目录，避免覆盖上一次的结果。
 
-[Publish-SingleFile.ps1](../Publish-SingleFile.ps1) 先调用 [Publish.ps1](../Publish.ps1) 生成自包含目录，再用 Windows 自带的 .NET Framework 编译器把目录和校验清单嵌入[启动程序](../src/Launcher/Program.cs)。
+[Publish-SingleFile.ps1](../Publish-SingleFile.ps1) 先调用 [Publish.ps1](../Publish.ps1) 生成自包含目录，再用 Windows 自带的 .NET Framework 编译器把文件和校验清单嵌入[启动程序](../src/Launcher/Program.cs)。内容相同的文件只打包一次。启动器使用 Windows 自带的 LZMS 解压，校验每个文件的长度和 SHA-256，仅恢复缺失或损坏的组件。普通双击时若托盘实例已运行，启动器会直接请求它显示面板。
 
 调试时可以直接生成目录版。保留整个 `out\CommShare-win-x64` 目录，从里面启动 `CommShare.exe`。
 
@@ -32,6 +32,8 @@ $wintun = 'C:\deps\wintun\bin\amd64\wintun.dll'
 .\Publish-SingleFile.ps1 -WintunDll $wintun -QuickSettingsDirectory .\out\QuickSettings -OutputDirectory .\out\with-tile
 .\tests\SingleFile.ps1 -Exe .\out\with-tile\CommShare.exe
 ```
+
+构建磁贴需要支持 XZ 的 Windows `tar.exe`。构建脚本将校验过的 Windhawk 源码完整重打包为 `Source/windhawk-v1.7.3-source.tar.xz`。清单同时记录上游 ZIP 和随包源码的 SHA-256。
 
 打包过程校验组件清单，不启动系统扩展。用户启动时，原有的授权流程会检查系统版本和两个系统文件的摘要。桌面端只接受同一 Windows 用户、同一会话的系统 ShellHost 请求，执行操作时还会检查前台快速设置窗口。未知版本、符号不匹配或其他 Windhawk 实例占用时使用托盘。
 

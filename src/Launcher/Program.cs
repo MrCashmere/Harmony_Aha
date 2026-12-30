@@ -3,12 +3,14 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
-using System.IO.Compression;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 [assembly: AssemblyTitle("CommShare")]
@@ -26,6 +28,10 @@ internal static class Program
         bool login = args.Length == 1 && args[0] == "--connect-at-login";
         try
         {
+            // The existing desktop already owns its verified runtime and UAC
+            // grant. Sending its normal activation event needs no second child.
+            if (args.Length == 0 && ActivateExisting(@"Local\CommShare.Desktop.Show")) return 0;
+
             string root = check ? Path.GetTempPath() :
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             if (String.IsNullOrEmpty(root)) throw new IOException("无法访问本地应用数据目录。");
@@ -63,12 +69,24 @@ internal static class Program
         }
         catch (Exception error)
         {
-            if (!check)
-                MessageBox.Show("无法启动通信共享。请检查可用空间和文件权限，或从发布页重新下载。\n\n" +
-                    error.Message, "CommShare", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            if (!check) ShowError(error);
             else Console.Error.WriteLine(error.Message);
             return 1;
         }
+    }
+
+    // Keep WinForms out of the launcher's normal activation path.
+    private static void ShowError(Exception error)
+    {
+        MessageBox.Show("无法启动通信共享。请检查可用空间和文件权限，或从发布页重新下载。\n\n" +
+            error.Message, "CommShare", MessageBoxButtons.OK, MessageBoxIcon.Error);
+    }
+
+    internal static bool ActivateExisting(string name)
+    {
+        EventWaitHandle signal;
+        if (!EventWaitHandle.TryOpenExisting(name, out signal)) return false;
+        using (signal) return signal.Set();
     }
 
     private static string Child(string parent, string name)
@@ -82,30 +100,106 @@ internal static class Program
 
     private static string Digest(Stream input)
     {
-        using (var sha = SHA256.Create())
+        using (var sha = new SHA256Cng())
             return BitConverter.ToString(sha.ComputeHash(input)).Replace("-", "");
     }
 
-    private static bool Matches(string path, string expected)
+    private sealed class Part
     {
-        if (!File.Exists(path)) return false;
-        if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+        public string Path, Hash;
+        public int Size;
+    }
+
+    private static bool Matches(Part part)
+    {
+        if (!File.Exists(part.Path)) return false;
+        if ((File.GetAttributes(part.Path) & FileAttributes.ReparsePoint) != 0)
             throw new IOException("组件文件不能是链接。");
-        using (var stream = File.OpenRead(path)) return Digest(stream) == expected;
+        using (var stream = new FileStream(part.Path, FileMode.Open, FileAccess.Read, FileShare.Read,
+            65536, FileOptions.SequentialScan))
+            return stream.Length == part.Size && Digest(stream) == part.Hash;
+    }
+
+    [DllImport("cabinet.dll", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern bool CreateDecompressor(uint algorithm, IntPtr allocator, out IntPtr handle);
+
+    [DllImport("cabinet.dll", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern bool Decompress(IntPtr handle, byte[] input, UIntPtr length,
+        [Out] byte[] output, UIntPtr capacity, out UIntPtr written);
+
+    [DllImport("cabinet.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern bool CloseDecompressor(IntPtr handle);
+
+    private static void Expand(Part part, Stream output)
+    {
+        using (var data = Self.GetManifestResourceStream("part." + part.Hash))
+        {
+            if (data == null || data.Length > part.Size) throw new InvalidDataException("组件缺失。");
+            if (data.Length == part.Size) { data.CopyTo(output); return; }
+            var compressed = new byte[(int)data.Length];
+            int count = 0;
+            while (count < compressed.Length)
+            {
+                int n = data.Read(compressed, count, compressed.Length - count);
+                if (n == 0) throw new EndOfStreamException();
+                count += n;
+            }
+            const uint Lzms = 5;
+            IntPtr decoder;
+            if (!CreateDecompressor(Lzms, IntPtr.Zero, out decoder))
+                throw new System.ComponentModel.Win32Exception();
+            try
+            {
+                var bytes = new byte[part.Size];
+                UIntPtr written;
+                if (!Decompress(decoder, compressed, (UIntPtr)count, bytes, (UIntPtr)part.Size, out written) ||
+                    written.ToUInt64() != (ulong)part.Size) throw new InvalidDataException("组件解压失败。");
+                output.Write(bytes, 0, bytes.Length);
+            }
+            finally { CloseDecompressor(decoder); }
+        }
+    }
+
+    private static void EnsurePart(Part part, string staging)
+    {
+        if (Matches(part)) return;
+        // A power loss must not leave an unexpected file in a runnable directory.
+        string temp = Path.Combine(staging, Path.GetRandomFileName());
+        try
+        {
+            using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.ReadWrite,
+                FileShare.None, 65536, FileOptions.SequentialScan))
+            {
+                Expand(part, output);
+                output.Position = 0;
+                if (Digest(output) != part.Hash) throw new InvalidDataException("组件校验失败。");
+            }
+            if (File.Exists(part.Path)) File.Replace(temp, part.Path, null);
+            else File.Move(temp, part.Path);
+        }
+        finally { File.Delete(temp); }
     }
 
     private static string EnsurePackage(string root, Stream manifest)
     {
         var expected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var partsToCheck = new List<Part>();
         string scriptHash = null;
         using (var reader = new StreamReader(manifest, Encoding.UTF8))
-        using (var archive = new ZipArchive(Self.GetManifestResourceStream("app.zip"), ZipArchiveMode.Read))
         {
             string line;
             while ((line = reader.ReadLine()) != null)
             {
+                int split = line.IndexOf(' ', 65);
+                int size;
+                if (split <= 65 || line[64] != ' ' || !Int32.TryParse(line.Substring(65, split-65),
+                    NumberStyles.None, CultureInfo.InvariantCulture, out size))
+                    throw new InvalidDataException("组件清单无效。");
                 string hash = line.Substring(0, 64);
-                string relative = line.Substring(65);
+                string relative = line.Substring(split + 1);
                 if (relative == "Prepare.ps1") scriptHash = hash;
                 string[] parts = relative.Split('/');
                 string parent = root;
@@ -119,23 +213,20 @@ internal static class Program
                 }
                 string path = Path.Combine(parent, parts[parts.Length - 1]);
                 if (!expected.Add(path)) throw new InvalidDataException("组件清单重复。");
-                if (Matches(path, hash)) continue;
-                var entry = archive.GetEntry(relative);
-                if (entry == null) throw new InvalidDataException("组件缺失。");
-                // A power loss must not leave an unexpected file in a runnable directory.
-                string temp = Path.Combine(Path.GetDirectoryName(root), Path.GetRandomFileName());
-                try
-                {
-                    using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write))
-                    using (var input = entry.Open()) input.CopyTo(output);
-                    if (!Matches(temp, hash)) throw new InvalidDataException("组件校验失败。");
-                    if (File.Exists(path)) File.Replace(temp, path, null);
-                    else File.Move(temp, path);
-                }
-                finally { File.Delete(temp); }
+                partsToCheck.Add(new Part { Path = path, Hash = hash, Size = size });
             }
         }
         if (scriptHash == null) throw new InvalidDataException("缺少共享准备脚本。");
+        // A small bounded pool overlaps large reads and decompression. Each
+        // resource is independent, and no user process starts before all checks.
+        string staging = Path.GetDirectoryName(root);
+        partsToCheck.Sort((a,b) => b.Size.CompareTo(a.Size));
+        try
+        {
+            Parallel.ForEach(partsToCheck, new ParallelOptions { MaxDegreeOfParallelism = Math.Min(3, Environment.ProcessorCount) },
+                part => EnsurePart(part, staging));
+        }
+        catch (AggregateException error) { throw error.Flatten().InnerExceptions[0]; }
         RejectExtraFiles(root, expected);
         return scriptHash;
     }

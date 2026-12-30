@@ -28,7 +28,6 @@ internal sealed class ShellIndicator : IDisposable
     private int transientEmptyCount;
     private (Color Top, Color Bottom) background;
     private SignalFrame frame;
-    private readonly SignalArtwork artwork = new();
     private SignalFrame rendered;
 
     internal bool Visible { get; private set; }
@@ -215,7 +214,7 @@ internal sealed class ShellIndicator : IDisposable
             g.Clear(Color.Transparent);
             g.FillRectangle(brush, (area.Width - area.Height) / 2, 0, area.Height, area.Height);
             bool light = background.Top.GetBrightness() + background.Bottom.GetBrightness() > 1;
-            artwork.Draw(g, new Rectangle(Point.Empty, area.Size), light ? Color.Black : Color.White,
+            SignalArtwork.Draw(g, new Rectangle(Point.Empty, area.Size), light ? Color.Black : Color.White,
                 frame.Bars ?? 0, frame.Radio, frame.ShowOnTaskbar, frame.Activity, taskbar: true);
         }
         if (!PushLayeredBitmap(handle, surface, dst)) { HideWindow(); return; }
@@ -278,7 +277,6 @@ internal sealed class ShellIndicator : IDisposable
         refresh.Dispose();
         HideAndDestroy();
         appearance.Dispose();
-        artwork.Dispose();
     }
 
     [StructLayout(LayoutKind.Sequential)] private struct NativePoint { public int X, Y; }

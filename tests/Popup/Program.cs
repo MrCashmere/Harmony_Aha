@@ -520,7 +520,6 @@ internal static partial class PopupChecks
     // Exercise the taskbar renderer without covering a live phone connection.
     private static void CheckSignalArtwork(string path)
     {
-        using var art = new SignalArtwork();
         using var pixels = new Bitmap(176, 64);
         using (var g = Graphics.FromImage(pixels))
         {
@@ -528,8 +527,8 @@ internal static partial class PopupChecks
             Traffic[] flags = [Traffic.None, Traffic.Upload, Traffic.Download, Traffic.Upload | Traffic.Download];
             for (int i = 0; i < flags.Length; i++)
             {
-                art.Draw(g, new Rectangle(i * 44, 0, 44, 32), Color.White, 5, "5G", true, flags[i], true);
-                art.Draw(g, new Rectangle(i * 44, 32, 44, 32), Color.White, 5, i == 0 ? null : "4G", true, flags[i], true);
+                SignalArtwork.Draw(g, new Rectangle(i * 44, 0, 44, 32), Color.White, 5, "5G", true, flags[i], true);
+                SignalArtwork.Draw(g, new Rectangle(i * 44, 32, 44, 32), Color.White, 5, i == 0 ? null : "4G", true, flags[i], true);
             }
         }
         pixels.Save(Path.Combine(path, "taskbar-radios.png"), System.Drawing.Imaging.ImageFormat.Png);

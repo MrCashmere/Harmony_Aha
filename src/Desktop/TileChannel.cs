@@ -20,7 +20,7 @@ internal sealed class TileChannel(Func<TileSnapshot> snapshot, Action<TileComman
         int session = self.SessionId;
         string name = $"CommShare.MobileData.v2.{session}";
         string shell = Path.Combine(Environment.SystemDirectory, "ShellHost.exe");
-        using var frame = new TileFrame();
+        var frame = new TileFrame();
         var request = new byte[1];
         byte[]? icons = null;
         while (!token.IsCancellationRequested)

@@ -6,10 +6,13 @@ using System.Runtime.InteropServices;
 namespace CommShare.Desktop;
 
 // The program icon and the Windows network glyph have separate lifetimes.
-internal sealed class SignalArtwork : IDisposable
+internal static class SignalArtwork
 {
-    private readonly Bitmap layers = LoadGlyph("signal-layers.png");
-    private readonly Bitmap labels = LoadGlyph("cellular-labels.png");
+    // The popup, taskbar and Win+A all draw the same firmware glyphs. Decode
+    // them only on first use, and serialize access to the shared GDI+ images.
+    private static readonly Lock Gate = new();
+    private static Bitmap? layers;
+    private static Bitmap? labels;
 
     private static Stream Resource(string file) =>
         typeof(SignalArtwork).Assembly.GetManifestResourceStream("CommShare.Assets." + file)
@@ -38,14 +41,21 @@ internal sealed class SignalArtwork : IDisposable
     };
 
     // Keep the MateBook bars and traffic arrows registered to the same viewBox.
-    internal void Draw(Graphics g, Rectangle area, Color color, int? bars, string? radio, bool mobile, Traffic activity,
+    internal static void Draw(Graphics g, Rectangle area, Color color, int? bars, string? radio, bool mobile, Traffic activity,
         bool taskbar = false)
+    {
+        lock (Gate) DrawSignal(g, area, color, bars, radio, mobile, activity, taskbar);
+    }
+
+    private static void DrawSignal(Graphics g, Rectangle area, Color color, int? bars, string? radio, bool mobile,
+        Traffic activity, bool taskbar)
     {
         int height = taskbar ? area.Height :
             Math.Min(area.Height, (int)Math.Round(area.Width * 50 / 88d));
         if (height <= 0) return;
         var target = new Rectangle(area.X, area.Y + (area.Height - height) / 2, area.Width, height);
-        void Layer(int row) => PopupControls.DrawTinted(g, layers, target, color, new Rectangle(10, row * 128 + 14, 176, 100));
+        void Layer(int row) => PopupControls.DrawTinted(g, layers ??= LoadGlyph("signal-layers.png"),
+            target, color, new Rectangle(10, row * 128 + 14, 176, 100));
         if (bars.HasValue) Layer(Math.Clamp(bars.Value, 0, 5));
         int row = RadioLabel(radio, mobile) switch { "2G" => 0, "3G" => 1, "4G" => 2, "5A" => 3, _ => -1 };
         if (row >= 0)
@@ -54,7 +64,8 @@ internal sealed class SignalArtwork : IDisposable
             // the lettering to the different aspect ratio of the Windows slot.
             int width = (int)Math.Round(Math.Min(target.Width * .45, target.Height * .8));
             var box = new Rectangle(target.X, target.Y, width, (int)Math.Round(width * 80d / 128));
-            PopupControls.DrawTinted(g, labels, box, color, new Rectangle(0, row * 80, 128, 80));
+            PopupControls.DrawTinted(g, labels ??= LoadGlyph("cellular-labels.png"),
+                box, color, new Rectangle(0, row * 80, 128, 80));
         }
         if (mobile) Layer(activity switch
         {
@@ -65,10 +76,14 @@ internal sealed class SignalArtwork : IDisposable
         });
     }
 
-    public void Dispose()
+    internal static void Release()
     {
-        labels.Dispose();
-        layers.Dispose();
+        lock (Gate)
+        {
+            labels?.Dispose();
+            layers?.Dispose();
+            labels = layers = null;
+        }
     }
 }
 
@@ -203,7 +218,6 @@ internal sealed class SurfaceCard : TableLayoutPanel
 // The radio generation is learned separately. Wi-Fi Direct strength alone never implies 4G/5G.
 internal sealed class RadioBadge : Control
 {
-    private readonly SignalArtwork artwork = new();
     private int? bars;
     private bool mobile;
     private Traffic activity;
@@ -238,13 +252,7 @@ internal sealed class RadioBadge : Control
     protected override void OnPaint(PaintEventArgs e)
     {
         e.Graphics.Clear(BackColor);
-        artwork.Draw(e.Graphics, ClientRectangle, ForeColor, bars, Text, mobile, activity);
-    }
-
-    protected override void Dispose(bool disposing)
-    {
-        if (disposing) artwork.Dispose();
-        base.Dispose(disposing);
+        SignalArtwork.Draw(e.Graphics, ClientRectangle, ForeColor, bars, Text, mobile, activity);
     }
 }
 

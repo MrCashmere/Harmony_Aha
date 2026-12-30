@@ -8,7 +8,7 @@ internal static partial class PopupChecks
     private static void CheckTile(SharingWindow popup, string samples)
     {
         Directory.CreateDirectory(samples);
-        using var frame = new TileFrame();
+        var frame = new TileFrame();
         void Require(bool check, string message)
         {
             if (!check) throw new InvalidOperationException(message);

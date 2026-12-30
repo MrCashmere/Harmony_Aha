@@ -44,6 +44,14 @@ static void capture(C::Grid const& target, const char* name) {
     auto op = bitmap.GetPixelsAsync();
     finish(op);
     auto pixels = op.GetResults();
+    if (named(target,L"CommShareMobileDataPage")) {
+        // Sample the empty top margin after composition, including the layer
+        // behind the animated page. A fixed dark foreground layer hid light mode.
+        auto base=Palette::read(target).base;
+        auto pixel=pixels.data()+4*(8*bitmap.PixelWidth()+8);
+        require(pixel[0]==base.B && pixel[1]==base.G && pixel[2]==base.R && pixel[3]==255,
+            "composited detail background differs from the system theme");
+    }
     BITMAPFILEHEADER file{};
     BITMAPINFOHEADER info{};
     info.biSize=sizeof(info);
@@ -105,6 +113,21 @@ static void test(C::Grid const& root) {
     invokeButton(view.item,L"MoreButton");
     require(view.expanded(),"open details");
     capture(root,"details.bmp");
+    auto icon = named(root,L"PhoneIcon").as<C::Image>();
+    auto originalIcon = icon.Source();
+    auto radio = named(root,L"DetailSignal").as<C::Image>();
+    auto bitmap = radio.Source().as<M::Imaging::WriteableBitmap>();
+    auto counter = phone;
+    counter.total[0] = L'9';
+    view.update(counter);
+    require(named(root,L"Total").as<C::TextBlock>().Text()==counter.total &&
+        icon.Source()==originalIcon && radio.Source()==bitmap, "traffic update replaced the phone or signal bitmap");
+    auto pixels = bitmap.PixelBuffer();
+    std::vector<BYTE> initial(pixels.data(),pixels.data()+pixels.Length());
+    view.update(get<Snapshot>("download.bin"));
+    require(icon.Source()==originalIcon && radio.Source()==bitmap &&
+        !std::equal(initial.begin(),initial.end(),pixels.data()), "signal update did not reuse and repaint its bitmap");
+    view.update(phone);
     invokeButton(root,L"Automatic"); require(last==Command::Auto,"auto");
     invokeButton(root,L"Wifi"); require(last==Command::Wifi,"wifi");
     view.update(get<Snapshot>("wifi.bin"));
