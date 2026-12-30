@@ -13,9 +13,11 @@ Entries in resources/base/media/:
   ic_statusbar_signal_{0,1,2,3,4,5}_lang.svg
   ic_statusbar_signal_type_{2g,3g,4g,5g}_lang.svg
   ic_statusbar_signal_{up_down_none,up,down,up_down}.svg
+  collect_ic_public_exit.svg (tray menu Exit, SHA-256
+  f8e653f38e25f247bafb1e758090af85c65aeff6cd3899f6693d8f26d4c2e72a)
 src/Desktop/Assets/Firmware contains the source files unchanged.
-tools/package_status_icons.py packages the ICO and the signal-layers.png
-alpha masks. The panel and Windows network slot share the original geometry,
+tools/package_status_icons.py packages the ICO and the exit.png and
+signal-layers.png alpha masks. The panel and Windows network slot share the original geometry,
 using foreground colors chosen for the displayed background.
 
 Huawei handset SceneBoard status-bar artwork

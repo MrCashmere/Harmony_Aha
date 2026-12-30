@@ -21,12 +21,14 @@ internal sealed class SignalArtwork : IDisposable
         return (Icon)source.Clone();
     }
 
-    internal SignalArtwork()
+    internal static Bitmap LoadGlyph(string file)
     {
-        using var stream = Resource("signal-layers.png");
-        using var sheet = Image.FromStream(stream);
-        layers = new Bitmap(sheet);
+        using var stream = Resource(file);
+        using var image = Image.FromStream(stream);
+        return new Bitmap(image);
     }
+
+    internal SignalArtwork() => layers = LoadGlyph("signal-layers.png");
 
     // The original bars, radio type and activity assets are registered to
     // the same 98 x 64 viewBox. Trim only the outside padding as one unit.
@@ -225,10 +227,7 @@ internal sealed class DeviceAvatar : Control
     internal DeviceAvatar(bool phone, int logicalSize)
     {
         isPhone = phone;
-        string name = phone ? "CommShare.Assets.phone.png" : "CommShare.Assets.computer.png";
-        using var stream = typeof(DeviceAvatar).Assembly.GetManifestResourceStream(name) ?? throw new InvalidDataException(name);
-        using var image = Image.FromStream(stream);
-        glyph = new Bitmap(image);
+        glyph = SignalArtwork.LoadGlyph(phone ? "phone.png" : "computer.png");
         DoubleBuffered = true;
         TabStop = false;
         Anchor = AnchorStyles.Left;

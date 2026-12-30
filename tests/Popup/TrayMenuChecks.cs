@@ -1,0 +1,75 @@
+using CommShare.Desktop;
+
+namespace CommShare;
+
+internal static partial class PopupChecks
+{
+    private static void CheckTrayMenu(string directory)
+    {
+        Directory.CreateDirectory(directory);
+        using var menu = new TrayMenu();
+        _ = menu.Handle;
+        int D(int n) => menu.LogicalToDeviceUnits(n);
+        var screen = Screen.PrimaryScreen!.WorkingArea;
+        var point = new Point(screen.Left + screen.Width / 2 - D(96), screen.Top + screen.Height / 2 - D(88));
+        Size? first = null;
+        void Check(string name, PopupTheme theme)
+        {
+            menu.ApplyTheme(theme);
+            menu.Show(point);
+            Pump(230);
+            var items = menu.Items.OfType<ToolStripMenuItem>().ToArray();
+            Console.WriteLine($"{name}: dpi={menu.DeviceDpi} size={menu.Size}");
+            if (menu.DropShadowEnabled || items.Length != 5 || !menu.Visible || menu.Width < D(178) || menu.Width > D(210) ||
+                menu.Height > D(190) || (first != null && first != menu.Size))
+                throw new Exception("Tray menu dimensions changed or overflowed.");
+            first = menu.Size;
+            foreach (var row in items)
+            {
+                if (!menu.ClientRectangle.Contains(row.Bounds) || row.Height < D(28) ||
+                    TextRenderer.MeasureText(row.Text, row.Font, Size.Empty, TextFormatFlags.NoPadding).Width > row.Width - D(64))
+                    throw new Exception($"Clipped tray item: {row.Text} {row.Bounds}");
+            }
+            if (Application.HighDpiMode == HighDpiMode.PerMonitorV2)
+                CaptureWindow(menu, Path.Combine(directory, name + ".png"));
+        }
+
+        menu.SetState(AutoConnectMode.SameAccount, paired: false, atLogin: false);
+        Check("unpaired-dark", PopupTheme.Dark);
+        if (!menu.Account.Checked || menu.Offline.Enabled || menu.Login.Enabled ||
+            menu.GetNextItem(menu.OpenPanel, ArrowDirection.Down) != menu.Account)
+            throw new Exception("Unavailable options must be skipped when navigating.");
+        menu.Close();
+        menu.SetState(AutoConnectMode.Offline, paired: true, atLogin: true);
+        Check("paired-light", PopupTheme.Light);
+        if (menu.Account.Checked || !menu.Offline.Checked || !menu.Login.Checked ||
+            menu.Login.Text != "登录后自动启动") throw new Exception("Offline settings are inconsistent.");
+        menu.Close();
+        menu.SetState(AutoConnectMode.Off, paired: true, atLogin: false);
+        Check("paired-dark", PopupTheme.Dark);
+        menu.Account.Select();
+        Pump(80);
+        if (Application.HighDpiMode == HighDpiMode.PerMonitorV2)
+        {
+            var path = Path.Combine(directory, "hover-dark.png");
+            CaptureWindow(menu, path);
+            using var pixels = new Bitmap(path);
+            int mid = menu.Account.Bounds.Top + menu.Account.Height / 2;
+            if (pixels.GetPixel(D(9), mid).ToArgb() != menu.BackColor.ToArgb() ||
+                pixels.GetPixel(menu.Width - D(50), mid).ToArgb() != menu.BackColor.ToArgb())
+                throw new Exception("Menu selection should change the label without painting a background.");
+        }
+        if (!menu.Account.Selected || menu.Login.Text != "登录后自动连接" || menu.Login.Checked ||
+            !menu.Login.Enabled || !menu.Offline.Enabled || menu.Account.Checked || menu.Offline.Checked)
+            throw new Exception("Unexpected disabled or checked setting.");
+        int clicks = 0;
+        menu.Account.Click += (_, _) => clicks++;
+        menu.Account.PerformClick();
+        if (clicks != 1) throw new Exception("The row must activate exactly once.");
+        menu.Close();
+        menu.SetState(AutoConnectMode.Offline, paired: false, atLogin: true);
+        if (!menu.Offline.Enabled || !menu.Login.Enabled)
+            throw new Exception("Existing settings must remain possible to turn off.");
+        Console.WriteLine("Passed: tray menu size, disabled and checked states, keyboard selection and item activation.");
+    }
+}

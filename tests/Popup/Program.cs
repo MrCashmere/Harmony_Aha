@@ -170,8 +170,14 @@ internal static partial class PopupChecks
             }
             return;
         }
-        if (args is ["--check-motion-96" or "--check-discovery-96", _]) Application.SetHighDpiMode(HighDpiMode.DpiUnaware);
+        if (args is ["--check-motion-96" or "--check-discovery-96" or "--check-menu-96", _])
+            Application.SetHighDpiMode(HighDpiMode.DpiUnaware);
         ApplicationConfiguration.Initialize();
+        if (args is ["--check-menu" or "--check-menu-96", var directory])
+        {
+            CheckTrayMenu(directory);
+            return;
+        }
         var root = ProductStorage.Pairing;
         try
         {

@@ -347,37 +347,19 @@ internal sealed class ActionChip : Control
 
 internal sealed class PopupMenuRenderer(PopupTheme theme) : ToolStripProfessionalRenderer
 {
-    protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e) => e.Graphics.Clear(theme.Card);
+    protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e) => e.Graphics.Clear(e.ToolStrip.BackColor);
     protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
     {
         using var pen = new Pen(theme.Border, 1f);
         e.Graphics.DrawRectangle(pen, 0, 0, e.AffectedBounds.Width - 1, e.AffectedBounds.Height - 1);
     }
     protected override void OnRenderImageMargin(ToolStripRenderEventArgs e) { }
-    protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
+    protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
     {
-        var r = e.ImageRectangle;
-        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        using var pen = new Pen(theme.Accent, Math.Max(1.6f, r.Height * .12f))
-        { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
-        e.Graphics.DrawLines(pen, new PointF[]
-        {
-            new(r.X + .16f * r.Width, r.Y + .52f * r.Height),
-            new(r.X + .40f * r.Width, r.Y + .76f * r.Height),
-            new(r.X + .86f * r.Width, r.Y + .24f * r.Height)
-        });
-    }
-    protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
-    {
-        if (!e.Item.Selected || e.ToolStrip is null) return;
-        using var fill = new SolidBrush(theme.Tint);
-        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        var radius = e.ToolStrip.LogicalToDeviceUnits(12);
-        e.Graphics.FillRoundedRectangle(fill, new Rectangle(3, 1, e.Item.Width - 6, e.Item.Height - 2), new Size(radius, radius));
-    }
-    protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
-    {
-        e.TextColor = !e.Item.Enabled ? theme.Muted : e.Item.Selected ? theme.Accent : theme.Text;
-        base.OnRenderItemText(e);
+        if (e.ToolStrip is not { } menu) return;
+        int inset = menu.LogicalToDeviceUnits(14);
+        int y = e.Item.Height / 2;
+        using var pen = new Pen(theme.Border);
+        e.Graphics.DrawLine(pen, inset, y, e.Item.Width - inset, y);
     }
 }

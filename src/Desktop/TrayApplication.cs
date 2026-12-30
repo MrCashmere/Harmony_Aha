@@ -8,6 +8,7 @@ internal sealed class TrayApplication : ApplicationContext
     private readonly AutoConnectCoordinator autoConnect;
     private readonly Icon appIcon = SignalArtwork.TrayIcon(SystemInformation.SmallIconSize);
     private readonly NotifyIcon tray;
+    private readonly TrayMenu menu = new();
     private DateTime dismissedAt;
     private Point? menuOrigin;
     private int popupRequest;
@@ -48,41 +49,24 @@ internal sealed class TrayApplication : ApplicationContext
         popup.PairingCompleted += autoConnect.NotifyPairingCompleted;
         popup.LidChanged += autoConnect.NotifyLidChanged;
         popup.CheckNetworkBeforeRetry = autoConnect.Mode == AutoConnectMode.Offline;
-        var menu = new ContextMenuStrip { ShowImageMargin = false, ShowCheckMargin = true, Padding = new Padding(6) };
-        menu.Items.Add("通信共享", null, async (_, _) => await ShowPopupAsync(menuOrigin));
-        var offline = new ToolStripMenuItem("无网时连接已配对手机")
+        menu.OpenPanel.Click += async (_, _) => await ShowPopupAsync(menuOrigin);
+        menu.Offline.Click += async (_, _) => await ToggleModeAsync(AutoConnectMode.Offline);
+        menu.Account.Click += async (_, _) => await ToggleModeAsync(AutoConnectMode.SameAccount);
+        menu.Login.Click += (_, _) =>
         {
-            ToolTipText = "开盖、唤醒或断网时自动连接，可能使用手机流量。与同账号自动连接二选一。"
-        };
-        offline.Click += async (_, _) => await ToggleModeAsync(AutoConnectMode.Offline);
-        menu.Items.Add(offline);
-        var autoAccount = new ToolStripMenuItem("同账号自动连接");
-        autoAccount.Click += async (_, _) => await ToggleModeAsync(AutoConnectMode.SameAccount);
-        menu.Items.Add(autoAccount);
-        var login = new ToolStripMenuItem("登录后自动连接");
-        login.Click += (_, _) =>
-        {
-            if (!LoginConnection.TrySet(!login.Checked))
+            if (!LoginConnection.TrySet(!menu.Login.Checked))
                 tray.ShowBalloonTip(3000, "通信共享", "无法更改登录启动设置", ToolTipIcon.Warning);
         };
-        menu.Items.Add(login);
-        menu.Items.Add("退出", null, (_, _) => Exit());
-        foreach (ToolStripItem item in menu.Items) item.Padding = new Padding(10, 6, 10, 6);
+        menu.Quit.Click += (_, _) => Exit();
         tray.ContextMenuStrip = menu;
         _ = menu.Handle;
         _ = popup.Handle;
         activation = ThreadPool.RegisterWaitForSingleObject(activate, (_, _) => RequestPopup(),
             null, Timeout.Infinite, executeOnlyOnce: false);
-        PopupControls.ApplyWindowFrame(menu, PopupTheme.Current, smallCorners: true);
         menu.Opening += (_, _) =>
         {
             menuOrigin = Cursor.Position;
-            offline.Checked = autoConnect.Mode == AutoConnectMode.Offline;
-            offline.Enabled = offline.Checked || popup.CanUseSavedPhone;
-            autoAccount.Checked = autoConnect.Mode == AutoConnectMode.SameAccount;
-            login.Text = offline.Checked ? "登录后自动启动" : "登录后自动连接";
-            login.Checked = LoginConnection.Enabled;
-            login.Enabled = login.Checked || popup.CanUseSavedPhone;
+            menu.SetState(autoConnect.Mode, popup.CanUseSavedPhone, LoginConnection.Enabled);
             ApplyTheme();
         };
         tray.MouseClick += async (_, args) =>
@@ -159,7 +143,7 @@ internal sealed class TrayApplication : ApplicationContext
 
     private void ThemeChanged(object sender, Microsoft.Win32.UserPreferenceChangedEventArgs args)
     {
-        if (!popup.IsDisposed && tray.ContextMenuStrip is { IsHandleCreated: true, IsDisposed: false } menu)
+        if (!popup.IsDisposed && menu.IsHandleCreated && !menu.IsDisposed)
             menu.BeginInvoke(ApplyTheme);
     }
 
@@ -167,14 +151,11 @@ internal sealed class TrayApplication : ApplicationContext
 
     private void ApplyTheme()
     {
-        if (popup.IsDisposed || tray.ContextMenuStrip is not { IsDisposed: false } menu) return;
+        if (popup.IsDisposed || menu.IsDisposed) return;
         var colors = PopupTheme.Current;
         if (colors == theme) return;
         theme = colors;
-        menu.BackColor = colors.Card;
-        menu.ForeColor = colors.Text;
-        menu.Renderer = new PopupMenuRenderer(colors);
-        PopupControls.ApplyWindowFrame(menu, colors, smallCorners: true);
+        menu.ApplyTheme(colors);
         popup.ApplyTheme(colors);
     }
 
@@ -216,7 +197,7 @@ internal sealed class TrayApplication : ApplicationContext
         Application.Idle -= PrepareOnLaunch;
         Microsoft.Win32.SystemEvents.UserPreferenceChanged -= ThemeChanged;
         tray.Visible = false;
-        tray.ContextMenuStrip?.Dispose();
+        menu.Dispose();
         tray.Dispose();
         autoConnect.Dispose();
         tile.Dispose();

@@ -23,6 +23,9 @@ with Image.open(tray) as original:
     icon.putalpha(rgba.getchannel("A"))
     icon.save(assets / "communicationshare.ico", sizes=[(s, s) for s in (16, 20, 24, 28, 32, 40, 48, 64, 128)])
 
+exit_icon = (sources / "collect_ic_public_exit.svg").read_text(encoding="utf-8")
+(assets / "exit.png").write_bytes(resvg_py.svg_to_bytes(svg_string=exit_icon, width=96, height=96))
+
 # Keep the original shared 98 x 64 coordinate system. Row order matches SignalArtwork.
 layers = ([f"{level}_lang" for level in range(6)] +
           [f"type_{radio}g_lang" for radio in range(2, 6)] +
