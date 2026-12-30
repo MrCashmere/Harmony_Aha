@@ -6,7 +6,7 @@ Use your Huawei phone’s mobile data on a Windows PC without turning on the pho
 
 <p>
   <img src="https://raw.githubusercontent.com/flypigJ/commshare/main/docs/images/wifi.png" width="316" alt="CommShare with Wi-Fi selected">
-  <img src="https://raw.githubusercontent.com/flypigJ/commshare/main/docs/images/mobile-data.png" width="316" alt="CommShare with mobile data selected and the option to restore automatic switching at the bottom right">
+  <img src="https://raw.githubusercontent.com/flypigJ/commshare/main/docs/images/mobile-data.png" width="316" alt="Mobile data selected, with upload and download indicators beside the signal bars">
 </p>
 
 ## Connect your phone
@@ -30,11 +30,13 @@ Leave CommShare running in the tray. When you open the lid, wake the PC or lose 
 
 ## Switch networks
 
-By default, CommShare prefers Wi-Fi. If the panel says **使用 Wi-Fi** (Using Wi-Fi), your phone is connected and on standby. CommShare tries to switch to your phone if Wi-Fi loses internet access.
+By default, CommShare prefers Wi-Fi. If the panel says **电脑使用 Wi-Fi** (Using Wi-Fi), your phone is connected and on standby. CommShare tries to switch to your phone if Wi-Fi loses internet access.
 
 To use your phone right away, click **移动数据** (Mobile data). Keep Wi-Fi on for the direct link to your phone.
 
-If you see **恢复自动** (Auto) in the bottom right, you’ve selected a network manually. Click it to turn automatic switching back on.
+The check mark shows your selection. The line below the phone name shows the connection your PC is using, which may differ from the phone’s own default network. Select **自动切换** (Automatic) to prefer Wi-Fi again.
+
+When your PC uses the phone connection, ▲ and ▼ beside the signal bars show recent uploads and downloads on that shared connection. They only reflect traffic from this PC.
 
 Sharing continues when you dismiss the panel. Click the signal icon in the system tray or double-click `CommShare.exe` again to reopen it. Click **停止共享** (Stop sharing) to disconnect.
 

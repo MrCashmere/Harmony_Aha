@@ -6,7 +6,7 @@
 
 <p>
   <img src="https://raw.githubusercontent.com/flypigJ/commshare/main/docs/images/wifi.png" width="316" alt="通信共享面板，当前使用 Wi-Fi">
-  <img src="https://raw.githubusercontent.com/flypigJ/commshare/main/docs/images/mobile-data.png" width="316" alt="切换到移动数据后的面板，右下角可恢复自动选择">
+  <img src="https://raw.githubusercontent.com/flypigJ/commshare/main/docs/images/mobile-data.png" width="316" alt="勾选移动数据，信号格旁显示上行和下行活动">
 </p>
 
 ## 第一次连接
@@ -30,11 +30,13 @@
 
 ## 切换网络
 
-默认情况下，电脑优先用 Wi-Fi 上网。连上手机后仍显示 **使用 Wi-Fi**，说明手机正在待命。Wi-Fi 无法上网时，CommShare 会尝试切到手机。
+默认情况下，电脑优先用 Wi-Fi 上网。连上手机后仍显示 **电脑使用 Wi-Fi**，说明手机正在待命。Wi-Fi 无法上网时，CommShare 会尝试切到手机。
 
 想马上用手机流量，点 **移动数据**。请保持 Wi-Fi 开启，电脑还要用它和手机直连。
 
-如果面板右下角有 **恢复自动**，说明你手动选过网络。点一下就能恢复自动切换。
+勾号表示选择的策略，手机名称下方显示电脑实际使用的网络。点 **自动切换**，即可恢复 Wi-Fi 优先。手机自己的默认网络可能与电脑不同。
+
+电脑通过手机上网时，信号格旁的 ▲ 和 ▼ 分别表示近期有数据发出和收到。角标只反映这台电脑的共享流量。
 
 收起面板后共享会继续。点系统托盘里的信号图标，或再次双击 `CommShare.exe`，就能打开面板。要断开连接，点 **停止共享**。
 

@@ -86,6 +86,10 @@ internal static class PopupChecks
                 popup.ShowAnimated();
                 Pump(280);
                 if (!popup.Visible) throw new Exception("ShowAnimated left SharingWindow hidden.");
+                var computer = Descendants(popup).OfType<Label>().Single(l => l.Text == "我的电脑");
+                if (!computer.Visible || computer.Width < computer.PreferredWidth ||
+                    !popup.ClientRectangle.Contains(popup.RectangleToClient(computer.RectangleToScreen(computer.ClientRectangle))))
+                    throw new Exception("The header must show the computer label completely.");
                 var install = FindButton(popup, "安装 Npcap");
                 var share = FindButton(popup, "开始共享");
                 if (!install.Visible || !install.Enabled || share.Enabled || popup.IsGrantReady)
@@ -101,16 +105,32 @@ internal static class PopupChecks
                     throw new Exception("One click should prepare and start sharing.");
                 CaptureWindow(popup, Path.Combine(outDir, "popup-active-phone-dark.png"));
 
-                // Switch to manual Wi-Fi via RouteStrip click simulation (reflects SelectRoute + sliding pill + FitContent height)
-                var selectMethod = typeof(SharingWindow).GetMethod("SelectRoute",
-                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
-                    ?? throw new Exception("SelectRoute not found.");
-                selectMethod.Invoke(popup, ["wifi"]);
-                Pump(320);
+                void CheckRoute(string choice, string status)
+                {
+                    var options = Descendants(popup).OfType<RouteOption>().Where(o => o.Visible).ToArray();
+                    if (options.Length != 3 || options.Single(o => o.Checked).Route != choice ||
+                        !Descendants(popup).OfType<Label>().Any(l => l.Visible && l.Text == status) ||
+                        options.Any(o => !popup.ClientRectangle.Contains(popup.RectangleToClient(o.RectangleToScreen(o.ClientRectangle)))))
+                        throw new Exception($"Unexpected or clipped route selector: {choice}, {status}");
+                }
+                void Choose(string choice)
+                {
+                    Descendants(popup).OfType<RouteOption>().Single(o => o.Route == choice).PerformClick();
+                    Pump(250);
+                }
+                CheckRoute("auto", "电脑使用移动数据");
+                Choose("wifi");
+                CheckRoute("wifi", "电脑使用 Wi-Fi");
                 CaptureWindow(popup, Path.Combine(outDir, "popup-active-wifi-dark.png"));
-
-                // Switch back to mobile data and render Light theme
-                selectMethod.Invoke(popup, ["auto"]);
+                Choose("phone");
+                CheckRoute("phone", "电脑使用移动数据");
+                SharingGrant.AdvanceCounters();
+                Pump(300);
+                if ((popup.QuickTileWithTraffic & 0x88) != 0x88 || (popup.QuickTileState & 0x88) != 0)
+                    throw new Exception("The extended tile must show both directions without changing the legacy byte.");
+                CaptureWindow(popup, Path.Combine(outDir, "popup-traffic-dark.png"));
+                Choose("auto");
+                CheckRoute("auto", "电脑使用移动数据");
                 popup.ApplyTheme(PopupTheme.Light);
                 Pump(280);
                 CaptureWindow(popup, Path.Combine(outDir, "popup-active-phone-light.png"));
@@ -162,6 +182,15 @@ internal static class PopupChecks
         }
     }
 
+    private static IEnumerable<Control> Descendants(Control root)
+    {
+        foreach (Control child in root.Controls)
+        {
+            yield return child;
+            foreach (var nested in Descendants(child)) yield return nested;
+        }
+    }
+
     private static Button FindButton(Control root, string text)
     {
         var pending = new Queue<Control>();
@@ -188,7 +217,7 @@ internal static class PopupChecks
     private static void CaptureWindow(SharingWindow popup, string path)
     {
         var screen = SystemInformation.VirtualScreen;
-        var rect = Rectangle.Inflate(popup.Bounds, popup.LogicalToDeviceUnits(16), popup.LogicalToDeviceUnits(16));
+        var rect = popup.Bounds;
         rect.Intersect(screen);
         using var bmp = new Bitmap(rect.Width, rect.Height);
         using (var g = Graphics.FromImage(bmp))
@@ -207,12 +236,12 @@ internal static class PopupChecks
     private static void CheckFrame(SharingWindow popup, PopupTheme theme)
     {
         var page = popup.Controls[0].Controls[0];
-        var footer = page.Controls[page.Controls.Count - 1];
-        var area = footer.RectangleToScreen(footer.ClientRectangle);
+        var header = page.Controls[0];
+        var area = header.RectangleToScreen(header.ClientRectangle);
         var center = new Point(area.Left + area.Width / 2, area.Top + area.Height / 2);
         if (!popup.Bounds.Contains(area) || GetAncestor(WindowFromPoint(center), 2) != popup.Handle)
-            throw new Exception("The desktop must fully expose the popup footer.");
-        // The footer contains the canvas in its margins and the computer icon
+            throw new Exception("The desktop must fully expose the popup header.");
+        // The header contains the canvas in its margins and the computer icon
         // and name inside. A blank or unpainted footer must fail even if layout ran.
         using var pixels = new Bitmap(area.Width, area.Height);
         using (var graphics = Graphics.FromImage(pixels))

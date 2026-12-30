@@ -9,7 +9,7 @@ namespace CommShare.Desktop;
 
 // A same-user ShellHost may poll the presentation byte or request one of the two
 // explicit actions. This channel never reaches the privileged engine or pairing files.
-internal sealed class QuickTileChannel(Func<byte> state, Action<bool> request) : IDisposable
+internal sealed class QuickTileChannel(Func<bool, byte> state, Action<bool> request) : IDisposable
 {
     private readonly CancellationTokenSource lifetime = new();
     private NamedPipeServerStream? server;
@@ -33,13 +33,16 @@ internal sealed class QuickTileChannel(Func<byte> state, Action<bool> request) :
                 using var peer = Process.GetProcessById(pid);
                 if (peer.SessionId != self.SessionId || !string.Equals(peer.MainModule?.FileName,
                         Path.Combine(Environment.SystemDirectory, "ShellHost.exe"), StringComparison.OrdinalIgnoreCase)) continue;
+                bool extended = false;
                 while (await pipe.ReadAsync(data, token) == 1)
                 {
-                    if (data[0] > 2 || token.IsCancellationRequested) break;
+                    if (data[0] > 3 || token.IsCancellationRequested) break;
+                    // Only an explicit extended poll opts this connection into the two activity bits.
+                    if (data[0] == 3) extended = true;
                     if (data[0] is 1 or 2 && ShellLayout.ActivePanel() is var panel && panel != 0 &&
                         GetWindowThreadProcessId(panel, out int owner) != 0 && owner == pid && !peer.HasExited)
                         request(data[0] == 1);
-                    data[0] = state();
+                    data[0] = state(extended);
                     await pipe.WriteAsync(data, token);
                 }
             }

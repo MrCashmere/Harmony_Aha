@@ -30,7 +30,7 @@ internal sealed class TrayApplication : ApplicationContext
         connectAtLogin = atLogin;
         tray = new NotifyIcon { Icon = GetIcon(), Text = "通信共享  未连接", Visible = true };
         popup = new SharingWindow();
-        tile = new QuickTileChannel(() => popup.QuickTileState, TileRequested);
+        tile = new QuickTileChannel(extended => extended ? popup.QuickTileWithTraffic : popup.QuickTileState, TileRequested);
         autoConnect = new AutoConnectCoordinator(
             CommShareSettings.ConnectionMode,
             canUseSavedPhone: () => popup.CanUseSavedPhone,
