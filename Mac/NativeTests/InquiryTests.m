@@ -221,7 +221,7 @@ static void replyOpen(void) {
 // the framework callbacks while C# calls the same exports as the Mac app.
 int cs_permission(int kind,int request) { assert(kind==1); return 1; }
 enum { Pump, ListPaired, CompleteScan, FreeInquiry, Connect, VerifyClosed,
-       HoldStop, AfterStop, ExistingChannel, StallLink, StallService, StallChannel, RejectChannel };
+       HoldStop, AfterStop, ExistingChannel, StallLink, StallService, StallChannel, RejectChannel, EarlyData };
 unsigned cs_fixture_step(int command) {
     @autoreleasepool {
         if (!phone) phone=[IOBluetoothDevice new];
@@ -271,6 +271,23 @@ unsigned cs_fixture_step(int command) {
         } else if (command==RejectChannel) {
             replySDP(0);
             [channelDelegate rfcommChannelOpenComplete:channel status:(IOReturn)0xe00002bc];
+        } else if (command==EarlyData) {
+            replySDP(0);
+            uint8_t message[]={
+                0xce,0xfa,0xbe,0xba, 13,0,0,0, 11,0,0,0,0,0,0,0,
+                0,0,0,0, 4,0,0,0, 't','e','s','t'
+            };
+            [channelDelegate rfcommChannelData:channel data:message length:5];
+            drain();
+            maxPacket=0;
+            replyOpen();
+            [channelDelegate rfcommChannelData:channel data:message+5 length:16];
+            drain();
+            maxPacket=512;
+            [channelDelegate rfcommChannelData:channel data:message+21 length:sizeof(message)-21];
+            memset(message,0,sizeof(message));
+            drain();
+            replyOpen();
         }
         drain();
     }
@@ -678,6 +695,64 @@ static void lateChannelEvents(void) {
     disconnectPhone(91);
     puts("PASS  Native / channel timeout, late events and borrowed packet ownership across retries");
 }
+static void dataBeforeReady(void) {
+    uint8_t a[]={11,12,13}, b[]={42,43};
+    connectPhone(93);
+    replySDP(0);
+    [channelDelegate rfcommChannelData:channel data:a length:sizeof(a)];
+    memset(a,0,sizeof(a));
+    drain();
+    maxPacket=0;
+    replyOpen();
+    [channelDelegate rfcommChannelData:channel data:b length:sizeof(b)];
+    memset(b,0,sizeof(b));
+    drain();
+    assert(!count);
+    maxPacket=512;
+    advance(250);
+    expect(0,93,Connected,512);
+    assert(count==3 && events[1].code==3 && events[2].code==2 && firstByte==42);
+    expect(1,93,4,0);
+    expect(2,93,4,0);
+    replyOpen();
+    assert(count==3);
+    disconnectPhone(93);
+    puts("PASS  Native / buffered fragments before open and delayed MTU arrive once in order");
+
+    for (int mismatch=0;mismatch<2;mismatch++) {
+        connectPhone(94);
+        replySDP(0);
+        [channelDelegate rfcommChannelData:channel data:a length:sizeof(a)];
+        drain();
+        assert(!count);
+        if (mismatch) {
+            actualNumber=8;
+            replyOpen();
+            expect(0,94,Ended,5);
+            assert(count==1);
+            actualNumber=7;
+        }
+        disconnectPhone(94);
+        connectPhone(95);
+        replySDP(0);
+        replyOpen();
+        expect(0,95,Connected,512);
+        assert(count==1);
+        disconnectPhone(95);
+    }
+    puts("PASS  Native / cancel and channel mismatch discard pending data before retry");
+
+    connectPhone(96);
+    replySDP(0);
+    for (int i=0;i<65;i++) {
+        [channelDelegate rfcommChannelData:channel data:a length:sizeof(a)];
+        drain();
+    }
+    expect(0,96,Ended,5);
+    assert(count==1 && !channelDelegate);
+    disconnectPhone(96);
+    puts("PASS  Native / an overflowing pre-open buffer closes cleanly without publishing a partial stream");
+}
 static void lateServiceEvents(void) {
     servicePresent=NO;
     connectPhone(92);
@@ -763,6 +838,7 @@ int main(void) {
         serviceRecovery();
         cachedRecords();
         lateChannelEvents();
+        dataBeforeReady();
         lateServiceEvents();
         lostDeviceReplies();
         stress();

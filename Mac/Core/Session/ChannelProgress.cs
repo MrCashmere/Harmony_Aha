@@ -15,12 +15,16 @@ internal enum ChannelPath { None, Bluetooth, Wifi, Both }
 [JsonConverter(typeof(JsonStringEnumConverter<IncomingOpen>))]
 internal enum IncomingOpen { None, Tcp, UnsupportedTcp, UnsupportedBluetooth }
 
+[JsonConverter(typeof(JsonStringEnumConverter<RefusalSource>))]
+internal enum RefusalSource { DirectOpen, Initial, Activation, Route }
+
 // Only enumerated steps, elapsed time and presence flags may leave the session.
 // Do not include device addresses, listener ports, session names or data-call fields.
 internal readonly record struct ChannelDetails(ChannelStep Step, long ElapsedMs = 0,
     ChannelPath Reuse = ChannelPath.None, ChannelPath Endpoint = ChannelPath.None,
     IncomingOpen Incoming = IncomingOpen.None, ChannelPath Signal = ChannelPath.None, ChannelPath User = ChannelPath.None,
-    bool InitialAccepted = false, bool InitialClosed = false, bool? MobileReady = null, bool ConfigurationReceived = false);
+    bool InitialAccepted = false, bool InitialClosed = false, bool? MobileReady = null, bool ConfigurationReceived = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RefusalSource? Refusal = null);
 
 internal sealed class ChannelProgress(IFeedback ui)
 {
@@ -98,14 +102,14 @@ internal sealed class ChannelProgress(IFeedback ui)
         }
     }
 
-    internal ShareException Failure(Fault fault, int? result = null)
+    internal ShareException Failure(Fault fault, int? result = null, RefusalSource? refusal = null)
     {
         lock (gate)
         {
             stopped = true;
             if (fault == Fault.MobileConfiguration)
                 current = current with { Step = ChannelStep.Configuration };
-            return new(fault, result, channel: Snapshot);
+            return new(fault, result, channel: Snapshot with { Refusal = refusal });
         }
     }
 

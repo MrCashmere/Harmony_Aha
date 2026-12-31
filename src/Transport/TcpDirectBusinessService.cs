@@ -15,12 +15,21 @@ public sealed class TcpDirectBusinessService : IAsyncDisposable
     private readonly CancellationTokenSource life;private readonly SemaphoreSlim slots=new(4,4);private readonly Task accept;
     private readonly ConcurrentDictionary<long,Task> active=new();private readonly ConcurrentQueue<object> events=new();
     private long nextId;private int disposed;
-    internal Action<SharingEvent>? Progress { get; init; }
+    private readonly Action<SharingEvent>? progress;
+    private readonly Func<CancellationToken, Task>? waitForActivation;
     public IReadOnlyList<object> Events=>events.ToArray();public Task Completion=>accept;
     public TcpDirectBusinessService(TcpListener actualBoundListener,P2pAuthenticatedContext auth,string ownUuid,string peerUuid,int pid,int uid,
         Func<string,bool> admit,Func<DirectByteSession,CancellationToken,Task> handler,CancellationToken token,
         ReadOnlyMemory<byte> alternateBrKey=default,long alternateBrAuthSequence=0)
+        : this(actualBoundListener, auth, ownUuid, peerUuid, pid, uid, admit, handler, token,
+            alternateBrKey, alternateBrAuthSequence, null, null) { }
+    internal TcpDirectBusinessService(TcpListener actualBoundListener, P2pAuthenticatedContext auth, string ownUuid,
+        string peerUuid, int pid, int uid, Func<string,bool> admit, Func<DirectByteSession,CancellationToken,Task> handler,
+        CancellationToken token, ReadOnlyMemory<byte> alternateBrKey, long alternateBrAuthSequence,
+        Action<SharingEvent>? progress, Func<CancellationToken, Task>? waitForActivation)
     {
+        this.progress = progress;
+        this.waitForActivation = waitForActivation;
         if(!actualBoundListener.Server.IsBound||actualBoundListener.LocalEndpoint is not IPEndPoint local)throw new InvalidOperationException("Business socket must already be listening.");
         TcpDirectProtocol.ValidateAddress(local.Address);this.listener=actualBoundListener;this.auth=auth;this.alternateBrKey=alternateBrKey;this.alternateBrAuthSequence=alternateBrAuthSequence;
         this.ownUuid=ownUuid;this.peerUuid=peerUuid;this.pid=pid;this.uid=uid;this.admit=admit;this.handler=handler;
@@ -47,21 +56,22 @@ public sealed class TcpDirectBusinessService : IAsyncDisposable
         try
         {
             client.NoDelay=true;
-            Progress?.Invoke(SharingEvent.IncomingTcp);
+            progress?.Invoke(SharingEvent.IncomingTcp);
             Record(new{kind="AuthenticatedPeerBusinessTcpAccepted"});
             await RunAcceptedStreamAsync(client.GetStream(),auth.Key,auth.AuthSequence,auth.LocalRole,ownUuid,peerUuid,pid,uid,admit,async(session,token)=>
-            {opened = true;Record(new{kind="IncomingDirectApplicationOpened",session.SessionName,session.Mtu,session.PeerRequestedUk,session.OfferedCapabilities,negotiatedCapabilities=TcpDirectProtocol.SupportedChannelCapabilities});await handler(session,token);},life.Token,frame=>Record(new{kind="IncomingDirectOpenHeader",frame.Module,frame.Flag,authServerSideBit=frame.Sequence&1,bytes=frame.Payload.Length}),alternateBrKey,alternateBrAuthSequence);
+            {opened = true;Record(new{kind="IncomingDirectApplicationOpened",session.SessionName,session.Mtu,session.PeerRequestedUk,session.OfferedCapabilities,negotiatedCapabilities=TcpDirectProtocol.SupportedChannelCapabilities});await handler(session,token);},life.Token,frame=>Record(new{kind="IncomingDirectOpenHeader",frame.Module,frame.Flag,authServerSideBit=frame.Sequence&1,bytes=frame.Payload.Length}),alternateBrKey,alternateBrAuthSequence,waitForActivation);
         }
         catch(Exception e){
             if (!opened && !life.IsCancellationRequested &&
                 e is InvalidDataException or NotSupportedException or JsonException or FormatException or KeyNotFoundException)
-                Progress?.Invoke(SharingEvent.UnsupportedDirect);
+                progress?.Invoke(SharingEvent.UnsupportedDirect);
             Record(new{kind="IncomingDirectApplicationStopped",reason=e.GetType().Name,method=e.TargetSite?.Name,protocolReason=e.TargetSite?.DeclaringType==typeof(TcpDirectProtocol)?e.Message:null});}
         finally{client.Dispose();slots.Release();complete.TrySetResult();active.TryRemove(id,out _);}
     }
     internal static async Task RunAcceptedStreamAsync(Stream stream,ReadOnlyMemory<byte> key,long authSequence,P2pAuthRole localRole,string ownUuid,string peerUuid,int pid,int uid,
         Func<string,bool> admit,Func<DirectByteSession,CancellationToken,Task> handler,CancellationToken token,Action<ConnectionFrame>? observeOpen=null,
-        ReadOnlyMemory<byte> alternateBrKey=default,long alternateBrAuthSequence=0)
+        ReadOnlyMemory<byte> alternateBrKey=default,long alternateBrAuthSequence=0,
+        Func<CancellationToken, Task>? waitForActivation = null)
     {
         using var handshake=CancellationTokenSource.CreateLinkedTokenSource(token);handshake.CancelAfter(TimeSpan.FromSeconds(10));
         var frame=await P2pTcpAuthenticationServer.ReadAsync(stream,handshake.Token);observeOpen?.Invoke(frame);
@@ -74,6 +84,8 @@ public sealed class TcpDirectBusinessService : IAsyncDisposable
             opened=TcpDirectProtocol.ParseIncomingOpen(frame,key.Span,authSequence,localRole,peerUuid,allowed);
         try
         {
+            if (waitForActivation != null && opened.SessionName == SessionProbe.UserSession)
+                await waitForActivation(handshake.Token);
             if(!admit(opened.SessionName))throw new InvalidOperationException("Application control has not admitted this session.");
             ConnectionFrame reply=alternateBrKey.Length==32
                 ?TcpDirectProtocol.CreateOpenReplyWithFlag((usedBrKey?alternateBrKey:key).Span,usedBrKey?alternateBrAuthSequence:authSequence,frame.Sequence,replyFlag,ownUuid,pid,uid,opened.Mtu)

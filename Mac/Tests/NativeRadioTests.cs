@@ -7,7 +7,7 @@ internal static class NativeRadioTests
     private enum Step
     {
         Pump, ListPaired, CompleteScan, FreeInquiry, Connect, VerifyClosed,
-        HoldStop, AfterStop, ExistingChannel, StallLink, StallService, StallChannel, RejectChannel
+        HoldStop, AfterStop, ExistingChannel, StallLink, StallService, StallChannel, RejectChannel, EarlyData
     }
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate uint Drive(Step command);
@@ -90,6 +90,19 @@ internal static class NativeRadioTests
                 {
                     Phase.WaitingForInquiry, Phase.QueryingService, Phase.OpeningRfcomm, Phase.RadioReady
                 }));
+            }
+            drive(Step.VerifyClosed);
+        });
+        Case("NativeRadio / split first frame survives early data, delayed MTU and duplicate readiness", async () =>
+        {
+            var log = new Observer();
+            var opening = radio.ConnectAsync(phone, default, log);
+            drive(Step.EarlyData);
+            using (var stream = await opening)
+            {
+                var packet = await stream.ReadFrameAsync(TimeSpan.FromSeconds(2));
+                That(packet.Module == 13 && packet.Sequence == 11 && packet.Payload.SequenceEqual("test"u8.ToArray()));
+                That(log.Events.Count(x => x.Phase == Phase.RadioReady) == 1);
             }
             drive(Step.VerifyClosed);
         });

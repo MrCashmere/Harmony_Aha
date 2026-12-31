@@ -9,6 +9,7 @@ enum { Device=1, InquiryDone=2, Connected=3, Payload=4, WriteDone=5, Ended=6, St
 // For Stage and Ended, the otherwise unused length field carries IOReturn.
 enum { WaitingForStop=1, Linking=2, Querying=3, Targeted=4, Opening=5 };
 enum { LinkFailed=10, LinkTimeout=11, ServiceTimeout=12, ChannelTimeout=13 };
+enum { MaxFrameBytes=1048600, MaxEarlyPackets=64 };
 @class CSRadio;
 static CSRadio *current;
 
@@ -46,6 +47,10 @@ static CSDeviceRequest *targets[16];
     NSDate *lastUpdate;
     BluetoothRFCOMMChannelID before, channelID;
     NSData *transmitting;
+    // RFCOMM data can arrive before isOpen and getMTU agree. Retain the
+    // immutable copies already made by the delegate, scoped to this radio.
+    NSData *earlyPackets[MaxEarlyPackets];
+    size_t earlyCount, earlyBytes;
     uintptr_t generation;
     unsigned step, revision;
     BOOL opened, waiting;
@@ -61,6 +66,7 @@ static CSDeviceRequest *targets[16];
 - (void)stop:(int)reason;
 - (void)send:(NSData *)packet;
 - (void)overflow:(IOBluetoothRFCOMMChannel *)channel;
+- (void)received:(NSData *)packet from:(IOBluetoothRFCOMMChannel *)channel;
 @end
 
 static void CSDetach(IOBluetoothDeviceInquiry *sender) {
@@ -134,8 +140,8 @@ static void CSReleaseRequest(CSDeviceRequest *target) {
     if (!channel || !bytes || !length) return;
     // IOBluetooth owns bytes only during this call. Bound the amount of data
     // waiting for AppKit independently of the managed transport's limit.
-    if (length>1048600 || atomic_fetch_add(&queuedBytes,length)>2097152-length) {
-        if (length<=1048600) atomic_fetch_sub(&queuedBytes,length);
+    if (length>MaxFrameBytes || atomic_fetch_add(&queuedBytes,length)>2097152-length) {
+        if (length<=MaxFrameBytes) atomic_fetch_sub(&queuedBytes,length);
         dispatch_async(dispatch_get_main_queue(),^{ [current overflow:channel]; });
         return;
     }
@@ -144,7 +150,7 @@ static void CSReleaseRequest(CSDeviceRequest *target) {
         dispatch_async(dispatch_get_main_queue(),^{
             atomic_fetch_sub(&queuedBytes,length);
             if (!packet) [current overflow:channel];
-            else [current rfcommChannelData:channel data:(void *)packet.bytes length:packet.length];
+            else [current received:packet from:channel];
         });
     }
 }
@@ -209,6 +215,8 @@ static BOOL CSSameDevice(IOBluetoothDevice *a,IOBluetoothDevice *b) {
     current=nil;
     [self retireInquiry:YES];
     request=nil;
+    while (earlyCount) earlyPackets[--earlyCount]=nil;
+    earlyBytes=0;
     if (stream) {
         @try { [stream setDelegate:nil]; } @catch(id e) {}
         @try { [stream closeChannel]; } @catch(id e) {}
@@ -410,6 +418,14 @@ static BOOL CSSameDevice(IOBluetoothDevice *a,IOBluetoothDevice *b) {
     opened=YES;
     NSString *local __attribute__((objc_precise_lifetime))=[[IOBluetoothHostController defaultController] addressAsString];
     _report(_owner,Connected,mtu,NULL,0,local.UTF8String);
+    // Deliver only after the delegate, peer, channel number and MTU have
+    // all been checked, and after the managed stream has been published.
+    for (size_t i=0;i<earlyCount;i++) {
+        NSData *packet=earlyPackets[i];
+        _report(_owner,Payload,0,packet.bytes,(int)packet.length,NULL);
+        earlyPackets[i]=nil;
+    }
+    earlyCount=earlyBytes=0;
 }
 - (void)rfcommChannelOpenComplete:(IOBluetoothRFCOMMChannel *)channel status:(IOReturn)status {
     if (self!=current || step!=Opening || opened || !channel || stream!=channel) return;
@@ -421,14 +437,22 @@ static BOOL CSSameDevice(IOBluetoothDevice *a,IOBluetoothDevice *b) {
 - (void)overflow:(IOBluetoothRFCOMMChannel *)channel {
     if (self==current && channel==stream) [self stop:6];
 }
-- (void)rfcommChannelData:(IOBluetoothRFCOMMChannel *)channel data:(void *)bytes length:(size_t)length {
-    if (self!=current || channel!=stream || !bytes || !length) return;
+- (void)received:(NSData *)packet from:(IOBluetoothRFCOMMChannel *)channel {
+    if (self!=current || channel!=stream || !packet.length) return;
     if (!opened) {
         @try { [self checkChannel]; } @catch(id e) { [self stop:8]; return; }
-        if (!opened || self!=current) return;
+        if (self!=current) return;
+        if (!opened) {
+            if (step!=Opening || earlyCount>=MaxEarlyPackets || packet.length>MaxFrameBytes-earlyBytes) {
+                [self stop:5];
+                return;
+            }
+            earlyPackets[earlyCount++]=packet;
+            earlyBytes+=packet.length;
+            return;
+        }
     }
-    if (length>1048600) { [self stop:6]; return; }
-    _report(_owner,Payload,0,bytes,(int)length,NULL);
+    _report(_owner,Payload,0,packet.bytes,(int)packet.length,NULL);
 }
 - (void)rfcommChannelClosed:(IOBluetoothRFCOMMChannel *)channel {
     if (self==current && channel==stream) {

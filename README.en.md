@@ -11,7 +11,7 @@
 
 The Mac client targets the Mate 90 Pro Max running HarmonyOS 7. It supports Bluetooth pairing, joining a temporary phone-hosted Wi-Fi group, mobile data authorization, connectivity checks, Wi-Fi restoration and menu bar controls. The arm64 build and offline tests ran on Linux. Compatibility with the actual devices still needs verification.
 
-**Mac 1.0.6** handles delayed callbacks, authenticated link reuse over Bluetooth and changes in the Mac’s private Wi-Fi address after joining the group. If 1.0.5 stopped with `MobileTimeout` while opening the channel, quit the old app and replace the entire bundle. Keep the existing pairing. If the previous session ended during the password prompt, choose **开始共享 → 先授权再连接**. Diagnostics now distinguish endpoint negotiation, the phone callback, mobile setup and the data channel.
+**Mac 1.0.7** handles phone callbacks that arrive before approval, early Bluetooth packets and repeated handshakes. It rechecks addresses, routes and DNS during network changes. If you saw `MobileTimeout`, quit the old app, replace the entire bundle and keep your existing pairing. If a session ended during the password prompt, choose **开始共享 → 先授权再连接**. See the [offline test results](Mac/VALIDATION.md) (Chinese).
 
 ## Windows version
 

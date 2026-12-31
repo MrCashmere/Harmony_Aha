@@ -133,13 +133,21 @@ internal sealed class StationManager(IStationPlatform platform, Registry registr
         var now = await ReadAssociationAsync(token);
         if (now.Name != record.Iface || !now.Powered)
             throw new ShareException(Fault.Restore);
+        int originalIndex = now.Index;
+        async Task<Station> ReadSameInterfaceAsync()
+        {
+            var current = await ReadAssociationAsync(token);
+            if (current.Name != record.Iface || current.Index != originalIndex)
+                throw new ShareException(Fault.Restore);
+            return current;
+        }
         if (now.Is(record.Iface, record.Target, record.Bssid))
         {
             platform.Leave(record);
             for (int i = 0; i < 24 && now.Is(record.Iface, record.Target, record.Bssid); i++)
             {
                 await platform.WaitAsync(200, token);
-                now = await ReadAssociationAsync(token);
+                now = await ReadSameInterfaceAsync();
             }
             if (now.Is(record.Iface, record.Target, record.Bssid))
                 throw new ShareException(Fault.Restore);
@@ -151,8 +159,14 @@ internal sealed class StationManager(IStationPlatform platform, Registry registr
         if (!now.Associated && record.Original.Length > 0)
         {
             await platform.RejoinAsync(record, token);
-            for (int i = 0; i < 32 && !(now = await ReadAssociationAsync(token)).Associated; i++)
-                await platform.WaitAsync(250, token);
+            for (int i = 0; i <= 32; i++)
+            {
+                if (i > 0)
+                    await platform.WaitAsync(250, token);
+                now = await ReadSameInterfaceAsync();
+                if (now.Associated)
+                    break;
+            }
             if (!now.Associated || now.Name != record.Iface || now.Is(record.Iface, record.Target, record.Bssid))
                 throw new ShareException(Fault.Restore);
         }
@@ -304,9 +318,16 @@ internal sealed class StationLink(IStationPlatform platform, Station station, Of
         throw new ShareException(unavailable);
     }
     private bool Contains(IPAddress address) => platform.Assigned(Name).Contains(address);
+    private void RequireAddresses()
+    {
+        var assigned = platform.Assigned(Name);
+        if (control == null || !assigned.Contains(control) || DataSource != null && !assigned.Contains(DataSource))
+            throw new ShareException(Fault.AddressLost);
+    }
     internal bool OwnsControlAddress() => control != null && IsOwned() && Contains(control);
     internal Traffic Counters() => platform.Counters(Name);
-    private async Task ApplyAsync(Adjustment kind, CancellationToken token, IPAddress[]? dns = null)
+    private async Task ApplyAsync(Adjustment kind, CancellationToken token, IPAddress[]? dns = null,
+        bool onlyIfDnsMissing = false)
     {
         await RequireOwnedAsync(token);
         if (automatic)
@@ -319,15 +340,13 @@ internal sealed class StationLink(IStationPlatform platform, Station station, Of
             // A dialog may have been open for a long time. Recheck after
             // approval, including DHCP installing a route or DNS in the gap.
             await RequireOwnedAsync(token);
-            if (DataSource == null || !Contains(DataSource) || !Contains(ControlAddress))
+            RequireAddresses();
+            if (DataSource == null)
                 throw new ShareException(Fault.AddressLost);
             if (kind == Adjustment.Dns)
             {
-                await ConfirmPathAsync(Sentinel, token);
-                if (change.Dns.All((await platform.DnsAsync(token)).Contains))
+                if (!await NeedsDnsChangeAsync(change.Dns, onlyIfDnsMissing, token))
                     return;
-                foreach (var server in change.Dns)
-                    await ConfirmPathAsync(server, token, RouteTarget.Dns);
             }
             else
             {
@@ -338,6 +357,7 @@ internal sealed class StationLink(IStationPlatform platform, Station station, Of
                     throw PhonePathError(phone);
             }
             await RequireOwnedAsync(token);
+            RequireAddresses();
             applied = await lease.ActivateAsync(change, token);
             if (!applied && kind == Adjustment.Gateway)
             {
@@ -350,6 +370,8 @@ internal sealed class StationLink(IStationPlatform platform, Station station, Of
                 throw new ShareException(kind == Adjustment.Dns ? Fault.Dns : Fault.RouteSetup);
             lock (leases)
                 leases.Add(lease);
+            if (kind == Adjustment.Dns)
+                dnsApplied = true;
             await RequireOwnedAsync(token);
         }
         finally
@@ -502,6 +524,7 @@ internal sealed class StationLink(IStationPlatform platform, Station station, Of
     internal async Task<AssignedSharingSource> SelectSourceAsync(CancellationToken token)
     {
         await RequireOwnedAsync(token);
+        RequireAddresses();
         var route = await platform.RouteAsync(null, token, RouteTarget.Default);
         var egress = await platform.RouteAsync(Sentinel, token, RouteTarget.Internet);
         CheckEgress(route, egress);
@@ -518,6 +541,7 @@ internal sealed class StationLink(IStationPlatform platform, Station station, Of
         if (!WifiFacts.SameSubnet(source, offer.OwnerIp) || source.Equals(offer.OwnerIp) || !Contains(source))
             throw new RouteDetails(target, RouteState.OtherSource).Failure(Fault.AddressConflict);
         await RequireOwnedAsync(token);
+        RequireAddresses();
         DataSource = source;
         return new(Name, source, station.Index);
     }
@@ -526,6 +550,7 @@ internal sealed class StationLink(IStationPlatform platform, Station station, Of
         await RequireOwnedAsync(token);
         if (DataSource == null || !config.ConfigurationCandidate)
             throw new ShareException(Fault.MobileConfiguration);
+        RequireAddresses();
         var route = await platform.RouteAsync(null, token, RouteTarget.Default);
         if (route == null)
             await ApplyAsync(Adjustment.Gateway, token);
@@ -536,7 +561,7 @@ internal sealed class StationLink(IStationPlatform platform, Station station, Of
             .Select(s => IPAddress.TryParse(s, out var a) && a.ToString() == s ? a : null)
             .OfType<IPAddress>().Where(InternetCheck.UsableResolver).Distinct().Take(3).ToArray();
         if ((await platform.DnsAsync(token)).Count == 0)
-            await UsePhoneDnsAsync(token);
+            await UsePhoneDnsAsync(token, onlyIfMissing: true);
     }
     internal async Task<bool> CanUsePhoneDnsAsync(CancellationToken token)
     {
@@ -544,20 +569,29 @@ internal sealed class StationLink(IStationPlatform platform, Station station, Of
             return false;
         return suggestedDns.Except(await platform.DnsAsync(token)).Any();
     }
-    internal async Task UsePhoneDnsAsync(CancellationToken token)
+    internal async Task UsePhoneDnsAsync(CancellationToken token, bool onlyIfMissing = false)
     {
         if (dnsApplied)
             return;
         if (suggestedDns.Length == 0)
             throw new ShareException(Fault.Dns);
-        await ConfirmPathAsync(Sentinel, token);
-        var servers = await platform.DnsAsync(token);
-        if (suggestedDns.All(servers.Contains))
-            return;
-        foreach (var server in suggestedDns)
+        if (await NeedsDnsChangeAsync(suggestedDns, onlyIfMissing, token))
+            await ApplyAsync(Adjustment.Dns, token, suggestedDns, onlyIfMissing);
+    }
+    private async Task<bool> NeedsDnsChangeAsync(IPAddress[] proposed, bool onlyIfMissing, CancellationToken token)
+    {
+        bool Needed(IReadOnlyList<IPAddress> active) =>
+            (!onlyIfMissing || active.Count == 0) && !proposed.All(active.Contains);
+
+        if (!Needed(await platform.DnsAsync(token)))
+            return false;
+        foreach (var server in proposed)
             await ConfirmPathAsync(server, token, RouteTarget.Dns);
-        await ApplyAsync(Adjustment.Dns, token, suggestedDns);
-        dnsApplied = true;
+
+        // Each resolver lookup may run a separate system command. Recheck
+        // the default and read DNS last, both before prompting and on return.
+        await ConfirmPathAsync(Sentinel, token);
+        return Needed(await platform.DnsAsync(token));
     }
     internal async Task ConfirmPathAsync(IPAddress target, CancellationToken token, RouteTarget check = RouteTarget.Internet,
         bool waitForRoute = false)
@@ -567,17 +601,25 @@ internal sealed class StationLink(IStationPlatform platform, Station station, Of
         for (int attempt = 0; ; attempt++)
         {
             await RequireOwnedAsync(token);
-            if (DataSource == null || !Contains(DataSource))
+            RequireAddresses();
+            if (DataSource == null)
                 throw new ShareException(Fault.AddressLost);
+            // A specific host route may survive a change of the default.
+            // Never infer the system-wide path from the sentinel alone.
+            bool checkDefault = check == RouteTarget.Internet;
+            var current = checkDefault ? await platform.RouteAsync(null, token, RouteTarget.Default) : null;
             var path = await platform.RouteAsync(target, token, check);
-            if (path == null)
+            if (checkDefault)
+                CheckEgress(current, path);
+            if (path == null || checkDefault && current == null)
             {
                 if (waitForRoute && attempt < 10)
                 {
                     await platform.WaitAsync(100, token);
                     continue;
                 }
-                throw new RouteDetails(check, RouteState.Missing).Failure(Fault.RouteMissing);
+                throw new RouteDetails(checkDefault && current == null ? RouteTarget.Default : check, RouteState.Missing)
+                    .Failure(Fault.RouteMissing);
             }
             bool direct = WifiFacts.SameSubnet(target, offer.OwnerIp) && path.Gateway == null;
             if (path.Interface != Name || !direct && !path.Matches(Name, offer.OwnerIp))
@@ -587,14 +629,19 @@ internal sealed class StationLink(IStationPlatform platform, Station station, Of
                 throw new RouteDetails(check, RouteState.Missing).Failure(Fault.RouteMissing);
             if (!DataSource.Equals(actual))
                 throw new RouteDetails(check, RouteState.OtherSource).Failure(Fault.OtherRoute);
+            await RequireOwnedAsync(token);
+            RequireAddresses();
             return;
         }
     }
     internal async Task<IReadOnlyList<IPAddress>> DnsAsync(CancellationToken token)
     {
         var current = await platform.DnsAsync(token);
-        // Prefer the temporary servers only while macOS reports them as active.
-        return dnsApplied ? suggestedDns.Intersect(current).Union(current).ToArray() : current;
+        // Probes try two resolvers. Keep the system preference first unless
+        // an override is active, and reserve a fallback for an already active
+        // phone resolver even if scutil listed it third or later.
+        var phone = suggestedDns.Intersect(current);
+        return (dnsApplied ? phone : current.Take(1).Union(phone)).Union(current).ToArray();
     }
     internal async Task WatchAsync(Func<StationLink, CancellationToken, Task> action, CancellationToken token)
     {
@@ -614,10 +661,7 @@ internal sealed class StationLink(IStationPlatform platform, Station station, Of
                     if (leases.Any(lease => !lease.Alive))
                         throw new ShareException(Fault.HelperExited);
                 }
-                if (!Contains(ControlAddress))
-                    throw new ShareException(Fault.AddressLost);
-                if (DataSource != null && !Contains(DataSource))
-                    throw new ShareException(Fault.AddressLost);
+                RequireAddresses();
             }
             await work;
         }

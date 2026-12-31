@@ -24,6 +24,7 @@ internal sealed class OfflineClient : IMobileClient
     internal Fault? RadioFailure, AuthFailure;
     internal TaskCompletionSource? ProofGate;
     internal bool Refuse, Idle, Drop, SuggestDns, ChangedDns, GroupEnds;
+    internal bool RejectUpdate, OmitChannel;
     internal TaskCompletionSource? ApprovalGate;
     internal int EarlyRequests;
     internal RouteDetails? RouteProblem;
@@ -142,7 +143,9 @@ internal sealed class OfflineClient : IMobileClient
                 if (CallbackGate != null)
                     await CallbackGate.Task.WaitAsync(token);
                 await Task.Delay(70, token);
-                throw new ShareException(failure.Fault, failure.Fault == Fault.MobileDeclined ? 9 : null, channel: failure.Channel);
+                int? code = failure.Fault != Fault.MobileDeclined ? null :
+                    failure.Channel.Refusal == RefusalSource.Initial ? 2 : 9;
+                throw new ShareException(failure.Fault, code, channel: OmitChannel ? null : failure.Channel);
             }
             ui.Report(new(Phase.RequestMobile));
             if (Drop)
@@ -158,8 +161,18 @@ internal sealed class OfflineClient : IMobileClient
         finally { ui.Report(new(Phase.Restoring)); Restores++; }
     }
     public Task<bool> OfflineAsync(CancellationToken token) => Task.FromResult(Idle);
-    public void SetAutomatic(bool enabled) => Profile = Profile! with { Automatic = enabled };
-    public void Forget() => Profile = null;
+    public void SetAutomatic(bool enabled)
+    {
+        if (RejectUpdate)
+            throw new ShareException(Fault.Keychain);
+        Profile = Profile! with { Automatic = enabled };
+    }
+    public void Forget()
+    {
+        if (RejectUpdate)
+            throw new ShareException(Fault.Keychain);
+        Profile = null;
+    }
     public void Recheck(bool phoneDns = false)
     {
         ChangedDns = phoneDns;
@@ -289,7 +302,7 @@ internal static class Program
         using (var report = System.Text.Json.JsonDocument.Parse(model.Diagnostics()))
         {
             var root = report.RootElement;
-            Expect(root.GetProperty("format").GetInt32() == 6 && root.GetProperty("selectedSystemPaired").GetBoolean() &&
+            Expect(root.GetProperty("format").GetInt32() == 7 && root.GetProperty("selectedSystemPaired").GetBoolean() &&
                 !root.GetProperty("paired").GetBoolean());
             Expect(root.GetProperty("events").EnumerateArray().Last().GetProperty("NativeCode").GetString() == "0xE00002BC");
         }
@@ -568,7 +581,7 @@ internal static class Program
             var root = json.RootElement;
             var last = root.GetProperty("events").EnumerateArray().Last();
             var channel = last.GetProperty("Channel");
-            Expect(root.GetProperty("format").GetInt32() == 6 && root.GetProperty("lastStep").GetString() == "OpenChannel");
+            Expect(root.GetProperty("format").GetInt32() == 7 && root.GetProperty("lastStep").GetString() == "OpenChannel");
             Expect(last.GetProperty("Fault").GetString() == fault.ToString());
             Expect(channel.EnumerateObject().Count() == 11 && channel.GetProperty("Step").GetString() == details.Step.ToString() &&
                 channel.GetProperty("ElapsedMs").GetInt64() == details.ElapsedMs &&
@@ -581,6 +594,124 @@ internal static class Program
         await Click("journal");
         await Capture("37-channel-journal");
         ExpectInWindow("export");
+        window.Close();
+    }
+    private static async Task ExerciseInterruptions()
+    {
+        var client = new OfflineClient { Profile = new(OfflineClient.Phone, true), Idle = true };
+        model = new(client);
+        window = new(model, () => { }) { Width = 580, Height = 620 };
+        window.Show();
+        model.Load();
+        await model.Current;
+        List<string> failures = [];
+        void Verify(bool ok, string message)
+        {
+            if (!ok) failures.Add(message);
+        }
+        foreach (var id in new[] { "settings", "journal", "connect" })
+        {
+            await Click(id);
+            Expect(model.Modal);
+            window.Hide();
+            Verify(!model.Modal, "hidden " + id + " blocks background checks");
+            window.Show();
+            await Task.Delay(60);
+            if (model.Modal) await Click("home");
+            Expect(client.Shares == 0 && !model.Busy);
+        }
+        await Capture("38-return-from-menu");
+        var progress = new ChannelDetails(ChannelStep.Modem, 500, Signal: ChannelPath.Bluetooth);
+        client.ChannelProblem = (Fault.GroupClosed, progress);
+        client.OmitChannel = true;
+        model.Share();
+        await model.Current;
+        Expect(model.State.Fault == Fault.GroupClosed && model.LastStep == Phase.OpenChannel);
+        Verify(model.State.Channel == progress && model.Events[^1].Channel == progress, "missing channel on disconnect");
+        await Capture("39-interrupted-channel");
+        client.OmitChannel = false;
+        var late = progress with { Step = ChannelStep.Activation, Refusal = RefusalSource.Initial };
+        client.ChannelProblem = (Fault.MobileDeclined, late);
+        model.Share();
+        await model.Current;
+        Expect(model.State.PeerCode == 2 && model.AutoPaused && Words.Failure(model.State).Contains("个人热点"));
+        foreach (var source in new[] { RefusalSource.Activation, RefusalSource.DirectOpen, RefusalSource.Route })
+            Expect(!Words.Failure(model.State with { Channel = late with { Refusal = source } }).Contains("个人热点"));
+        using (var parsed = System.Text.Json.JsonDocument.Parse(model.Diagnostics()))
+        {
+            var last = parsed.RootElement.GetProperty("events").EnumerateArray().Last().GetProperty("Channel");
+            Expect(last.EnumerateObject().Count() == 12 && last.GetProperty("Step").GetString() == "Activation" &&
+                last.GetProperty("Refusal").GetString() == "Initial");
+        }
+        await Capture("42-late-refusal");
+        ExpectInWindow("retry");
+        client.ChannelProblem = null;
+        client.RouteProblem = new(RouteTarget.Internet, RouteState.OtherInterface);
+        model.Share();
+        await model.Current;
+        Expect(model.State.Fault == Fault.OtherRoute && model.State.Channel == null && model.LastStep == Phase.Preflight);
+        client.RouteProblem = null;
+        model.Share();
+        await Until(() => model.Live);
+        await Click("journal");
+        window.Hide();
+        Expect(model.Live && !model.Canceling);
+        window.Show();
+        if (model.Modal) await Click("home");
+        await Click("disconnect");
+        await model.Current;
+        Expect(model.AutoPaused);
+        client.RejectUpdate = true;
+        await Click("settings");
+        model.SetAutomatic(false);
+        await model.Current;
+        Verify(model.AutoPaused && model.Saved?.Automatic == true && model.State.Fault == Fault.Keychain,
+            "failed disable clears a manual stop");
+        Verify(window.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text?.Contains("未能保存") == true),
+            "missing save error in settings");
+        await Capture("40-save-failed");
+        await Click("home");
+        client.RejectUpdate = false;
+        model.SetAutomatic(true);
+        await model.Current;
+        Expect(!model.AutoPaused && model.Saved?.Automatic == true);
+        client.RejectUpdate = true;
+        model.Forget();
+        await model.Current;
+        Verify(model.AutoPaused && model.Saved?.Automatic == true && model.State.Fault == Fault.Keychain,
+            "failed forget permits automatic reconnect");
+        await Capture("41-forget-failed");
+        client.RejectUpdate = false;
+        model.Forget();
+        await model.Current;
+        Expect(model.Saved == null && !model.AutoPaused);
+        window.Close();
+        if (failures.Count != 0)
+            throw new Exception(string.Join(", ", failures));
+
+        // Exercise the actual launch delay and the visibility transition,
+        // including return from a hidden menu-bar connection, without hardware.
+        Application.Current!.RequestedThemeVariant = ThemeVariant.Dark;
+        client = new OfflineClient { Profile = new(OfflineClient.Phone, true), Idle = true };
+        model = new(client);
+        window = new(model, () => { }) { Width = 575, Height = 605 };
+        window.Show();
+        model.Load();
+        await model.Current;
+        await Click("settings");
+        await Task.Delay(6100);
+        await model.TickAsync();
+        Expect(model.Modal && client.Shares == 0);
+        window.Hide();
+        await model.TickAsync();
+        await Until(() => model.Live);
+        Expect(!window.IsVisible && client.Shares == 1 && client.EarlyRequests == 0);
+        window.Show();
+        await Capture("43-menu-reconnect");
+        ExpectInWindow("disconnect");
+        await Click("disconnect");
+        await model.Current;
+        Expect(model.AutoPaused && client.Restores == 1);
         window.Close();
     }
     [STAThread]
@@ -596,7 +727,9 @@ internal static class Program
         {
             try
             {
-                await Exercise();
+                if (!args.Contains("--interruptions"))
+                    await Exercise();
+                await ExerciseInterruptions();
                 Console.WriteLine($"UI  {passes} rendered states and interactions passed");
                 code = 0;
             }

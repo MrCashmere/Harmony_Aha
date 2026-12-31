@@ -28,6 +28,13 @@ internal sealed partial class MainWindow
     private void SettingsPage()
     {
         content.Children.Add(Text("设置", 21, Ink, true));
+        if (model.State.Phase == Phase.Failed && model.Previous is Operation.Save or Operation.Forget)
+        {
+            string action = model.Previous == Operation.Save ? "未能保存自动连接设置。" : "未能确认配对记录已删除。";
+            var message = Text(action + Words.Failure(model.State), 13, Danger);
+            message.Margin = new Thickness(0, 0, 14, 0);
+            content.Children.Add(message);
+        }
         var auto = new ToggleSwitch
         {
             IsChecked = model.Saved?.Automatic == true,
@@ -128,10 +135,10 @@ internal sealed partial class MainWindow
             string label = stamp.Fault ?? stamp.Auth?.Step.ToString() ?? stamp.Phase;
             if (stamp.Address is AddressDetails detail)
                 label += $"  ·  {detail.ElapsedMs} ms";
-            if (stamp.Route is RouteDetails route)
-                label += "\n" + Words.RouteLabel(route);
             if (stamp.Channel is ChannelDetails channel)
                 label = (stamp.Fault ?? channel.Step.ToString()) + "\n" + Words.ChannelLabel(channel);
+            if (stamp.Route is RouteDetails route)
+                label += "\n" + Words.RouteLabel(route);
             if (stamp.Result != null)
                 label += "  " + stamp.Result;
             if (stamp.NativeCode != null)

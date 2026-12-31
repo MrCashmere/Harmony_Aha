@@ -122,7 +122,15 @@ internal static class Words
             _ when details.InitialClosed => "初始通道已关闭",
             _ => ""
         };
-        return $"{details.ElapsedMs / 1000.0:0.0} 秒" + (path.Length == 0 ? "" : "  ·  " + path);
+        var source = details.Refusal switch
+        {
+            RefusalSource.DirectOpen => "服务连接被拒绝",
+            RefusalSource.Initial => "初始请求被拒绝",
+            RefusalSource.Activation => "移动数据请求被拒绝",
+            RefusalSource.Route => "路由请求被拒绝",
+            _ => ""
+        };
+        return string.Join("  ·  ", new[] { $"{details.ElapsedMs / 1000.0:0.0} 秒", path, source }.Where(x => x.Length != 0));
     }
 
     internal static string Failure(ProgressInfo state)
@@ -131,7 +139,8 @@ internal static class Words
         {
             // These codes belong to the initial mobile handshake. Activation
             // and TCP-direct errors have their own numeric namespaces.
-            if (state.Fault == Fault.MobileDeclined && channel.Step == ChannelStep.Signal)
+            if (state.Fault == Fault.MobileDeclined && (channel.Refusal == RefusalSource.Initial ||
+                channel.Refusal == null && channel.Step == ChannelStep.Signal))
                 return state.PeerCode switch
                 {
                     1 => "手机未授权共享移动数据。请在手机上确认通信共享授权。",

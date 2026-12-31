@@ -4,11 +4,18 @@ using static GroupTests;
 
 // The synthetic phone keeps its first BR link, optionally reuses the same
 // P2P group over BR, and learns the TCP listener from the actual reply.
-internal sealed class CallbackPhone(SyntheticPeer paired, TestRadio radio, string mode, BluetoothSignal? proxy)
+internal sealed class CallbackPhone(SyntheticPeer paired, TestRadio radio, string mode, BluetoothSignal? proxy, BluetoothSignal? data)
 {
     private readonly Channel<AuthenticationFrame> replies = Channel.CreateUnbounded<AuthenticationFrame>();
     internal BluetoothSignal? Proxy => proxy;
-    internal bool Decline => mode == "decline";
+    internal BluetoothSignal? Data => data;
+    internal bool RetryOpen => mode == "br-retry";
+    internal bool CrossedBluetooth => mode is "br-early-data" or "br-both-early" or "br-both-decline";
+    internal bool Decline => mode is "decline" or "crossed-decline" or "br-both-decline";
+    internal bool ExpireUser => mode == "expire-user";
+    internal bool CrossedInitial => mode == "crossed-initial";
+    internal bool CrossedUser => mode is "crossed-user" or "crossed-br" or "crossed-decline" || ExpireUser;
+    internal bool LateRefusal => mode is "late-refusal" or "late-br-refusal";
     internal bool UserFirst => mode == "user-first" || Silence?.Step == ChannelStep.Configuration;
     internal bool Hotspot => mode == "hotspot";
     internal bool CancelCallback => mode == "cancel-callback";
@@ -27,7 +34,7 @@ internal sealed class CallbackPhone(SyntheticPeer paired, TestRadio radio, strin
         "no-route" => new(ChannelStep.Route, Fault.RouteTimeout, 15),
         _ => null
     };
-    internal bool Rejected => Force || Hotspot || Decline || InvalidConfig || Silence != null;
+    internal bool Rejected => Force || Hotspot || LateRefusal || Decline || InvalidConfig || Silence != null;
     internal bool Force => mode is "force" or "force-wifi";
     internal bool TwoUses => mode == "two-uses";
     internal bool Early => mode == "immediate";
@@ -44,19 +51,24 @@ internal sealed class CallbackPhone(SyntheticPeer paired, TestRadio radio, strin
         return true;
     }
 
+    internal static Task InitialStatus(DirectByteSession initial, bool denied, CancellationToken token)
+    {
+        byte[] status = new byte[38];
+        status[16] = 18;
+        status[20] = 2;
+        status[22] = 1;
+        if (denied)
+            status[24] = 2;
+        return initial.SendAsync(status, token);
+    }
+
     internal async Task<TcpDirectProtocol.EndpointReply> PrepareAsync(
         SyntheticPeer direct, NetworkStream stream, TcpDirectProtocol.EndpointReply original,
         int remotePort, TcpClient first, DirectByteSession initial, CancellationToken token)
     {
         if (!Hotspot && !CancelCallback && !Close && DelayMs == 0)
             return original;
-        byte[] status = new byte[38];
-        status[16] = 18;
-        status[20] = 2;
-        status[22] = 1;
-        if (Hotspot)
-            status[24] = 2;
-        await initial.SendAsync(status, token);
+        await InitialStatus(initial, Hotspot, token);
         if (Close)
             first.Client.Shutdown(SocketShutdown.Send);
         if (DelayMs != 0)

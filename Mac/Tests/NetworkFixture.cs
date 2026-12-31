@@ -20,6 +20,8 @@ internal sealed class TestStation : IStationPlatform
     internal Func<CancellationToken, Task>? OnAuthorize;
     internal Func<Station>? ReadStation;
     internal Func<PathInfo?>? OwnerPath;
+    internal Func<PathInfo?>? DefaultPath;
+    internal Action<RouteTarget>? OnLookup;
     internal Func<IPAddress?, RouteTarget, CommandResult>? RouteCommand;
     internal int Waited, Activations, Disposals;
     internal IPAddress[] PreviousAddresses = [];
@@ -62,6 +64,9 @@ internal sealed class TestStation : IStationPlatform
     public IPAddress? SourceTo(IPAddress ip) => ip.Equals(Sample.OwnerIp) || Route != null ? Source : null;
     public Task<PathInfo?> RouteAsync(IPAddress? ip, CancellationToken token, RouteTarget target)
     {
+        OnLookup?.Invoke(target);
+        if (ip == null && DefaultPath != null)
+            return Task.FromResult(DefaultPath());
         if (RouteCommand != null)
             return MacRoute.ResolveAsync(target, _ => Task.FromResult(RouteCommand(ip, target)), token);
         if (ip?.Equals(Sample.OwnerIp) == true && OwnerPath != null)

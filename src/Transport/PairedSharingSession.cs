@@ -23,6 +23,9 @@ public sealed record PairedSharingResult(bool InitialTcpDirectVerified,bool Cont
     public bool FullCommunicationSharingReady=>false;
     public string? FailureStage { get; init; }
     public int? PhoneResult { get; init; }
+    // Initial and activation replies have different numeric namespaces,
+    // even when the initial status arrives after signal admission.
+    internal bool InitialRefused { get; init; }
 }
 
 public sealed class PairedSharingSession
@@ -36,6 +39,7 @@ public sealed class PairedSharingSession
     internal TimeSpan? SignalLimit { get; init; }
     internal TimeSpan? SignalAfterClose { get; init; }
     internal bool StopOnMobileFailure { get; init; }
+    internal bool WaitForApproval { get; init; }
     public PairedSharingSession(AuthenticatedSessionContext br,BrSessionInbox inbox,TcpListener actualBusinessListener,int uid,bool requestNetwork,
         Func<UserApplicationInfo,ISharedNetworkControl,CancellationToken,Task> handleUser,string? actualLocalLinkMac=null,Func<bool>? ownedLinkAlive=null,Action<ReadOnlyMemory<byte>>? observeUser=null)
     {this.br=br;this.inbox=inbox;businessListener=actualBusinessListener;this.uid=uid;this.requestNetwork=requestNetwork;this.handleUser=handleUser;ownLinkMac=actualLocalLinkMac;linkAlive=ownedLinkAlive;this.observeUser=observeUser;}
@@ -67,8 +71,16 @@ public sealed class PairedSharingSession
             if (ownLinkMac != null && linkAlive != null)
                 lease = new(p2p, ownLinkMac, linkAlive) { PeerDisconnected = RegisterLink == null ? null : Disconnect };
             control=new(p2p,businessListener,uid,life.Token,lease) { Progress = Progress };
-            incoming=new(businessListener,p2p,br.Own.SoftBusUuid,br.PeerUuid,Environment.ProcessId,uid,modem.CanAdmit,(session,ct)=>modem.HandleSessionAsync(session,ct),life.Token,alternateBrKey:br.Key,alternateBrAuthSequence:br.AuthSequence) { Progress = Progress };
-            proxy=new(inbox,br,Environment.ProcessId,uid,modem.CanAdmit,modem.HandleSessionAsync,life.Token,alternateKey:p2p.Key,alternateAuthSequence:p2p.AuthSequence) { Progress = Progress };
+            void StartApplications()
+            {
+                Func<CancellationToken,Task>? wait = WaitForApproval ? modem.WaitForActivationAsync : null;
+                incoming = new(businessListener, p2p, br.Own.SoftBusUuid, br.PeerUuid, Environment.ProcessId, uid,
+                    modem.CanAdmit, (session, ct) => modem.HandleSessionAsync(session, ct), life.Token,
+                    br.Key, br.AuthSequence, Progress, wait);
+                proxy = new(inbox, br.Key, br.AuthSequence, br.Own.SoftBusUuid, br.PeerUuid, Environment.ProcessId, uid,
+                    modem.CanAdmit, modem.HandleSessionAsync, life.Token, p2p.Key, p2p.AuthSequence, Progress, wait);
+            }
+            if (!WaitForApproval) StartApplications();
             if (lease != null) registration = RegisterLink?.Invoke(lease);
             var endpoint=await control.RequestEndpointAsync(life.Token);
             Progress?.Invoke(SharingEvent.EndpointAgreed);
@@ -92,7 +104,7 @@ public sealed class PairedSharingSession
                         byte[] bytes = await session.ReceiveAsync(life.Token);
                         try
                         {
-                            modem.Handshake.Observe(bytes);
+                            modem.ObserveInitialStatus(bytes);
                             if (modem.Handshake.Result == 0) Progress?.Invoke(SharingEvent.InitialAccepted);
                             events.Enqueue(new { kind = "InitialApplicationBytes", bytes = bytes.Length });
                         }
@@ -109,8 +121,11 @@ public sealed class PairedSharingSession
                 catch(Exception e){transportFailure.TrySetException(e);}
             }
             autoReader=ObserveAuto();
+            // The listener backlog and bounded BR inbox already hold early
+            // opens. Only start serving them once the initial reply is valid.
+            if (WaitForApproval && !modem.Completion.IsCompleted) StartApplications();
             var cancellation=Task.Delay(Timeout.InfiniteTimeSpan,life.Token);
-            var finished = Task.WhenAny(proxy.Completion, control.Completion, incoming.Completion,
+            var finished = Task.WhenAny(proxy?.Completion ?? cancellation, control.Completion, incoming?.Completion ?? cancellation,
                 modem.Completion, transportFailure.Task, cancellation);
             negotiation = modem.Handshake.WaitAsync(life.Token, SignalLimit, SignalAfterClose);
             if (await Task.WhenAny(negotiation, finished) == negotiation)
@@ -145,7 +160,11 @@ public sealed class PairedSharingSession
                 try { failureStage ??= await negotiation; }
                 catch (OperationCanceledException) when (life.IsCancellationRequested) { }
                 phoneResult = modem!.Handshake.Result;
-                if (StopOnMobileFailure && modem.ActivationRefusal is int refused)
+                if (StopOnMobileFailure && modem.Handshake.Result is > 0)
+                {
+                    failureStage = "mobile-rejected";
+                }
+                else if (StopOnMobileFailure && modem.ActivationRefusal is int refused)
                 {
                     failureStage = "mobile-rejected";
                     phoneResult = refused;
@@ -168,6 +187,6 @@ public sealed class PairedSharingSession
         }
         return new(opened,modem?.ControlInitializationObserved==true,modem?.UserSessionsObserved??0,modem?.TcpUserSessionsObserved??0,finalControl,
             events.ToArray(),proxy?.Events??[],control?.Events??[],incoming?.Events??[],modem?.Events??[])
-            { FailureStage = failureStage, PhoneResult = phoneResult };
+            { FailureStage = failureStage, PhoneResult = phoneResult, InitialRefused = modem?.Handshake.Result is > 0 };
     }
 }

@@ -58,6 +58,7 @@ internal sealed class PanelModel(IMobileClient client)
     internal ProgressInfo State { get; private set; } = new(Phase.Loading);
     internal Phase LastStep { get; private set; } = Phase.Loading;
     private AuthDetails? lastAuth;
+    private ChannelDetails? lastChannel;
     internal Operation Running
     {
         get; private set;
@@ -80,7 +81,7 @@ internal sealed class PanelModel(IMobileClient client)
     internal bool Live => Running == Operation.Share && State.Phase is Phase.Online or Phase.LinkOnly;
     internal string Diagnostics() => JsonSerializer.Serialize(new
     {
-        format = 6,
+        format = 7,
         client = ClientName,
         system = Environment.OSVersion.Version.ToString(),
         cpu = RuntimeInformation.ProcessArchitecture.ToString(),
@@ -96,6 +97,7 @@ internal sealed class PanelModel(IMobileClient client)
         {
             LastStep = info.Phase;
             lastAuth = info.Auth;
+            lastChannel = info.Channel;
         }
         if (info != State || journal.Count == 0)
         {
@@ -229,12 +231,21 @@ internal sealed class PanelModel(IMobileClient client)
     }
     internal void SetAutomatic(bool enabled)
     {
-        if (Busy || Saved == null)
+        if (Busy || Quitting || Saved == null)
             return;
-        reconnect.RecordManualStart();
+        // A failed write must not resume an automatic connection that the
+        // user just stopped. Resume only after reading back the saved setting.
+        if (!enabled)
+            reconnect.RecordManualStop();
         Start(Operation.Save, Phase.Loading, (_, _) => { client.SetAutomatic(enabled); return Task.CompletedTask; });
     }
-    internal void Forget() => Start(Operation.Forget, Phase.Loading, (_, _) => { client.Forget(); return Task.CompletedTask; });
+    internal void Forget()
+    {
+        if (Busy || Quitting)
+            return;
+        reconnect.RecordManualStop();
+        Start(Operation.Forget, Phase.Loading, (_, _) => { client.Forget(); return Task.CompletedTask; });
+    }
     internal void Recheck()
     {
         if (Live)
@@ -299,6 +310,8 @@ internal sealed class PanelModel(IMobileClient client)
             if (op is Operation.Load or Operation.Pair or Operation.Save or Operation.Forget)
             {
                 Saved = await Task.Run(client.Saved);
+                if (op == Operation.Save)
+                    reconnect.RecordManualStart();
                 reconnect.SetMode(Saved?.Automatic == true ? AutoConnectMode.Offline : AutoConnectMode.Off);
                 offline = retry = false;
                 nextPoll = Environment.TickCount64 + 6000;
@@ -329,7 +342,8 @@ internal sealed class PanelModel(IMobileClient client)
                 };
                 end = new(Phase.Failed, reason, (e as ShareException)?.PeerCode, NativeStatus: (e as ShareException)?.NativeStatus,
                     Auth: reason is Fault.Restore or Fault.Keychain ? null : lastAuth,
-                    Route: (e as ShareException)?.Route, Channel: (e as ShareException)?.Channel);
+                    Route: (e as ShareException)?.Route, Channel: (e as ShareException)?.Channel ??
+                        (reason is Fault.Restore or Fault.Keychain ? null : lastChannel));
             }
         }
         finally

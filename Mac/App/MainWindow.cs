@@ -75,6 +75,13 @@ internal sealed partial class MainWindow : Window
         Content = root;
         model.Changed += Redraw;
         model.RatesChanged += Rates;
+        // A hidden auxiliary page must not keep the menu-bar client in a
+        // modal state or leave a stale confirmation ready for the next show.
+        PropertyChanged += (_, e) =>
+        {
+            if (e.Property == IsVisibleProperty && !IsVisible && page != Panel.Home)
+                Navigate(Panel.Home);
+        };
         ActualThemeVariantChanged += (_, _) => Redraw();
         SizeChanged += (_, e) =>
         {
@@ -503,6 +510,8 @@ internal sealed partial class MainWindow : Window
             Operation.Pair => "配对未完成",
             Operation.Search => "搜索未完成",
             Operation.Share => "连接已停止",
+            Operation.Save => "未能保存自动连接设置",
+            Operation.Forget => "未能确认配对记录已删除",
             _ => "需要处理"
         };
         var message = Words.Failure(state);
@@ -518,6 +527,8 @@ internal sealed partial class MainWindow : Window
                 (state.Channel is ChannelDetails channel ? "  ·  " + Words.ChannelLabel(channel) : ""), 13, Muted))));
         if (state.Fault == Fault.Restore || model.Previous == Operation.Load)
             ShowActions(Flat("设置", "manage", () => Navigate(Panel.Preferences)), Primary("重试恢复", "recover", model.Load));
+        else if (model.Previous is Operation.Save or Operation.Forget)
+            ShowActions(Flat("重新读取", "reload", model.Load), Primary("返回设置", "manage", () => Navigate(Panel.Preferences)));
         else if (model.Saved != null)
             ShowActions(Flat("设置", "manage", () => Navigate(Panel.Preferences)), Primary("重新连接", "retry", ConfirmConnection));
         else if (model.Previous == Operation.Pair && model.Selected != null && state.Auth != null)

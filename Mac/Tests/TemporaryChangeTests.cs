@@ -21,7 +21,14 @@ internal static class TemporaryChangeTests
                 if [ "$mode" = unreadable ]; then return 1; fi
                 if [ "$mode" = existing ]; then echo 'inet 192.168.49.2 netmask 0xffffff00'; fi
               elif [ "$#" = 1 ]; then
-                if [ "$mode" != replaced ]; then echo 'inet 192.168.49.2 netmask 0xffffff00'; fi
+                case "$mode" in
+                  replaced) ;;
+                  differentmask) echo 'inet 192.168.49.2 netmask 0xffff0000 broadcast 192.168.255.255' ;;
+                  dotted) echo 'inet 192.168.49.2 netmask 255.255.255.0 broadcast 192.168.49.255' ;;
+                  incomplete) echo 'inet 192.168.49.2' ;;
+                  ambiguous) echo 'inet 192.168.49.2 netmask 0xffffff00'; echo 'inet 192.168.49.2 netmask 0xff000000' ;;
+                  *) echo 'inet 192.168.49.2 netmask 0xffffff00' ;;
+                esac
               else
                 echo "interface $*" >&3
                 if [ "$mode" = failure ]; then return 1; fi
@@ -45,6 +52,7 @@ internal static class TemporaryChangeTests
                 case "$mode" in
                   dynamic) echo 'flags: <UP,GATEWAY,DONE>' ;;
                   modified) echo 'flags: <UP,GATEWAY,DONE,STATIC,MODIFIED>' ;;
+                  scoped) echo 'flags: <UP,GATEWAY,DONE,STATIC,IFSCOPE>' ;;
                   blackhole) echo 'flags: <UP,GATEWAY,DONE,STATIC,BLACKHOLE>' ;;
                   *) echo 'flags: <UP,GATEWAY,DONE,STATIC>' ;;
                 esac
@@ -274,6 +282,20 @@ internal static class TemporaryChangeTests
                 That(result.ExitCode == status && result.Output.StartsWith("route -n add default"));
                 That(result.Output.Contains("delete") == (mode == "deleteError"));
             }
+        });
+        Case("Rollback / never remove a replacement address with a different netmask or unclear ownership", async () =>
+        {
+            foreach (var (mode, status) in new[] { ("differentmask", 0), ("incomplete", 32), ("ambiguous", 32), ("dotted", 0) })
+            {
+                var result = await Run(Adjustment.Address, mode);
+                That(result.ExitCode == status && result.Output.StartsWith("interface en0 inet 192.168.49.2"));
+                That(result.Output.Contains("-alias") == (mode == "dotted"));
+            }
+        });
+        Case("Rollback / an interface-scoped replacement is not our unscoped default", async () =>
+        {
+            var result = await Run(Adjustment.Gateway, "scoped");
+            That(result.ExitCode == 0 && result.Output.StartsWith("route -n add default") && !result.Output.Contains("delete"));
         });
         Case("Rollback / existing, failed and replaced routes or aliases remain untouched", async () =>
         {

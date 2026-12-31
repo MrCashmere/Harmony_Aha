@@ -48,7 +48,7 @@ internal sealed class CellularSession(InternetCheck check, IFeedback ui)
             wait.CancelAfter(TimeSpan.FromSeconds(15));
             var reply = await network.ConfigurePeerRouteAsync(source, wait.Token);
             if (!reply.Accepted)
-                throw progress?.Failure(Fault.RouteDenied, reply.Result) ?? new ShareException(Fault.RouteDenied, reply.Result);
+                throw progress?.Failure(Fault.RouteDenied, reply.Result, RefusalSource.Route) ?? new ShareException(Fault.RouteDenied, reply.Result);
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {
@@ -195,6 +195,7 @@ internal sealed class LinkSession(int uid, CellularSession cellular, IFeedback u
             SignalAfterClose = ChannelProgress.AfterClose,
             Progress = progress.Record,
             StopOnMobileFailure = true,
+            WaitForApproval = true,
             RegisterLink = group == null ? null : lease =>
                 group.Callbacks.Register(lease, link, business, uid, progress, life.Token)
         };
@@ -205,8 +206,11 @@ internal sealed class LinkSession(int uid, CellularSession cellular, IFeedback u
         token.ThrowIfCancellationRequested();
         if (failure != null)
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
-        if (result.FailureStage is "direct-rejected" or "mobile-rejected")
-            throw progress.Failure(Fault.MobileDeclined, result.PhoneResult);
+        if (result.FailureStage == "direct-rejected")
+            throw progress.Failure(Fault.MobileDeclined, result.PhoneResult, RefusalSource.DirectOpen);
+        if (result.FailureStage == "mobile-rejected")
+            throw progress.Failure(Fault.MobileDeclined, result.PhoneResult,
+                result.InitialRefused ? RefusalSource.Initial : RefusalSource.Activation);
         if (result.FailureStage == "group-closed")
             throw progress.Failure(Fault.GroupClosed);
         if (result.FailureStage == "mobile-configuration")

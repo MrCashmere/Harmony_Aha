@@ -66,9 +66,22 @@ internal sealed class TemporaryChange : IAdjustment
                     """;
                 undo = $$"""
                     current=$(/sbin/ifconfig {{name}}) || exit 32
-                    if printf '%s\n' "$current" | /usr/bin/awk -v ip="$addr" '$1=="inet" && $2==ip {seen=1} END {exit !seen}'; then
-                      /sbin/ifconfig {{name}} -alias "$addr" || exit 32
-                    fi
+                    printf '%s\n' "$current" | /usr/bin/awk -v ip="$addr" '
+                      $1=="inet" && $2==ip {
+                        seen++
+                        if ($3!="netmask" || NF<4) bad=1
+                        mask=tolower($4)
+                      }
+                      END {
+                        if (bad || seen>1) exit 2
+                        if (seen==0 || (mask!="0xffffff00" && mask!="255.255.255.0")) exit 1
+                        exit 0
+                      }'
+                    case "$?" in
+                      0) /sbin/ifconfig {{name}} -alias "$addr" || exit 32 ;;
+                      1) ;;
+                      *) exit 32 ;;
+                    esac
                     """;
                 break;
             case Adjustment.Gateway when plan != null:
@@ -93,7 +106,7 @@ internal sealed class TemporaryChange : IAdjustment
                           f++
                           if (NF!=2 || $2 !~ /^<[^>]+>$/) bad=1
                           fixed=($2 ~ /[<,]STATIC[,>]/ && $2 ~ /[<,]UP[,>]/ && $2 ~ /[<,]GATEWAY[,>]/ &&
-                                 $2 !~ /[<,](DYNAMIC|MODIFIED|REJECT|BLACKHOLE)[,>]/)
+                                 $2 !~ /[<,](DYNAMIC|MODIFIED|REJECT|BLACKHOLE|IFSCOPE)[,>]/)
                         }
                         END {
                           if (bad || n!=1 || !iface || m>1 || f!=1) exit 2

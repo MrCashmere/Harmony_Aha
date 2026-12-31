@@ -18,6 +18,7 @@ public sealed class SharedModemRuntime : IAsyncDisposable, ISharedNetworkControl
     private readonly object ownership=new();private readonly Dictionary<long,Task> running=new();private readonly CancellationTokenSource stop=new();
     private readonly TaskCompletionSource completed=new(TaskCreationOptions.RunContinuationsAsynchronously);private readonly ConcurrentQueue<object> events=new();
     private readonly TaskCompletionSource<DataCallSetup.Response> configurationReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource activationFinished = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal MobileHandshake Handshake { get; } = new();
     internal Action<SharingEvent>? Progress { get; init; }
     internal bool StopOnMobileFailure { get; init; }
@@ -30,10 +31,40 @@ public sealed class SharedModemRuntime : IAsyncDisposable, ISharedNetworkControl
     public int UserSessionsObserved=>Volatile.Read(ref userObserved);public int TcpUserSessionsObserved=>Volatile.Read(ref tcpUserObserved);
     public int UserControlMessagesReceived=>Volatile.Read(ref userMessages);
     [JsonIgnore]public DataCallSetup.Response? Configuration=>state.Configuration;
+    // The parser can populate state.Configuration before the control reader
+    // has delivered its progress event. All readers, including late ones,
+    // must observe the same publication point before starting a route.
     public Task<DataCallSetup.Response> WaitForConfigurationAsync(CancellationToken token) =>
-        state.Configuration is { } existing ? Task.FromResult(existing) : configurationReady.Task.WaitAsync(token);
+        configurationReady.Task.WaitAsync(token);
     public object ControlMetadata=>state.Metadata();public IReadOnlyList<object> Events=>events.ToArray();
-    public bool CanAdmit(string name){lock(ownership)return !stopping&&(name==SessionProbe.SignalSession?Handshake.Pending:name==SessionProbe.UserSession&&!userActive&&state.CanAdmitUser);}
+    public bool CanAdmit(string name)
+    {
+        lock (ownership)
+            return !stopping && !completed.Task.IsCompleted &&
+                (name == SessionProbe.SignalSession ? Handshake.Pending :
+                 name == SessionProbe.UserSession && !userActive && state.CanAdmitUser);
+    }
+    internal void ObserveInitialStatus(ReadOnlySpan<byte> bytes)
+    {
+        Handshake.Observe(bytes);
+        // Signal and the initial application use independent streams. The
+        // signal admission decision may already have completed successfully.
+        if (StopOnMobileFailure && Handshake.Result is > 0)
+            completed.TrySetResult();
+    }
+    internal async Task WaitForActivationAsync(CancellationToken token)
+    {
+        // An incoming TCP open can overtake an in-flight activation reply
+        // on either transport. Do not wait for unsolicited opens or ever
+        // treat expiry as admission. The caller rechecks the live state.
+        if (!state.ActivationRequested || state.CanAdmitUser || completed.Task.IsCompleted)
+            return;
+        try
+        {
+            await activationFinished.Task.WaitAsync(TimeSpan.FromMilliseconds(1200), token);
+        }
+        catch (TimeoutException) { }
+    }
     public async Task<PeerRouteConfiguration.Reply> ConfigurePeerRouteAsync(AssignedSharingSource source,CancellationToken token)
     {
         var request=new RouteRequest(source,new(TaskCreationOptions.RunContinuationsAsynchronously));
@@ -63,6 +94,8 @@ public sealed class SharedModemRuntime : IAsyncDisposable, ISharedNetworkControl
             Progress?.Invoke(enabled ? SharingEvent.MobileAvailable : SharingEvent.MobileUnavailable);
         if (!activationWritten && state.ActivationWritten) Progress?.Invoke(SharingEvent.ActivationSent);
         if (!activeBefore && state.CanAdmitUser) Progress?.Invoke(SharingEvent.ActivationAccepted);
+        if (state.CanAdmitUser || state.ActivationRefusal.HasValue)
+            activationFinished.TrySetResult();
         if (configuration == null && state.Configuration != null) Progress?.Invoke(SharingEvent.ConfigurationReceived);
         if(state.Configuration is {} cfg) configurationReady.TrySetResult(cfg);
         if (StopOnMobileFailure && (ActivationRefusal.HasValue || state.Configuration is { ConfigurationCandidate: false }))
@@ -150,6 +183,7 @@ public sealed class SharedModemRuntime : IAsyncDisposable, ISharedNetworkControl
     public async ValueTask DisposeAsync()
     {
         Task[] handlers;lock(ownership){if(stopping)return;stopping=true;handlers=running.Values.ToArray();}
+        activationFinished.TrySetResult();
         Volatile.Write(ref initialized,0);stop.Cancel();commands.Writer.TryComplete();await Task.WhenAll(handlers);state.Dispose();stop.Dispose();completed.TrySetResult();
     }
 }

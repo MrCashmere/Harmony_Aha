@@ -10,7 +10,10 @@ namespace HwCommShare.Independent;
 /// <summary>Application sessions over routed BR frames. The physical BR reader remains with the runtime.</summary>
 public sealed class BrProxyApplicationService : IAsyncDisposable
 {
-    internal Action<SharingEvent>? Progress { get; init; }
+    private readonly Action<SharingEvent>? progress;
+    private readonly Func<CancellationToken, Task>? waitForActivation;
+    private Task<ConnectionFrame>? reading;
+    private (ConnectionFrame Open, Task Approval)? earlyUser;
     private sealed class Session : IApplicationByteSession,IDisposable
     {
         internal readonly short Local;internal readonly AuthenticatedProxyProtocol.IncomingHandshake Incoming;
@@ -56,8 +59,11 @@ public sealed class BrProxyApplicationService : IAsyncDisposable
         ReadOnlyMemory<byte> alternateKey=default,long alternateAuthSequence=0)
         :this(inbox,auth.Key,auth.AuthSequence,auth.Own.SoftBusUuid,auth.PeerUuid,pid,uid,admit,handler,token,alternateKey,alternateAuthSequence){}
     internal BrProxyApplicationService(ISessionProbeTransport inbox,ReadOnlyMemory<byte> key,long authSequence,string ownUuid,string peerUuid,int pid,int uid,Func<string,bool> admit,Func<IApplicationByteSession,CancellationToken,Task> handler,CancellationToken token,
-        ReadOnlyMemory<byte> alternateKey=default,long alternateAuthSequence=0)
+        ReadOnlyMemory<byte> alternateKey=default,long alternateAuthSequence=0,
+        Action<SharingEvent>? progress=null, Func<CancellationToken, Task>? waitForActivation=null)
     {
+        this.progress = progress;
+        this.waitForActivation = waitForActivation;
         this.inbox=inbox;this.key=key;this.authSequence=authSequence;this.alternateKey=alternateKey;this.alternateAuthSequence=alternateAuthSequence;
         this.ownUuid=ownUuid;this.peerUuid=peerUuid;this.pid=pid;this.uid=uid;this.admit=admit;this.handler=handler;
         outerSequence=BinaryPrimitives.ReadInt64LittleEndian(RandomNumberGenerator.GetBytes(8))&0x3FFFFFFFFFFFFFFE;
@@ -94,12 +100,30 @@ public sealed class BrProxyApplicationService : IAsyncDisposable
         }
         return false;
     }
+    // The activation reply may itself arrive on BR. Keep the one physical
+    // reader running while waiting for at most one encrypted user open.
+    private async Task<(ConnectionFrame Frame, bool Resumed)> NextAsync()
+    {
+        reading ??= inbox.ReadFrameAsync(TimeSpan.FromMinutes(1), life.Token);
+        if (earlyUser is { } held && await Task.WhenAny(held.Approval, reading) == held.Approval)
+        {
+            earlyUser = null;
+            await held.Approval;
+            return (held.Open, true);
+        }
+        var next = reading;
+        reading = null;
+        return (await next, false);
+    }
     private async Task ReadAsync()
     {
         while(!life.IsCancellationRequested)
         {
             foreach(var finished in sessions.Values.Where(x=>x.Done.Task.IsCompleted).ToArray()){sessions.Remove(finished.Local);finished.Dispose();}
-            ConnectionFrame frame;try{frame=await inbox.ReadFrameAsync(TimeSpan.FromMinutes(1),life.Token);}catch(TimeoutException){continue;}
+            ConnectionFrame frame;
+            bool resumed;
+            try { (frame, resumed) = await NextAsync(); }
+            catch (TimeoutException) { continue; }
             if(frame.Module!=13)throw new InvalidDataException("Unrouted module reached application module.");
             DeviceManagerProtocol.Packet packet;
             try{packet=DeviceManagerProtocol.Parse(frame.Payload);}
@@ -118,21 +142,45 @@ public sealed class BrProxyApplicationService : IAsyncDisposable
                         Record(new{kind="NativeInnerHandshakeNotOwned"});continue;
                     }
                     string name=root.TryGetProperty("DST_BUS_NAME",out var dstProp)?dstProp.GetString()??"":"";
-                    if(name is not (SessionProbe.SignalSession or SessionProbe.UserSession)||!admit(name))
+                    if(name is not (SessionProbe.SignalSession or SessionProbe.UserSession))
                     {Record(new{kind="UnadmittedBrProxySessionIgnored",hasSignalOrUser=name is SessionProbe.SignalSession or SessionProbe.UserSession});continue;}
                     AuthenticatedProxyProtocol.IncomingHandshake incoming;
                     try{incoming=AuthenticatedProxyProtocol.ParseIncomingHandshake(packet,root,peerUuid,name);}
-                    catch(Exception ex)when(ex is InvalidDataException or NotSupportedException or KeyNotFoundException or ArgumentException)
-                    {Progress?.Invoke(SharingEvent.UnsupportedProxy);Record(new{kind="InvalidBrProxyHandshakeIgnored",reason=ex.GetType().Name});continue;}
+                    catch(Exception ex)when(ex is InvalidDataException or NotSupportedException or KeyNotFoundException or ArgumentException or FormatException)
+                    {progress?.Invoke(SharingEvent.UnsupportedProxy);Record(new{kind="InvalidBrProxyHandshakeIgnored",reason=ex.GetType().Name});continue;}
                     bool owns=false;
                     try
                     {
-                        if(incoming.SourceSession!=name||incoming.BusinessType!=2){Progress?.Invoke(SharingEvent.UnsupportedProxy);Record(new{kind="UnsupportedBrProxyProfileIgnored",businessType=incoming.BusinessType});continue;}
+                        if(incoming.SourceSession!=name||incoming.BusinessType!=2){progress?.Invoke(SharingEvent.UnsupportedProxy);Record(new{kind="UnsupportedBrProxyProfileIgnored",businessType=incoming.BusinessType});continue;}
                         var duplicate=sessions.Values.FirstOrDefault(x=>x.Incoming.PeerChannelId==incoming.PeerChannelId);
                         if(duplicate is not null)
                         {
-                            if(duplicate.Closed||duplicate.Incoming.Identity!=incoming.Identity||duplicate.SessionName!=name||!CryptographicOperations.FixedTimeEquals(duplicate.Incoming.SessionKey32,incoming.SessionKey32))throw new InvalidDataException("Conflicting application handshake.");
-                            await Send(AuthenticatedProxyProtocol.CreateHandshakeAck(duplicate.Local,incoming,ownUuid,"org.hwcommshare.independent",pid,matchedKey.Span,matchedSeq,uid),3,life.Token);continue;
+                            // A retry for the same established channel is not
+                            // a second admission. Never accept changed fields.
+                            if (duplicate.Closed || duplicate.AuthSeq != matchedSeq ||
+                                !CryptographicOperations.FixedTimeEquals(duplicate.AuthKey.Span, matchedKey.Span) ||
+                                !CryptographicOperations.FixedTimeEquals(duplicate.Incoming.SessionKey32, incoming.SessionKey32) ||
+                                duplicate.Incoming != (incoming with { SessionKey32 = duplicate.Incoming.SessionKey32 }))
+                            {
+                                Record(new { kind = "ConflictingBrProxyRetryIgnored" });
+                                continue;
+                            }
+                            await Send(AuthenticatedProxyProtocol.CreateHandshakeAck(duplicate.Local,duplicate.Incoming,ownUuid,"org.hwcommshare.independent",pid,duplicate.AuthKey.Span,duplicate.AuthSeq,uid),3,life.Token);continue;
+                        }
+                        if (!resumed && name == SessionProbe.UserSession && waitForActivation != null && earlyUser == null)
+                        {
+                            var approval = waitForActivation(life.Token);
+                            if (!approval.IsCompleted)
+                            {
+                                earlyUser = (frame, approval);
+                                continue;
+                            }
+                            await approval;
+                        }
+                        if (!admit(name))
+                        {
+                            Record(new { kind = "UnadmittedBrProxySessionIgnored", hasSignalOrUser = true });
+                            continue;
                         }
                         var session=new Session(this,Allocate(),incoming,matchedKey,matchedSeq);if(!sessions.TryAdd(session.Local,session))throw new InvalidOperationException("Application ID collision.");owns=true;
                         try{await Send(AuthenticatedProxyProtocol.CreateHandshakeAck(session.Local,incoming,ownUuid,"org.hwcommshare.independent",pid,matchedKey.Span,matchedSeq,uid),3,life.Token);}
@@ -182,6 +230,13 @@ public sealed class BrProxyApplicationService : IAsyncDisposable
     {
         if(Interlocked.Exchange(ref disposed,1)!=0)return;life.Cancel();
         try{await reader;}catch(Exception e){Record(new{kind="ApplicationReaderStopped",reason=e.GetType().Name});}
+        if (reading != null)
+        {
+            try { await reading; }
+            catch (Exception e) { Record(new { kind = "PendingReadStopped", reason = e.GetType().Name }); }
+            reading = null;
+        }
+        earlyUser = null;
         var owned=sessions.Values.ToArray();
         foreach(var session in owned)
         {
