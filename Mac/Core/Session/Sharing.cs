@@ -141,7 +141,7 @@ internal sealed class LinkSession(int uid, CellularSession cellular, IFeedback u
         using var node = JsonDocument.Parse(original);
         string networkId = node.RootElement.GetProperty("NETWORK_ID").GetString() ?? throw new ShareException(Fault.Authentication);
         var ownInfo = BrNodeInfoCodec.CreateOwnNodeInfo(profile.Identity.DeviceId, ownNetworkId: networkId,
-            ownBluetoothAddress: br.Transport.LocalBluetoothAddress, p2pServices: services);
+            ownBluetoothAddress: br.Transport.LocalBluetoothAddress, p2pServices: services, supportInfoCompression: true);
         try
         {
             bool continued = false;
@@ -150,7 +150,7 @@ internal sealed class LinkSession(int uid, CellularSession cellular, IFeedback u
                 {
                     continued = true;
                     return await RunBusinessAsync(br, inbox, business, authenticated, link, ct);
-                });
+                }, details => ui.Report(new(Phase.LinkAuthentication, Auth: details)));
             token.ThrowIfCancellationRequested();
             if (!continued || !result.Authenticated || !result.LinkHandshakeWritten)
                 throw new ShareException(Fault.LinkAuthentication);

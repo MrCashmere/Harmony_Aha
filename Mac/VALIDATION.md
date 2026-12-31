@@ -4,20 +4,50 @@
 
 ## 已完成的验证
 
-1.0.2（构建 3）在 Linux x86-64 上构建并测试，输出目标为 `osx-arm64`。还原仅使用空源和已缓存的锁定包。完整构建在独立网络命名空间内执行，仅有回环接口，无外网路由。
+1.0.3（构建 4）在 Linux x86-64 上构建并测试，输出目标为 `osx-arm64`。还原仅使用空源和已缓存的锁定包。完整构建在独立网络命名空间内执行，仅有回环接口，无外网路由。
 
 | 检查 | 结果 | 覆盖范围 |
 | --- | --- | --- |
 | Release 构建 | 4 个项目通过，0 警告、0 错误 | 核心、桌面、协议测试、界面测试 |
 | 原生蓝牙 | 21 / 21 | 真实 Objective-C ARC 代码，覆盖延迟销毁、取消、启动失败、迟到与重复回调、已配对列表、停止确认、状态轮询、分阶段超时、服务查询重试、数据缓冲、立即打开和关闭通道 |
 | 跨语言蓝牙 | 8 / 8 | C# 通过 P/Invoke 调用原生库，验证设备回调、取消与重试、已开通道、系统错误码、各阶段超时、数据帧回传及关闭 |
-| 核心 | 54 / 54 | 帧边界、MTU 分包、并发、取消、超时、手机确认、授权码清理、已配对设备认证、组协商、网络切换、恢复及诊断前置逻辑 |
+| 核心 | 73 / 73 | 帧边界、MTU 分包、并发、取消、超时、手机确认、授权码清理、已配对设备认证、证书请求、压缩、拒绝、配对记录保护、组协商、网络切换、恢复及诊断前置逻辑 |
 | 双端会话 | 1 / 1 | 两个本机 IPv4 地址上的 TCP 通信、加密通道、业务流、移动数据请求及撤销 |
 | 完全隔离的联调 | 3 / 3 | 正式连接入口、真实 UDP DNS 收发与系统解析、真实 TCP 和 TLS 域名及状态码检查 |
-| 界面 | 20 / 20 | Avalonia Headless 配合 Skia 渲染主窗口，覆盖浅色、深色、最小窗口、已配对列表与刷新、搜索失败、取消重试、蓝牙通道超时、直接重试配对、拒绝、停止、DNS、诊断脱敏及忘记设备 |
+| 界面 | 24 / 24 | Avalonia Headless 配合 Skia 渲染主窗口，覆盖浅色、深色、最小窗口、已配对列表与刷新、搜索失败、取消重试、蓝牙通道超时、直接重试配对、身份复验、协议版本、拒绝、停止、DNS、诊断脱敏及忘记设备 |
 | 包结构与完整性 | 通过 | 单文件清单 195 项、5 个 ARM64 Mach-O、系统框架依赖、签名页哈希、权限、资源、ZIP 完整性和执行权限 |
 
-**重复性**　八项跨语言蓝牙测试和三项隔离测试分别额外连续运行了 40 轮。每轮模拟手机都收到了移动数据停用指令和直连组释放指令，测试结束后恢复原网络状态并保留原配对记录。
+**重复性**　28 项身份与配对测试、8 项跨语言蓝牙测试和 3 项隔离测试分别额外连续运行了 40 轮，共 1,560 项次。每轮模拟手机都收到了移动数据停用指令和直连组释放指令，测试结束后恢复原网络状态并保留原配对记录。
+
+### 1.0.2 身份复验回归
+
+1.0.2 在“正在重新连接并确认身份”时显示 `AdditionalProof`，表示已完成首次绑定交换，未能在新连接上完成身份复验。旧版将多种不支持的情况合并为一个错误，无法仅凭这个提示确定手机的真实要求。
+
+**协议依据**　[OpenHarmony 7.0 的身份交换与证书处理](https://github.com/openharmony/communication_dsoftbus/blob/7aa1de055a281d0a1279a6f76f3cf397e1ec9b4a/core/authentication/src/auth_session_json.c#L3004-L3075)中，`IS_NEED_PACK_CERT` 的方向是请求对端在可用时附带自身设备证明。公开实现允许不具备该能力的设备不附带证明。接收端保留未获硬件认证的状态。是否接受连接由手机决定。商业版 HarmonyOS 7 的策略可能不同。
+
+**Mac 的处理**　[共享校验逻辑](Core/Protocol/PeerAuthentication.cs)只在 SoftBus 100 或 101、`authVersion` 2 或 3、设备和账号承诺字段齐全时按此可选扩展处理请求。Mac 不发送华为硬件证书，也不声明硬件认证等级。无法核验的实际证书链、版本不匹配或手机明确拒绝都会终止认证。双方仍须完成独立配对证明。只有经过完整性校验的设备信息与身份、用户、版本及相应哈希匹配，并收到手机确认后才能保存配对或开始共享。原配对记录在验证失败时保持不变。
+
+| 使用相同的测试对端分别运行 | 1.0.2（831190c） | 1.0.3 |
+| --- | --- | --- |
+| 旧版普通连接 | 验证通过 | 验证通过 |
+| 可选证书请求，手机接受普通配对 | AdditionalProof | 验证通过 |
+| 同上，允许双向 gzip | AdditionalProof | 压缩与验证通过 |
+| 账号与身份交换记录不符 | AdditionalProof | NodeValidation，停止 |
+| 手机在证明阶段返回 16387 | AdditionalProof | PeerRejected，保留 16387 并停止 |
+| 未支持的认证版本 | AdditionalProof | PeerAuthVersion，停止 |
+
+对照组使用合成数据，后五组都有证书打包请求。旧版均在第一条身份消息后停止。表中返回码属于模拟场景。[OpenHarmony DeviceAuth 错误定义](https://github.com/openharmony/security_device_auth/blob/OpenHarmony-7.0-Release/interfaces/inner_api/device_auth_defines.h)将 16387 定义为不支持当前版本。
+
+**压缩兼容性**　双方通过 `supportInfoCompress` 协商。接收端先校验加密消息，随后按标志解压 gzip，展开上限为 256 KiB。共享的 Windows 调用默认仍关闭压缩。另以 [OpenHarmony 7.0 的 lnn_compress.c](https://github.com/openharmony/communication_dsoftbus/blob/7aa1de055a281d0a1279a6f76f3cf397e1ec9b4a/core/bus_center/utils/src/lnn_compress.c) 原文件和系统 zlib 进行独立互读，使用本地内存、日志和错误码适配。蓝牙及 Wi-Fi 两种链路各覆盖两个认证版本和十种数据长度，共 40 组，80 个方向检查通过。该实验只验证压缩格式。
+
+**诊断格式 3**　`Auth` 有以下字段。故障事件保留最近一次认证阶段，手机返回码仍放在 `Result`，macOS 码仍放在 `NativeCode`。
+
+| 字段 | 含义 |
+| --- | --- |
+| Link、Step | Bluetooth 或 WiFi，及 Identity、Capabilities、Challenge、Proof、NodeInfo、CloseAck、Verified 之一 |
+| PeerVersion、SoftBusVersion | 对端认证版本和 SoftBus 版本 |
+| CertificateRequested | 对端是否请求附带本机设备证明。单独为 true 无法判定手机拒绝了配对 |
+| SupportsCompression、NodeCompressed | 对端是否支持压缩、本次收到的设备信息是否标为压缩。尚未到达对应阶段时为 null |
 
 ### 1.0.1 配对超时回归
 
@@ -60,12 +90,13 @@
 
 ```bash
 dotnet Mac/Tests/bin/Release/net10.0/CommShare.Tests.dll
+dotnet Mac/Tests/bin/Release/net10.0/CommShare.Tests.dll "Auth /" Pairing Trust
 dotnet Mac/UiTests/bin/Release/net10.0/CommShare.UiTests.dll Mac/out/screens
 CS_SANITIZE=1 bash Mac/Build/test-bluetooth.sh "$PWD/Mac/Tests/bin/Release/net10.0/CommShare.Tests.dll"
 python3 -I Mac/Build/verify.py Mac/out/CommShare.app
 ```
 
-在允许非特权用户创建独立网络命名空间且安装了 util-linux、iproute2 的 Linux 上，可运行 `bash Mac/Build/test-isolated.sh` 复现三项隔离测试。脚本只在新命名空间的回环接口配置临时地址，退出时一并释放。若要复现包含全部 107 项测试的断网构建，先准备好锁定依赖、.NET 10 SDK、Zig 0.14.1 以及 apple-codesign 0.29.0 的 `rcodesign`。可通过 `ZIG` 和 `RCODESIGN` 指定可执行文件路径。
+在允许非特权用户创建独立网络命名空间且安装了 util-linux、iproute2 的 Linux 上，可运行 `bash Mac/Build/test-isolated.sh` 复现三项隔离测试。脚本只在新命名空间的回环接口配置临时地址，退出时一并释放。若要复现包含全部 130 项测试的断网构建，先准备好锁定依赖、.NET 10 SDK、Zig 0.14.1 以及 apple-codesign 0.29.0 的 `rcodesign`。可通过 `ZIG` 和 `RCODESIGN` 指定可执行文件路径。
 
 Linux 上的蓝牙测试额外使用 Clang 19 和 [libobjc2 v2.3](https://github.com/gnustep/libobjc2/tree/v2.3)。将 `CS_OBJC_ROOT` 指向包含 `include/objc` 与 `lib/libobjc.so` 的安装目录，必要时设置 `CLANG`。未设置该目录的 Linux 构建会跳过 29 个原生及跨语言测试。Apple 平台使用系统 Objective-C 运行时和 Foundation。两种平台都将 [Bluetooth.m](Native/Bluetooth.m) 原样编译到单独的测试目标中，使用测试专用的蓝牙接口和可手动推进的队列。
 
@@ -95,7 +126,9 @@ unshare --user --map-root-user --net /bin/sh -ec '
 | 首次启动、系统权限 | macOS 是否允许打开应用、授予蓝牙、定位和本地网络权限，钥匙串是否能正常保存及读取。 |
 | RadioLink、RadioLinkTimeout | 核对两端的蓝牙设置、手机是否可连接及系统配对提示。 |
 | ServiceTimeout、ChannelTimeout、RadioOpen | 核对最后完成的阶段及 `NativeCode`。确认手机启用了通信共享，结束其他共享客户端后可直接重试。 |
-| Service、PairRefused、AdditionalProof | 手机可被发现，通信服务可用。确认独立配对授权。如手机要求额外证书或同账号认证，客户端会停止。 |
+| Service、PairRefused、AdditionalProof | 手机可被发现，通信服务可用。确认手机是否允许独立配对。 |
+| PeerRejected、PeerAuthVersion、Certificate | 核对手机端提示，导出诊断保留最后一步、版本和手机返回码。 |
+| NodeCompression、NodeValidation、AuthRuntime | 核对设备及诊断中的 Auth 对象。不要提供原始数据包、账号、证书或配对码。 |
 | GroupRejected、GroupTimeout、GroupInvalid | 手机是否愿意作为组主机返回可用配置。关闭其他直连、投屏和个人热点任务后重试。 |
 | NetworkMissing、NetworkMismatch、Associate | 手机临时网是否对普通 Wi-Fi 客户端可见，接入点、频段、WPA2 及关联是否符合邀请。 |
 | LocalNetwork、LinkAuthentication、DataChannel | Mac 入站和本地网络许可、实际无线网卡地址、手机二次认证和反向业务连接。 |

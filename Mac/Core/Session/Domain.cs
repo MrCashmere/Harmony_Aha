@@ -21,13 +21,26 @@ internal enum Fault
     None, Internal, NativeUnavailable, Keychain, BadProfile, RadioPermission, RadioOff,
     Discovery, RadioLink, RadioLinkTimeout, Service, ServiceTimeout, RadioOpen, ChannelTimeout,
     RadioLost, RadioBusy, PairRefused, PairExpired, PairValidation,
-    PeerIdentity, AdditionalProof, Authentication, AuthenticationTimeout, Location, LocalNetwork,
+    PeerIdentity, AdditionalProof, Authentication, AuthenticationTimeout, PeerAuthVersion, Certificate,
+    PeerRejected, NodeCompression, NodeValidation, AuthRuntime, Location, LocalNetwork,
     WifiOff, WifiIdentity, WrongNetwork, GroupTimeout, GroupRejected, GroupInvalid, GroupBusy,
     Scan, NetworkMissing, NetworkMismatch, Associate, LinkLost, AddressConflict,
     AdminDenied, AddressSetup, TcpUnreachable, LinkAuthentication, DataChannel, MobileDeclined,
     MobileTimeout, MobileConfiguration, RouteDenied, OtherRoute, RouteSetup, Dns, Https,
     Restore, AutomaticSuspended
 }
+
+[JsonConverter(typeof(JsonStringEnumConverter<AuthStep>))]
+internal enum AuthStep { Identity, Capabilities, Challenge, Proof, NodeInfo, CloseAck, Verified }
+
+[JsonConverter(typeof(JsonStringEnumConverter<AuthLink>))]
+internal enum AuthLink { Bluetooth, WiFi }
+
+// This is the complete allow-list for authentication diagnostics. Never include raw fields,
+// identities, account/device hashes, certificate material, keys or protocol messages here.
+internal readonly record struct AuthDetails(AuthLink Link, AuthStep Step, int? PeerVersion = null,
+    int? SoftBusVersion = null, bool? CertificateRequested = null, bool? SupportsCompression = null,
+    bool? NodeCompressed = null);
 
 internal sealed class ShareException(Fault fault, int? peerCode = null, Exception? inner = null, int? nativeStatus = null)
     : Exception(fault.ToString(), inner)
@@ -38,7 +51,7 @@ internal sealed class ShareException(Fault fault, int? peerCode = null, Exceptio
 }
 
 internal readonly record struct ProgressInfo(Phase Phase, Fault Fault = Fault.None, int? PeerCode = null,
-    bool CanUsePhoneDns = false, int? NativeStatus = null)
+    bool CanUsePhoneDns = false, int? NativeStatus = null, AuthDetails? Auth = null)
 {
     internal string? NativeCode => NativeStatus is int status ? $"0x{status:X8}" : null;
 }

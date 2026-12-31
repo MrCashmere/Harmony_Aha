@@ -4,15 +4,17 @@
 
 在 Apple Silicon Mac 上，通过已配对的华为手机使用移动数据。此版本面向 **macOS 15 及以上、Mate 90 Pro Max、HarmonyOS 7**。应用自带 .NET 运行时，无需安装驱动或在手机端安装软件。
 
-**1.0.2（构建 3）**　停止搜索后会等待系统完成清理。连接过程中分别检查蓝牙连接、通信共享服务和数据通道，能识别已经打开但未收到通知的通道。失败时可直接重试所选手机。升级时先从菜单栏退出旧版，再替换应用。可在“诊断”页确认版本，无需清除配对记录。
+**1.0.3（构建 4）**　修复了配对码验证后，Mac 将部分可选证书请求直接判为 `AdditionalProof` 的问题。蓝牙重连和 Wi-Fi 直连使用相同的身份校验规则，支持协商 gzip 压缩。仍需手机接受普通独立配对。Mac 不提供华为硬件证书，手机拒绝时会终止连接。
 
-**验证范围**　1.0.1 的真机诊断显示搜索已返回，配对阶段等待蓝牙通道时超时。1.0.2 已在 Linux 上交叉编译并完成离线回归，实际故障原因及新版表现仍需真机确认。成功使用取决于手机接受独立配对、创建临时直连组、允许普通 Wi-Fi 客户端加入并授权移动数据。
+**从 1.0.2 升级**　从菜单栏退出旧版，解压替换整个应用。点“诊断”，确认顶部显示 1.0.3。无需删除系统蓝牙配对。上次如果在“正在重新连接并确认身份”失败，本机没有保存那次配对，请点“系统已配对设备”，选中手机后重新完成应用内配对。已经配对过的手机可直接开始共享。
+
+**验证范围**　1.0.3 在 Linux 上完成交叉构建、离线联调和新旧版对照。实机反馈显示旧版在重连认证时停止，具体触发条件无法从旧版提示单独确定。新版能否通过手机认证、加入临时直连组和使用移动数据仍需真机验证。
 
 <img src="Images/home.png" width="540" alt="CommShare for Mac 首次连接界面，来自离线界面测试">
 
 ## 安装与连接
 
-1. 解压 `CommShare-Mac-1.0.2-arm64.zip`，将整个 `CommShare.app` 拖入“应用程序”。下载仓库的源码 ZIP 只包含源码，需要按下方步骤构建。
+1. 解压 `CommShare-Mac-1.0.3-arm64.zip`，将整个 `CommShare.app` 拖入“应用程序”。下载仓库的源码 ZIP 只包含源码，需要按下方步骤构建。
 2. 这份测试包使用本地临时签名，未经 Apple 公证。若 macOS 阻止打开，请先核对来源与校验值。确认可信后可在“系统设置 → 隐私与安全性”中选择“仍要打开”。[Apple 的相关说明](https://support.apple.com/zh-cn/102445)
 3. 手机开启蓝牙、WLAN、移动数据和“通信共享”，关闭个人热点。解锁并打开手机的蓝牙设置页。Mac 开启蓝牙和 Wi-Fi。
 4. 点“搜索附近手机”。若手机已在 Mac 的“系统设置 → 蓝牙”中配对，可直接点“系统已配对设备”。选中手机后点“开始配对”，核对两端提示，在 Mac 中输入手机显示的六位应用配对码。应用重新连接验证身份后才会保存配对。
@@ -34,7 +36,9 @@
 
 “已连接，上网尚未验证”表示手机链路已建立，尚未通过上网检查。可重新验证。若现有 DNS 解析失败且手机提供了不同的可用服务器，可手动选择“临时使用手机 DNS”。应用仅写入当前会话专属的动态配置。停止、失败或退出时，按 DNS、网关、地址的顺序释放本次更改，再尝试恢复原 Wi-Fi。
 
-“诊断”保留本次运行最近 96 条阶段记录。只在手动导出时生成 JSON。格式 2 的 `paired` 表示已保存应用配对记录，`selectedSystemPaired` 表示所选设备在列表中是否标为系统已配对，未选择时为 `null`。`NativeCode` 记录可用的 macOS 返回码，`Result` 保留给手机协议返回码。文件包含系统版本、CPU 架构、自动连接开关、时间和阶段，不含设备名、地址、SSID、配对码或密钥。
+“诊断”保留本次运行最近 96 条阶段记录。手动导出时生成 JSON，不会自动上传。格式 3 中 `paired` 表示已保存应用配对记录，`selectedSystemPaired` 表示所选设备在列表中是否标为系统已配对，未选择时为 `null`。`NativeCode` 记录可用的 macOS 返回码，`Result` 保留给手机协议返回码。
+
+认证事件的 `Auth` 对象只包含链路、步骤、协议版本、是否请求附带证书、对端压缩能力和收到的设备信息是否压缩。字段名与数值含义见[离线验证记录](VALIDATION.md)。文件还包含系统版本、CPU 架构、自动连接开关和时间。不含设备名、设备标识、账号及其哈希、地址、SSID、协议原文、配对码或密钥。
 
 ## 与 Windows 版的差异
 
@@ -63,7 +67,7 @@ bash Mac/Build/build.sh --offline
 
 ```bash
 cd ~/Downloads
-shasum -a 256 -c CommShare-Mac-1.0.2-arm64.zip.sha256
+shasum -a 256 -c CommShare-Mac-1.0.3-arm64.zip.sha256
 codesign --verify --deep --strict --verbose=2 /Applications/CommShare.app
 /Applications/CommShare.app/Contents/MacOS/CommShareMac --self-check
 ```
@@ -72,6 +76,6 @@ Linux 交叉编译、额外联调、文件结构和实测边界见 [VALIDATION.m
 
 ## 来源
 
-本移植基于 [flypigJ/commshare](https://github.com/flypigJ/commshare) 的 v1.0 协议代码以及本仓库的 [4906834](https://github.com/MrCashmere/Huapple_Connect/commit/4906834406aadac195937849d564a86b079ae90c)。协议、加密和共享业务中可跨平台的文件由 [Core/CommShare.Core.csproj](Core/CommShare.Core.csproj) 直接引用，平台适配位于本目录。原 Windows 源码与构建工具保留。
+本移植基于 [flypigJ/commshare](https://github.com/flypigJ/commshare) 的 v1.0 协议代码以及本仓库的 [4906834](https://github.com/MrCashmere/Huapple_Connect/commit/4906834406aadac195937849d564a86b079ae90c)。协议、加密和共享业务中可跨平台的文件由 [Core/CommShare.Core.csproj](Core/CommShare.Core.csproj) 直接引用，平台适配位于本目录。保留 Windows 版与构建工具。共享的身份消息和设备信息编码新增可选压缩参数，Windows 版调用仍使用原默认值。
 
 第三方声明见 [Notices](Notices) 和 [Bouncy Castle 许可](../notices/BouncyCastle-LICENSE.md)，随应用一并分发。本项目与华为、Apple 均无隶属关系。

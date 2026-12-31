@@ -24,6 +24,12 @@ public static class BrNodeInfoCodec
         string? deviceName = null, string? ownNetworkId = null,
         ulong? ownBluetoothAddress = null, LocalP2pServiceProfile? p2pServices = null,
         long? accountId = null)
+        => CreateOwnNodeInfo(ownDeviceId, false, deviceName, ownNetworkId, ownBluetoothAddress, p2pServices, accountId);
+
+    internal static OwnBrNodeInfo CreateOwnNodeInfo(string ownDeviceId, bool supportInfoCompression,
+        string? deviceName = null, string? ownNetworkId = null,
+        ulong? ownBluetoothAddress = null, LocalP2pServiceProfile? p2pServices = null,
+        long? accountId = null)
     {
         ValidateString(ownDeviceId, 64, nameof(ownDeviceId));
         deviceName = WindowsDeviceInfo.ProtocolName(deviceName ?? WindowsDeviceInfo.AdvertisedName());
@@ -49,7 +55,7 @@ public static class BrNodeInfoCodec
             ["STATIC_NET_CAP"] = brCapability,
             ["AUTH_CAP"] = 0,
             ["HB_CAP"] = 0,
-            ["FEATURE"] = 0,
+            ["FEATURE"] = supportInfoCompression ? 1 << 5 : 0, // BIT_INFO_COMPRESS
             ["CONN_SUB_FEATURE"] = 0
         };
         if (accountId is > 0)
@@ -135,7 +141,8 @@ public static class BrNodeInfoCodec
         if (decrypted.Length is <= 0 or > SoftBusSessionCipher.MaximumPlaintextLength)
             throw new InvalidDataException("Invalid NodeInfo plaintext length.");
         if (!compressed) return decrypted.ToArray();
-        using var input = new MemoryStream(decrypted.ToArray(), writable: false);
+        var compressedData = decrypted.ToArray();
+        using var input = new MemoryStream(compressedData, writable: false);
         using var gzip = new GZipStream(input, CompressionMode.Decompress);
         using var output = new MemoryStream();
         byte[] buffer = new byte[4096];
@@ -150,7 +157,12 @@ public static class BrNodeInfoCodec
             }
             return output.ToArray();
         }
-        finally { CryptographicOperations.ZeroMemory(buffer); }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(buffer);
+            CryptographicOperations.ZeroMemory(output.GetBuffer());
+            CryptographicOperations.ZeroMemory(compressedData);
+        }
     }
 
     private static int ReadInt(JsonElement value, string field)

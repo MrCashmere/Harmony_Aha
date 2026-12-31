@@ -98,8 +98,91 @@ internal static class PairingTests
         };
         return radio;
     }
+    // Exercise MobileClient's real save boundary. The second radio is a fresh instance,
+    // reopened by the same ephemeral phone that displayed the PIN.
+    private sealed class PairingRadio(BindingFixture phone, Action<SyntheticPeer> configure)
+        : IRadio, ITrustProtocol, IDisposable
+    {
+        private readonly PairedProtocol protocol = new();
+        private readonly TestRadio first = SetUp(Consent.Accept, phone);
+        private TestRadio? second;
+        private SyntheticPeer? remote;
+        internal bool Done => first.Disposed && second is { Disposed: true, Pending: 0 }
+            && remote!.Client.Binding.OwnEd25519Seed.All(x => x == 0);
+        public Task<IReadOnlyList<Phone>> DiscoverAsync(DiscoveryMode mode, Action<Phone> found, CancellationToken token)
+            => throw new InvalidOperationException();
+        public Task<IRfcommTransport> ConnectAsync(Phone device, CancellationToken token, IFeedback? feedback = null)
+        {
+            That(device == Fixture.Phone && second == null);
+            if (!first.Disposed)
+                return Task.FromResult<IRfcommTransport>(first);
+            That(phone.Finished && remote != null);
+            return Task.FromResult<IRfcommTransport>(second = remote!.Attach());
+        }
+        public async Task<IndependentBinding> PairAsync(IRfcommTransport transport, LocalIdentity identity, IFeedback ui, CancellationToken token)
+        {
+            That(transport == first);
+            var binding = await protocol.PairAsync(transport, identity, ui, token);
+            remote = phone.Reopen(new PairProfile(Fixture.Phone, identity, binding)).Modern();
+            configure(remote);
+            return binding;
+        }
+        public Task VerifyAsync(IRfcommTransport transport, PairProfile profile,
+            Func<AuthenticatedSessionContext, CancellationToken, Task>? next, CancellationToken token, IFeedback? feedback = null)
+        {
+            That(transport == second && first.Disposed && next == null);
+            return protocol.VerifyAsync(transport, profile, next, token, feedback);
+        }
+        public void Dispose()
+        {
+            remote?.Dispose();
+            first.Dispose();
+            second?.Dispose();
+        }
+    }
+
+    private static async Task SaveAfterProof(Fault expected)
+    {
+        using var phone = new BindingFixture(DeviceId);
+        using var radio = new PairingRadio(phone, peer =>
+        {
+            if (expected == Fault.PeerRejected)
+                peer.RejectProof = true;
+            if (expected == Fault.NodeValidation)
+                peer.ChangeNode = obj => obj["ACCOUNT_ID"] = 12;
+        });
+        var vault = new MemoryVault();
+        var registry = new Registry(vault);
+        using var prior = Fixture.Pair();
+        registry.SaveProfile(prior);
+        byte[] saved = vault.Data[Slot.Profile].ToArray();
+        var client = new MobileClient(registry, radio, radio, new TestStation(), new(new SyntheticInternet()), 501, 0);
+        var pin = phone.ShowPin();
+        var log = new Observer { Pin = _ => Task.FromResult(pin) };
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(7));
+        var operation = client.PairAsync(Fixture.Phone, log, deadline.Token);
+        if (expected == Fault.None)
+        {
+            await operation;
+            That(log.Events.Last().Auth is { Step: AuthStep.Verified, CertificateRequested: true, NodeCompressed: true });
+            using var current = registry.ReadProfile();
+            That(current!.Binding.PeerConnDeviceId == DeviceId && !current.Binding.OwnEd25519Seed.All(x => x == 0));
+            That(!vault.Data[Slot.Profile].SequenceEqual(saved));
+        }
+        else
+        {
+            var failure = await RejectAsync<ShareException>(() => operation);
+            That(failure.Fault == expected && vault.Data[Slot.Profile].SequenceEqual(saved));
+            That(!log.Events.Any(x => x.Auth?.Step == AuthStep.Verified));
+        }
+        That(phone.Finished && radio.Done && pin.All(x => x == 0));
+        CryptographicOperations.ZeroMemory(saved);
+    }
     internal static void Add()
     {
+        Case("Pairing / consent through BR reauthentication to verified profile save", () => SaveAfterProof(Fault.None));
+        Case("Pairing / phone denial after PIN keeps the previous profile byte-for-byte", () => SaveAfterProof(Fault.PeerRejected));
+        Case("Pairing / mismatched device information after PIN cannot replace trust", () => SaveAfterProof(Fault.NodeValidation));
         Case("Pairing / fresh six-digit consent, signed binding and independent BR reconnect", async () =>
         {
             using var phone = new BindingFixture(DeviceId);

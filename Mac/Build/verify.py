@@ -46,7 +46,7 @@ def managed(b):
         if kind==1 and not compressed:assert b[off:off+2]==b'MZ',name
         files.add(name)
     for dll in ('System.Private.CoreLib','CommShareMac','CommShare.Core','Avalonia.Native','Avalonia.Skia',
-                'Avalonia.Themes.Fluent','BouncyCastle.Cryptography','System.Net.Security','SkiaSharp','HarfBuzzSharp'):
+                'Avalonia.Themes.Fluent','BouncyCastle.Cryptography','System.Net.Security','System.IO.Compression','SkiaSharp','HarfBuzzSharp'):
         assert dll+'.dll' in files,dll
     assert not files.intersection({'CommShare.UiTests.dll','CommShare.Tests.dll','Avalonia.Headless.dll','Avalonia.Win32.dll','Avalonia.X11.dll'})
     print('Managed bundle:',n,'entries,',target,'self-contained, no test binaries')

@@ -38,7 +38,22 @@ internal static class Words
         Phase.Failed => "操作未完成",
         _ => "通信共享"
     };
-    internal static string Error(Fault fault) => fault switch
+    internal static string AuthStepName(AuthStep step) => step switch
+    {
+        AuthStep.Identity => "核对设备身份",
+        AuthStep.Capabilities => "确认认证方式",
+        AuthStep.Challenge => "等待手机回应",
+        AuthStep.Proof => "核验双方证明",
+        AuthStep.NodeInfo => "核验设备信息",
+        AuthStep.CloseAck => "等待手机确认",
+        AuthStep.Verified => "身份验证完成",
+        _ => "身份验证"
+    };
+    internal static string AuthTitle(AuthDetails details) =>
+        (details.Link == AuthLink.Bluetooth ? "蓝牙" : "Wi‑Fi") + "  ·  " + AuthStepName(details.Step);
+    internal static string AuthVersion(AuthDetails? auth) =>
+        auth?.PeerVersion is int number ? "  ·  认证版本 " + number : "";
+    internal static string Error(Fault fault, int? peerCode = null) => fault switch
     {
         Fault.NativeUnavailable => "无法载入系统组件。请将完整应用移到“应用程序”文件夹后重新打开。",
         Fault.Keychain => "无法读写登录钥匙串。请解锁钥匙串并允许 CommShare 访问自己的配对记录。",
@@ -58,7 +73,15 @@ internal static class Words
         Fault.PairExpired => "配对码已超时。请重新发起配对，输入手机最新显示的六位数字。",
         Fault.PairValidation => "配对验证未通过。请确认手机上的六位配对码与本次请求相符，再重新配对。",
         Fault.PeerIdentity => "当前手机与配对记录不符。请核对所选设备，必要时忘记手机后重新配对。",
-        Fault.AdditionalProof => "手机要求此版本不支持的认证方式或证书。已停止连接，原有授权保持不变。",
+        Fault.PeerRejected or Fault.AdditionalProof when peerCode is 16387 or -268435446 or -16777205 =>
+            "手机报告配对协议版本不受支持。请导出诊断，保留手机返回码。",
+        Fault.AdditionalProof => "手机没有接受当前的独立配对方式。请检查手机端的授权提示。原有配对记录保持不变。",
+        Fault.PeerAuthVersion => "手机返回了尚未支持的认证版本。请导出诊断，保留版本号和连接阶段。",
+        Fault.Certificate => "本次认证涉及无法核验的设备证书。连接已停止，原有配对记录保持不变。",
+        Fault.PeerRejected => "手机拒绝了本次身份验证。请检查手机上的授权提示，导出诊断时保留返回码。",
+        Fault.NodeCompression => "无法解读手机发送的压缩设备信息。请导出诊断，保留压缩状态和认证版本。",
+        Fault.NodeValidation => "设备信息与本次身份验证不符。连接已停止，原有配对记录保持不变。",
+        Fault.AuthRuntime => "本机无法完成认证操作。请导出诊断，保留系统版本和连接阶段。",
         Fault.Authentication => "手机未通过已配对身份验证。请确认另一端仍保留配对记录，必要时重新配对。",
         Fault.AuthenticationTimeout => "身份验证超时。请保持手机解锁并靠近 Mac。",
         Fault.Location => "读取 Wi‑Fi 身份需要定位权限。请在“隐私与安全性”中的“定位服务”里允许 CommShare。",

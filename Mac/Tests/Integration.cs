@@ -35,8 +35,8 @@ internal static class Integration
         IsolatedInternet.RequireLocalOnly();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
-        using var paired = new SyntheticPeer();
-        using var p2p = new SyntheticPeer(paired);
+        using var paired = new SyntheticPeer().Modern();
+        using var p2p = new SyntheticPeer(paired).Modern();
         using var radio = new TestRadio();
         var adapter = new LocalRadio(radio);
         var wifi = new TestStation();
@@ -91,6 +91,10 @@ internal static class Integration
             That(controls.SequenceEqual(new[] { 30, 8, 5 }) && radio.Disposed && radio.Pending == 0 && adapter.Opens == 1);
             That(wifi.Now == Previous && vault.Data.Count == 1 && vault.Data[Slot.Profile].SequenceEqual(original));
             That(net.Sites.Count == 2 && net.ObservedSource!.Equals(Sample.ClientIp));
+            That(paired.ReceivedCompressed && paired.SentCompressed && p2p.ReceivedCompressed && p2p.SentCompressed);
+            foreach (var link in Enum.GetValues<AuthLink>())
+                That(log.Events.Any(e => e.Auth is { Step: AuthStep.Verified, CertificateRequested: true,
+                    NodeCompressed: true, PeerVersion: 3 } a && a.Link == link));
             var steps = log.Events.Select(e => e.Phase).Distinct();
             That(steps.SequenceEqual(new[]{Phase.Preflight,Phase.OpeningRadio,Phase.Authenticate,
                 Phase.QueryGroup,Phase.AskGroup,Phase.Joining,Phase.Addressing,Phase.LinkAuthentication,

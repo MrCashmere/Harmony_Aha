@@ -21,7 +21,8 @@ internal sealed class OfflineClient : IMobileClient
     internal bool PairedEmpty, HoldSearch, FailSearch;
     internal Action<Phone>? LateResult;
     internal TaskCompletionSource? ChannelGate;
-    internal Fault? RadioFailure;
+    internal Fault? RadioFailure, AuthFailure;
+    internal TaskCompletionSource? ProofGate;
     internal bool Refuse, Idle, Drop, SuggestDns, ChangedDns;
     private TaskCompletionSource? check;
     public Task RecoverAsync(CancellationToken token) => Task.CompletedTask;
@@ -67,6 +68,17 @@ internal sealed class OfflineClient : IMobileClient
         }
         finally { CryptographicOperations.ZeroMemory(pin); }
         ui.Report(new(Phase.VerifyPairing));
+        var status = new AuthDetails(AuthLink.Bluetooth, AuthStep.Capabilities,
+            AuthFailure == Fault.PeerAuthVersion ? 4 : 3, 100, true, true);
+        ui.Report(new(Phase.VerifyPairing, Auth: status));
+        if (AuthFailure == Fault.PeerAuthVersion)
+            throw new ShareException(Fault.PeerAuthVersion);
+        ui.Report(new(Phase.VerifyPairing, Auth: status with { Step = AuthStep.Challenge }));
+        if (ProofGate != null)
+            await ProofGate.Task.WaitAsync(token);
+        if (AuthFailure == Fault.PeerRejected)
+            throw new ShareException(Fault.PeerRejected, 16387);
+        ui.Report(new(Phase.VerifyPairing, Auth: status with { Step = AuthStep.Verified, NodeCompressed = true }));
         await Task.Delay(40, token);
         Profile = new(phone, false);
     }
@@ -227,7 +239,7 @@ internal static class Program
         using (var report = System.Text.Json.JsonDocument.Parse(model.Diagnostics()))
         {
             var root = report.RootElement;
-            Expect(root.GetProperty("format").GetInt32() == 2 && root.GetProperty("selectedSystemPaired").GetBoolean() &&
+            Expect(root.GetProperty("format").GetInt32() == 3 && root.GetProperty("selectedSystemPaired").GetBoolean() &&
                 !root.GetProperty("paired").GetBoolean());
             Expect(root.GetProperty("events").EnumerateArray().Last().GetProperty("NativeCode").GetString() == "0xE00002BC");
         }
@@ -248,9 +260,56 @@ internal static class Program
         Expect(!Find<Button>("submit-pin").IsEnabled);
         entry.Text = "012345";
         await Task.Delay(50);
+        client.AuthFailure = Fault.PeerRejected;
+        client.ProofGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
         await Click("submit-pin");
+        await Until(() => model.State.Auth?.Step == AuthStep.Challenge);
+        await Capture("21-verifying");
+        client.ProofGate.TrySetResult();
         await model.Current;
-        Expect(entry.Text == "" && model.Saved != null);
+        Expect(entry.Text == "" && model.Saved == null && model.State.Fault == Fault.PeerRejected &&
+            model.LastStep == Phase.VerifyPairing && model.State.PeerCode == 16387 && model.State.NativeCode == null);
+        await Capture("22-auth-refused");
+        ExpectInWindow("retry-pair");
+        ExpectInWindow("auth-log");
+        await Click("auth-log");
+        await Capture("23-auth-journal");
+        using (var report = System.Text.Json.JsonDocument.Parse(model.Diagnostics()))
+        {
+            var last = report.RootElement.GetProperty("events").EnumerateArray().Last();
+            var auth = last.GetProperty("Auth");
+            Expect(last.GetProperty("Result").GetInt32() == 16387 && last.GetProperty("Fault").GetString() == "PeerRejected");
+            Expect(auth.GetProperty("Link").GetString() == "Bluetooth" && auth.GetProperty("Step").GetString() == "Challenge" &&
+                auth.GetProperty("PeerVersion").GetInt32() == 3 && auth.GetProperty("SoftBusVersion").GetInt32() == 100 &&
+                auth.GetProperty("CertificateRequested").GetBoolean() && auth.GetProperty("SupportsCompression").GetBoolean());
+            Expect(auth.EnumerateObject().Select(p => p.Name).Order().SequenceEqual(new[] { "CertificateRequested", "Link",
+                "NodeCompressed", "PeerVersion", "SoftBusVersion", "Step", "SupportsCompression" }.Order()));
+        }
+        await Click("home");
+        client.ProofGate = null;
+        client.AuthFailure = Fault.PeerAuthVersion;
+        window.Width = 575;
+        window.Height = 605;
+        await Click("retry-pair");
+        await Until(() => model.PinAllowed);
+        Expect(model.Enter("012345"));
+        await model.Current;
+        Expect(model.State.Fault == Fault.PeerAuthVersion && model.State.Auth is { PeerVersion: 4, Step: AuthStep.Capabilities });
+        await Capture("24-auth-version");
+        ExpectInWindow("auth-log");
+        ExpectInWindow("system-paired");
+        Expect(client.NearbySearches == searches && model.Saved == null);
+        client.AuthFailure = null;
+        await Click("system-paired");
+        await model.Current;
+        await Click("device-0");
+        await Click("pair");
+        await Until(() => model.PinAllowed);
+        Expect(model.Enter("012345"));
+        await model.Current;
+        Expect(model.Saved != null && model.State.Auth == null);
+        window.Width = 684;
+        window.Height = 660;
         await Capture("05-saved");
         await Click("connect");
         await Capture("06-confirm");

@@ -12,7 +12,9 @@ internal enum Operation
 {
     None, Load, Search, Pair, Share, Save, Forget
 }
-internal readonly record struct EventStamp(DateTimeOffset Utc, string Phase, string? Fault, int? Result, string? NativeCode);
+internal readonly record struct EventStamp(DateTimeOffset Utc, string Phase, string? Fault, int? Result, string? NativeCode,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    AuthDetails? Auth);
 
 internal sealed class PanelModel(IMobileClient client)
 {
@@ -49,6 +51,7 @@ internal sealed class PanelModel(IMobileClient client)
     }
     internal ProgressInfo State { get; private set; } = new(Phase.Loading);
     internal Phase LastStep { get; private set; } = Phase.Loading;
+    private AuthDetails? lastAuth;
     internal Operation Running
     {
         get; private set;
@@ -71,7 +74,7 @@ internal sealed class PanelModel(IMobileClient client)
     internal bool Live => Running == Operation.Share && State.Phase is Phase.Online or Phase.LinkOnly;
     internal string Diagnostics() => JsonSerializer.Serialize(new
     {
-        format = 2,
+        format = 3,
         client = ClientName,
         system = Environment.OSVersion.Version.ToString(),
         cpu = RuntimeInformation.ProcessArchitecture.ToString(),
@@ -84,7 +87,10 @@ internal sealed class PanelModel(IMobileClient client)
     private void Publish(ProgressInfo info)
     {
         if (info.Phase is not (Phase.Stopped or Phase.Failed or Phase.Restoring))
+        {
             LastStep = info.Phase;
+            lastAuth = info.Auth;
+        }
         if (info != State || journal.Count == 0)
         {
             State = info;
@@ -95,7 +101,7 @@ internal sealed class PanelModel(IMobileClient client)
             if (journal.Count == 96)
                 journal.RemoveAt(0);
             journal.Add(new(DateTimeOffset.UtcNow, info.Phase.ToString(), info.Fault == Fault.None ? null : info.Fault.ToString(),
-                info.PeerCode, info.NativeCode));
+                info.PeerCode, info.NativeCode, info.Auth));
         }
         Changed?.Invoke();
     }
@@ -314,7 +320,8 @@ internal sealed class PanelModel(IMobileClient client)
                     SocketException se when se.SocketErrorCode == SocketError.AccessDenied => Fault.LocalNetwork,
                     _ => ByStage(LastStep)
                 };
-                end = new(Phase.Failed, reason, (e as ShareException)?.PeerCode, NativeStatus: (e as ShareException)?.NativeStatus);
+                end = new(Phase.Failed, reason, (e as ShareException)?.PeerCode, NativeStatus: (e as ShareException)?.NativeStatus,
+                    Auth: reason is Fault.Restore or Fault.Keychain ? null : lastAuth);
             }
         }
         finally

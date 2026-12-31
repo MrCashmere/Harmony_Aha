@@ -389,7 +389,8 @@ internal sealed partial class MainWindow : Window
     private void WorkingPage()
     {
         Phase phase = model.State.Phase;
-        content.Children.Add(Hero(Words.Step(phase), Words.Summary(phase)));
+        content.Children.Add(Hero(model.State.Auth is AuthDetails auth ? Words.AuthTitle(auth) : Words.Step(phase),
+            Words.Summary(phase)));
         if (phase == Phase.EnterPin)
         {
             var field = new TextBox
@@ -492,14 +493,24 @@ internal sealed partial class MainWindow : Window
             Operation.Share => "连接已停止",
             _ => "需要处理"
         };
-        content.Children.Add(Hero(title, Words.Error(state.Fault), false, true));
-        content.Children.Add(Card(Stack(10, Text("最后一步", 12, Muted), Text(Words.Step(model.LastStep), 16, Ink, true),
+        content.Children.Add(Hero(title, Words.Error(state.Fault, state.PeerCode), false, true));
+        content.Children.Add(Card(Stack(10, Text("最后一步", 12, Muted), Text(state.Auth is AuthDetails auth ?
+                Words.AuthTitle(auth) : Words.Step(model.LastStep), 16, Ink, true),
             Rule(), Text(state.Fault + (state.PeerCode == null ? "" : "  ·  " + state.PeerCode) +
-                (state.NativeCode == null ? "" : "  ·  macOS  " + state.NativeCode), 13, Muted))));
+                (state.NativeCode == null ? "" : "  ·  macOS  " + state.NativeCode) + Words.AuthVersion(state.Auth), 13, Muted))));
         if (state.Fault == Fault.Restore || model.Previous == Operation.Load)
             ShowActions(Flat("设置", "manage", () => Navigate(Panel.Preferences)), Primary("重试恢复", "recover", model.Load));
         else if (model.Saved != null)
             ShowActions(Flat("设置", "manage", () => Navigate(Panel.Preferences)), Primary("重新连接", "retry", ConfirmConnection));
+        else if (model.Previous == Operation.Pair && model.Selected != null && state.Auth != null)
+        {
+            if (state.Fault is Fault.PeerAuthVersion or Fault.Certificate or Fault.AuthRuntime)
+                ShowActions(Button("选择设备", "system-paired", model.ListPaired),
+                    Primary("查看诊断", "auth-log", () => Navigate(Panel.Journal)));
+            else
+                ShowActions(Flat("选择设备", "system-paired", model.ListPaired),
+                    Button("查看诊断", "auth-log", () => Navigate(Panel.Journal)), Primary("重新配对", "retry-pair", model.Pair));
+        }
         else if (model.Previous == Operation.Pair && model.Selected != null &&
             state.Fault is Fault.RadioOpen or Fault.RadioLink or Fault.RadioLinkTimeout or Fault.Service or
                 Fault.ServiceTimeout or Fault.ChannelTimeout or Fault.RadioLost or Fault.RadioBusy)

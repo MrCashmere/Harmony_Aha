@@ -1,20 +1,15 @@
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
+using CommShare.Mac;
 using HwCommShare.Independent.Protocol;
 
 namespace HwCommShare.Independent;
 
-internal enum AuthenticationOutcome
-{
-    Incomplete, Verified, IdentityMismatch, Unsupported, Rejected
-}
-internal readonly record struct AuthenticationResult(AuthenticationOutcome Outcome, int? PeerCode);
 internal static class IndependentAuthentication
 {
-    internal static async Task<AuthenticationResult> RunAsync(IRfcommTransport transport,
+    internal static async Task<bool> RunAsync(IRfcommTransport transport,
         LocalIdentity identity, IndependentBinding binding, CancellationToken cancellationToken,
-        Func<AuthenticatedSessionContext, CancellationToken, Task>? continuation = null)
+        Func<AuthenticatedSessionContext, CancellationToken, Task>? continuation = null, Action<AuthDetails>? observed = null)
     {
         IndependentBindingStore.ValidateBinding(binding);
         if (binding.OwnDeviceId != identity.DeviceId)
@@ -27,16 +22,12 @@ internal static class IndependentAuthentication
             authSequence = 2;
         long connectionSequence = 0;
         int frames = 0;
-        AuthenticationOutcome outcome = AuthenticationOutcome.Incomplete;
-        int? peerCode = null;
-        string stage = "IdentityExchange";
+        var peer = new PeerAuthentication(AuthLink.Bluetooth, observed);
+        bool verified = false, continuing = false;
         byte[] key = [];
         byte[] ownNodeInfoPayload = [];
         AuthenticationFrame? pendingNodeInfo = null;
-        int peerAuthVersion = 0;
-        int? peerUserId = null;
-        bool requiresCertificates = false;
-        string? peerUdidHash = null, peerAccountHash = null, peerUuid = null, peerNetworkId = null;
+        string? peerNetworkId = null;
         bool identityReceived = false, nodeInfoReceived = false, closeAckReceived = false;
         DateTimeOffset? successDrainUntil = null, referenceRetryAt = null;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -47,39 +38,31 @@ internal static class IndependentAuthentication
         async Task Write(ConnectionFrame frame) => await transport.WriteFrameAsync(frame, TimeSpan.FromSeconds(3), deadline.Token);
         async Task VerifyNodeInfo(AuthenticationFrame frame)
         {
-            if (frame.Flag != 0)
-                throw new NotSupportedException("Compression was not mutually negotiated.");
-            byte[] plaintext = SoftBusSessionCipher.Decrypt(key, authSequence, frame.Payload);
-            try
-            {
-                BrNodeInfoCodec.ValidatePeerNodeInfo(plaintext, binding.PeerConnDeviceId,
-                    peerAuthVersion, peerUserId, requiresCertificates, peerUdidHash, peerAccountHash);
-                var jsonBytes = plaintext.AsMemory();
-                if (jsonBytes.Span[^1] == 0)
-                    jsonBytes = jsonBytes[..^1];
-                using (var nodeJson = JsonDocument.Parse(jsonBytes))
-                    peerNetworkId = nodeJson.RootElement.TryGetProperty("NETWORK_ID", out var net) ? net.GetString() : null;
-                nodeInfoReceived = true;
-                await Write(AuthConversation.CreateCloseAck(authSequence, NextSequence()));
-            }
-            finally { CryptographicOperations.ZeroMemory(plaintext); }
+            peerNetworkId = peer.VerifyNode(key, frame, binding.PeerConnDeviceId);
+            if (string.IsNullOrEmpty(peerNetworkId))
+                throw new ShareException(Fault.NodeValidation);
+            nodeInfoReceived = true;
+            peer.Report(AuthStep.CloseAck);
+            await Write(AuthConversation.CreateCloseAck(authSequence, NextSequence()));
         }
         try
         {
+            peer.Report(AuthStep.Identity);
             await Write(new ConnectionFrame(14, NextSequence(), 3, SoftBusFrames.EncodeAuthentication(
-                new AuthenticationFrame(0xFFFF0003, 1, authSequence, 0, AuthConversation.CreateIdentityPayload(identity.DeviceId, identity.SoftBusUuid)))));
+                new AuthenticationFrame(0xFFFF0003, 1, authSequence, 0, AuthConversation.CreateIdentityPayload(identity.DeviceId, identity.SoftBusUuid, supportInfoCompression: true)))));
             while (frames < 64)
             {
-                if (crypto.Authenticated && nodeInfoReceived && closeAckReceived)
+                if (!verified && crypto.Authenticated && nodeInfoReceived && closeAckReceived)
                 {
-                    outcome = AuthenticationOutcome.Verified;
+                    verified = true;
+                    peer.Report(AuthStep.Verified);
                     if (continuation is not null)
                     {
-                        if (peerUuid is null || peerNetworkId is null || ownNodeInfoPayload.Length == 0)
+                        if (peerNetworkId is null || ownNodeInfoPayload.Length == 0)
                             throw new InvalidDataException("Authenticated continuation context is incomplete.");
-                        stage = "AuthenticatedContinuation";
+                        continuing = true;
                         await continuation(new AuthenticatedSessionContext(transport, identity,
-                            binding.PeerConnDeviceId, peerUuid, peerNetworkId, authSequence, key, ownNodeInfoPayload,
+                            binding.PeerConnDeviceId, peer.Uuid, peerNetworkId, authSequence, key, ownNodeInfoPayload,
                             control, referenceRetryAt), cancellationToken);
                         break;
                     }
@@ -148,60 +131,34 @@ internal static class IndependentAuthentication
                 }
                 if (packet.Kind is not (AuthConversationKind.DeviceIdentity or AuthConversationKind.HiChain))
                     throw new InvalidDataException("Unsupported authentication packet.");
-                var content = inner.Payload.AsMemory();
-                if (content.Length > 0 && content.Span[^1] == 0)
-                    content = content[..^1];
-                using var document = JsonDocument.Parse(content);
+                using var document = P2pAuthJson.Parse(inner.Payload);
                 var root = document.RootElement;
                 if (packet.Kind == AuthConversationKind.DeviceIdentity)
                 {
-                    if (identityReceived || root.GetProperty("TECmd").GetString() != "retAuthInfo" ||
-                        string.IsNullOrEmpty(root.GetProperty("TEData").GetString()))
-                        throw new InvalidDataException("Invalid identity response.");
-                    if (!string.Equals(root.GetProperty("TEDeviceId").GetString(), binding.PeerConnDeviceId, StringComparison.OrdinalIgnoreCase))
-                    {
-                        outcome = AuthenticationOutcome.IdentityMismatch;
-                        break;
-                    }
+                    peer.AcceptIdentity(root, binding.PeerConnDeviceId);
                     identityReceived = true;
-                    peerUuid = root.GetProperty("TEData").GetString();
-                    peerAuthVersion = root.TryGetProperty("authVersion", out var version) ? version.GetInt32() : 0;
-                    peerUserId = root.TryGetProperty("USERID", out var user) ? user.GetInt32() : null;
-                    requiresCertificates = root.TryGetProperty("IS_NEED_PACK_CERT", out var cert) && cert.GetBoolean();
-                    peerUdidHash = root.TryGetProperty("UDID_SHORT_HASH", out var udidHash) ? udidHash.GetString() : null;
-                    peerAccountHash = root.TryGetProperty("accountHash", out var accountHash) ? accountHash.GetString() : null;
-                    if (requiresCertificates || peerAuthVersion is < 0 or > 3)
-                    {
-                        outcome = AuthenticationOutcome.Unsupported;
-                        break;
-                    }
+                    peer.Report(AuthStep.Challenge);
                     await Write(AuthConversation.CreateHiChain(authSequence, NextSequence(), crypto.CreateAuthRequest()));
-                    stage = "HiChainServerChallenge";
                     continue;
                 }
                 if (!identityReceived)
                     throw new InvalidDataException("HiChain preceded identity exchange.");
-                var hasPayload = root.TryGetProperty("payload", out var payload) && payload.ValueKind == JsonValueKind.Object;
-                if ((hasPayload && payload.TryGetProperty("errorCode", out var error)) || root.TryGetProperty("errorCode", out error))
-                {
-                    peerCode = error.GetInt32();
-                    outcome = peerCode == 16387 ? AuthenticationOutcome.Unsupported : AuthenticationOutcome.Rejected;
-                    break;
-                }
-                if (stage == "HiChainServerChallenge")
+                PeerAuthentication.CheckRejection(root);
+                if (peer.Step == AuthStep.Challenge)
                 {
                     await Write(AuthConversation.CreateHiChain(authSequence, NextSequence(), crypto.ProcessServerResponse(root)));
-                    stage = "HiChainServerProof";
+                    peer.Report(AuthStep.Proof);
                 }
-                else if (stage == "HiChainServerProof")
+                else if (peer.Step == AuthStep.Proof)
                 {
                     key = crypto.VerifyServerConfirm(root);
-                    stage = "EncryptedNodeInfo";
+                    peer.Report(AuthStep.NodeInfo);
                     ulong? localRadio = transport.LocalBluetoothAddress;
-                    var ownInfo = BrNodeInfoCodec.CreateOwnNodeInfo(identity.DeviceId, ownBluetoothAddress: localRadio);
+                    var ownInfo = BrNodeInfoCodec.CreateOwnNodeInfo(identity.DeviceId,
+                        ownBluetoothAddress: localRadio, supportInfoCompression: true);
                     ownNodeInfoPayload = ownInfo.Payload;
                     await Write(AuthConversation.CreateEncryptedDeviceInfo(authSequence, NextSequence(),
-                        SoftBusSessionCipher.Encrypt(key, authSequence, ownInfo.Payload)));
+                        peer.EncryptNode(key, authSequence, ownInfo.Payload), compressed: peer.Compress));
                     if (pendingNodeInfo is not null)
                     {
                         await VerifyNodeInfo(pendingNodeInfo);
@@ -212,7 +169,7 @@ internal static class IndependentAuthentication
                     throw new InvalidDataException("Unexpected HiChain message.");
             }
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && stage != "AuthenticatedContinuation")
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && !continuing)
         {
             throw new TimeoutException("Authentication timed out.");
         }
@@ -231,6 +188,6 @@ internal static class IndependentAuthentication
             CryptographicOperations.ZeroMemory(ownNodeInfoPayload);
             CryptographicOperations.ZeroMemory(key);
         }
-        return new AuthenticationResult(outcome, peerCode);
+        return verified;
     }
 }

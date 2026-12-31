@@ -9,7 +9,7 @@ internal interface ITrustProtocol
 {
     Task<IndependentBinding> PairAsync(IRfcommTransport transport, LocalIdentity identity, IFeedback ui, CancellationToken token);
     Task VerifyAsync(IRfcommTransport transport, PairProfile profile,
-        Func<AuthenticatedSessionContext, CancellationToken, Task>? next, CancellationToken token);
+        Func<AuthenticatedSessionContext, CancellationToken, Task>? next, CancellationToken token, IFeedback? feedback = null);
 }
 internal sealed class PairedProtocol : ITrustProtocol
 {
@@ -59,7 +59,7 @@ internal sealed class PairedProtocol : ITrustProtocol
     }
 
     public async Task VerifyAsync(IRfcommTransport transport, PairProfile profile,
-        Func<AuthenticatedSessionContext, CancellationToken, Task>? next, CancellationToken token)
+        Func<AuthenticatedSessionContext, CancellationToken, Task>? next, CancellationToken token, IFeedback? feedback = null)
     {
         bool continued = false;
         async Task Continue(AuthenticatedSessionContext context, CancellationToken ct)
@@ -69,20 +69,16 @@ internal sealed class PairedProtocol : ITrustProtocol
         }
         try
         {
-            var result = await IndependentAuthentication.RunAsync(transport, profile.Identity, profile.Binding, token,
-                next == null ? null : Continue);
+            var phase = next == null ? Phase.VerifyPairing : Phase.Authenticate;
+            bool verified = await IndependentAuthentication.RunAsync(transport, profile.Identity, profile.Binding, token,
+                next == null ? null : Continue, details => feedback?.Report(new(phase, Auth: details)));
             token.ThrowIfCancellationRequested();
-            if (result.Outcome != AuthenticationOutcome.Verified || next != null && !continued)
-                throw new ShareException(result.Outcome switch
-                {
-                    AuthenticationOutcome.IdentityMismatch => Fault.PeerIdentity,
-                    AuthenticationOutcome.Unsupported => Fault.AdditionalProof,
-                    _ => Fault.Authentication
-                }, result.PeerCode);
+            if (!verified || next != null && !continued)
+                throw new ShareException(Fault.Authentication);
         }
         catch (TimeoutException) when (!continued) { throw new ShareException(Fault.AuthenticationTimeout); }
-        catch (NotSupportedException) when (!continued) { throw new ShareException(Fault.AdditionalProof); }
-        catch (Exception e) when (!continued && e is InvalidDataException or CryptographicException or JsonException or KeyNotFoundException or FormatException)
+        catch (NotSupportedException) when (!continued) { throw new ShareException(Fault.AuthRuntime); }
+        catch (Exception e) when (!continued && e is InvalidDataException or CryptographicException or JsonException or KeyNotFoundException or FormatException or InvalidOperationException)
         {
             throw new ShareException(Fault.Authentication);
         }
@@ -141,7 +137,7 @@ internal sealed class MobileClient(Registry registry, IRadio radio, ITrustProtoc
         // A PIN exchange alone never promotes a candidate to saved credentials.
         using var verification = await radio.ConnectAsync(device, token, ui);
         ui.Report(new(Phase.VerifyPairing));
-        await protocol.VerifyAsync(verification, candidate, null, token);
+        await protocol.VerifyAsync(verification, candidate, null, token, ui);
         token.ThrowIfCancellationRequested();
         registry.SaveProfile(candidate);
     }
@@ -195,7 +191,7 @@ internal sealed class MobileClient(Registry registry, IRadio radio, ITrustProtoc
                     }
                     catch (ShareException error) when (error.Fault == Fault.Restore) { cleanup = error; throw; }
                 }, ct);
-            }, token);
+            }, token, ui);
         }
         finally
         {

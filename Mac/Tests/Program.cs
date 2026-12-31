@@ -41,6 +41,7 @@ internal static class Check
         NetworkTests.Add();
         TemporaryChangeTests.Add();
         TrustTests.Add();
+        AuthenticationTests.Add();
         PairingTests.Add();
         if (args.Contains("Integration"))
             Integration.Add();

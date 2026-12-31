@@ -11,6 +11,8 @@
 
 The Mac client targets the Mate 90 Pro Max running HarmonyOS 7. It supports Bluetooth pairing, joining a temporary phone-hosted Wi-Fi group, mobile data authorization, connectivity checks, Wi-Fi restoration and menu bar controls. The arm64 build and offline tests ran on Linux. Compatibility with the actual devices still needs verification.
 
+**Mac 1.0.3** handles optional attestation requests from supported peers and negotiates gzip for Bluetooth and Wi-Fi Direct device information. The phone must approve the connection. If the previous version stopped at `AdditionalProof`, keep the system Bluetooth pairing and repeat the in-app pairing with the updated app.
+
 ## Windows version
 
 <p align="center">

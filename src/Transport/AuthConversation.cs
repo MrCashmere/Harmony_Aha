@@ -14,7 +14,7 @@ public sealed record AuthConversationPacket(AuthConversationKind Kind, Authentic
 /// </summary>
 public static class AuthConversation
 {
-    internal static byte[] CreateIdentityPayload(string ownDeviceId,string softBusUuid) => Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+    internal static byte[] CreateIdentityPayload(string ownDeviceId,string softBusUuid, bool supportInfoCompression = false) => Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
     {
         TECmd = "retAuthInfo",
         TEData = softBusUuid,
@@ -25,7 +25,7 @@ public static class AuthConversation
         AuthModule = 1,
         authVersion = 0,
         isNormalized = false,
-        supportInfoCompress = "false"
+        supportInfoCompress = supportInfoCompression ? "true" : "false"
     }) + "\0");
 
     public const uint HiChainDataType = 0xFFFF0001;

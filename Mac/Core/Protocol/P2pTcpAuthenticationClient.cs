@@ -2,6 +2,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using CommShare.Mac;
 using HwCommShare.Independent.Protocol;
 namespace HwCommShare.Independent;
 
@@ -17,7 +18,17 @@ public sealed record P2pTcpClientAuthResult(bool IdentityMatched, bool PeerProof
 /// <summary>Normal paired P2P/IP authentication in the actual TCP-client role; never edits the trust binding.</summary>
 public static class P2pTcpAuthenticationClient
 {
-    public static async Task<P2pTcpClientAuthResult> RunAsync(Stream stream, LocalIdentity own, IndependentBinding binding, string expectedPeerUuid, ReadOnlyMemory<byte> ownNodeInfo, IPAddress actualAssignedLocal, IPAddress authenticatedPeerAddress, string actualLocalMac, string expectedPeerMac, CancellationToken token, Func<P2pAuthenticatedContext, CancellationToken, Task<object>>? continuation = null)
+    public static Task<P2pTcpClientAuthResult> RunAsync(Stream stream, LocalIdentity own, IndependentBinding binding,
+        string expectedPeerUuid, ReadOnlyMemory<byte> ownNodeInfo, IPAddress actualAssignedLocal, IPAddress authenticatedPeerAddress,
+        string actualLocalMac, string expectedPeerMac, CancellationToken token,
+        Func<P2pAuthenticatedContext, CancellationToken, Task<object>>? continuation = null)
+        => RunAsync(stream, own, binding, expectedPeerUuid, ownNodeInfo, actualAssignedLocal, authenticatedPeerAddress,
+            actualLocalMac, expectedPeerMac, token, continuation, null);
+
+    internal static async Task<P2pTcpClientAuthResult> RunAsync(Stream stream, LocalIdentity own, IndependentBinding binding,
+        string expectedPeerUuid, ReadOnlyMemory<byte> ownNodeInfo, IPAddress actualAssignedLocal, IPAddress authenticatedPeerAddress,
+        string actualLocalMac, string expectedPeerMac, CancellationToken token,
+        Func<P2pAuthenticatedContext, CancellationToken, Task<object>>? continuation, Action<AuthDetails>? observed)
     {
         if (binding.OwnDeviceId != own.DeviceId || expectedPeerUuid.Length != 64 || !expectedPeerUuid.All(char.IsAsciiHexDigit))
             throw new ArgumentException("Existing binding and authenticated peer UUID required.");
@@ -35,12 +46,10 @@ public static class P2pTcpAuthenticationClient
         byte[] key = [];
         var events = new List<object>();
         bool identity = false, proof = false, ownProof = false, ownNode = false, node = false, ownClose = false, close = false, handshake = false;
-        int version = 0;
-        int? user = null;
-        string? udid = null, account = null;
+        var peer = new PeerAuthentication(AuthLink.WiFi, observed);
         AuthenticationFrame? pendingNode = null;
         object? continued = null;
-        string stage = "ClientIdentity", outcome = "P2pClientAuthenticationPending";
+        string outcome = "P2pClientAuthenticationPending";
         async Task Send(uint type, int module, byte[] payload, int flag = 0, long? sequence = null)
         {
             try
@@ -53,15 +62,11 @@ public static class P2pTcpAuthenticationClient
         }
         async Task VerifyNode(AuthenticationFrame frame)
         {
-            if (!proof || node || frame.Flag != 0)
-                throw new InvalidDataException("P2P server NodeInfo is out of order or uses unsupported compression.");
-            byte[] plain = SoftBusSessionCipher.Decrypt(key, authSequence, frame.Payload);
-            try
-            {
-                BrNodeInfoCodec.ValidatePeerNodeInfo(plain, binding.PeerConnDeviceId, version, user, false, udid, account);
-                node = true;
-            }
-            finally { CryptographicOperations.ZeroMemory(plain); }
+            if (!proof || node)
+                throw new InvalidDataException("P2P server NodeInfo is out of order.");
+            peer.VerifyNode(key, frame, binding.PeerConnDeviceId);
+            node = true;
+            peer.Report(AuthStep.CloseAck);
             await Send(AuthConversation.CloseAckDataType, 0, [0]);
             ownClose = true;
             events.Add(new
@@ -71,7 +76,9 @@ public static class P2pTcpAuthenticationClient
         }
         try
         {
-            await Send(AuthConversation.DeviceIdentityDataType, 1, AuthConversation.CreateIdentityPayload(own.DeviceId, own.SoftBusUuid));
+            peer.Report(AuthStep.Identity);
+            await Send(AuthConversation.DeviceIdentityDataType, 1,
+                AuthConversation.CreateIdentityPayload(own.DeviceId, own.SoftBusUuid, supportInfoCompression: true));
             for (int count = 0; count < 32; count++)
             {
                 var frame = await P2pTcpAuthenticationServer.ReadAsync(stream, deadline.Token);
@@ -92,20 +99,10 @@ public static class P2pTcpAuthenticationClient
                     if (identity)
                         throw new InvalidDataException("Duplicate P2P server identity.");
                     using var document = P2pAuthJson.Parse(inner.Payload);
-                    var root = document.RootElement;
-                    if (root.GetProperty("TECmd").GetString() != "retAuthInfo" || !string.Equals(root.GetProperty("TEDeviceId").GetString(), binding.PeerConnDeviceId, StringComparison.OrdinalIgnoreCase) || root.GetProperty("TEData").GetString() != expectedPeerUuid)
-                        throw new CryptographicException("P2P server identity differs from the bound BR peer.");
-                    if (root.TryGetProperty("IS_NEED_PACK_CERT", out var cert) && cert.GetBoolean())
-                        throw new NotSupportedException("P2P server requires certificate validation.");
-                    version = root.TryGetProperty("authVersion", out var v) ? v.GetInt32() : 0;
-                    if (version is < 0 or > 3)
-                        throw new NotSupportedException("Unsupported P2P server authentication version.");
-                    user = root.TryGetProperty("USERID", out var u) ? u.GetInt32() : null;
-                    udid = root.TryGetProperty("UDID_SHORT_HASH", out var hash) ? hash.GetString() : null;
-                    account = root.TryGetProperty("accountHash", out var ah) ? ah.GetString() : null;
+                    peer.AcceptIdentity(document.RootElement, binding.PeerConnDeviceId, expectedPeerUuid);
                     identity = true;
+                    peer.Report(AuthStep.Challenge);
                     await Send(AuthConversation.HiChainDataType, 3, crypto.CreateAuthRequest());
-                    stage = "ServerChallenge";
                     continue;
                 }
                 if (!identity)
@@ -113,19 +110,21 @@ public static class P2pTcpAuthenticationClient
                 if (packet.Kind == AuthConversationKind.HiChain)
                 {
                     using var document = P2pAuthJson.Parse(inner.Payload);
-                    if (stage == "ServerChallenge")
+                    PeerAuthentication.CheckRejection(document.RootElement);
+                    if (peer.Step == AuthStep.Challenge)
                     {
                         await Send(AuthConversation.HiChainDataType, 3, crypto.ProcessServerResponse(document.RootElement));
                         ownProof = true;
-                        stage = "ServerProof";
+                        peer.Report(AuthStep.Proof);
                     }
-                    else if (stage == "ServerProof")
+                    else if (peer.Step == AuthStep.Proof)
                     {
                         key = crypto.VerifyServerConfirm(document.RootElement);
                         proof = true;
-                        await Send(AuthConversation.DeviceInfoDataType, 5, SoftBusSessionCipher.Encrypt(key, authSequence, ownNodeInfo.Span));
+                        peer.Report(AuthStep.NodeInfo);
+                        await Send(AuthConversation.DeviceInfoDataType, 5,
+                            peer.EncryptNode(key, authSequence, ownNodeInfo.Span), flag: peer.Compress ? 1 : 0);
                         ownNode = true;
-                        stage = "ServerNodeInfoAndClose";
                         if (pendingNode is not null)
                         {
                             await VerifyNode(pendingNode);
@@ -156,7 +155,7 @@ public static class P2pTcpAuthenticationClient
                     throw new NotSupportedException("Unsupported P2P client authentication frame.");
                 if (proof && ownProof && ownNode && node && ownClose && close)
                 {
-                    stage = "ClientLinkHandshake";
+                    peer.Report(AuthStep.Verified);
                     byte[] json = JsonSerializer.SerializeToUtf8Bytes(new
                     {
                         KEY_COMMAND_TYPE = 13,

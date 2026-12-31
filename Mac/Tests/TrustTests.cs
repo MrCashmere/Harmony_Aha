@@ -1,4 +1,6 @@
+using System.IO.Compression;
 using System.Net.Sockets;
+using System.Text.Json.Nodes;
 using HwCommShare.Independent.Protocol;
 using Org.BouncyCastle.Math.EC.Rfc8032;
 
@@ -15,7 +17,22 @@ internal sealed class SyntheticPeer : IDisposable
     internal byte[] Key = [];
     internal bool Confirmed;
     internal bool ChangeIdentity;
-    internal bool RejectCertificate;
+    internal bool RequestCertificate;
+    internal int Version, SoftBusVersion = 100;
+    internal bool Compression, SuppressClose, EarlyNode, RejectProof, IncludeChain, BadTag, PlainResponse;
+    internal bool SawCompression, SentCompressed, ReceivedCompressed;
+    internal Action<JsonObject>? ChangeHello, ChangeNode;
+    internal Func<byte[], byte[]>? EncodeNode;
+    private const long Account = 2026000000000123456L;
+    private static string Digest(string value) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+    private static byte[] Pack(JsonObject body) => Encoding.UTF8.GetBytes(body.ToJsonString() + "\0");
+    internal SyntheticPeer Modern(bool compressed = true)
+    {
+        Version = 3;
+        RequestCertificate = true;
+        Compression = compressed;
+        return this;
+    }
     internal SyntheticPeer(SyntheticPeer partner) : this(partner.Client, partner.Own, partner.seed) { }
     internal SyntheticPeer(PairProfile client, LocalIdentity own, byte[] serverSeed)
     {
@@ -56,28 +73,79 @@ internal sealed class SyntheticPeer : IDisposable
                 That(frame.DataType == AuthConversation.DeviceIdentityDataType);
                 var identity = Read(frame.Payload);
                 That(identity.GetProperty("TEDeviceId").GetString() == Client.Identity.DeviceId);
-                var name = JsonSerializer.SerializeToUtf8Bytes(new
+                SawCompression = identity.GetProperty("supportInfoCompress").GetString() == "true";
+                That(!identity.TryGetProperty("IS_NEED_PACK_CERT", out _));
+                var hello = new JsonObject
                 {
-                    TECmd = "retAuthInfo",
-                    TEData = Own.SoftBusUuid,
-                    TEDeviceId = ChangeIdentity ? new string('0', 64) : Own.DeviceId,
-                    authVersion = 0,
-                    IS_NEED_PACK_CERT = RejectCertificate
-                });
+                    ["TECmd"] = "retAuthInfo",
+                    ["TEData"] = Own.SoftBusUuid,
+                    ["TEDeviceId"] = ChangeIdentity ? new string('0', 64) : Own.DeviceId,
+                    ["softbusVersion"] = SoftBusVersion,
+                    ["authVersion"] = Version,
+                    ["IS_NEED_PACK_CERT"] = RequestCertificate,
+                    ["supportInfoCompress"] = Compression ? "true" : "false",
+                    ["USERID"] = 100
+                };
+                if (Version >= 2)
+                {
+                    hello["UDID_SHORT_HASH"] = Digest(Own.DeviceId)[..16];
+                    hello["accountHash"] = Digest(Account.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                }
+                ChangeHello?.Invoke(hello);
+                var name = Pack(hello);
                 return [ServerFrame(AuthConversation.DeviceIdentityDataType, 1, name)];
             case 1:
                 That(frame.DataType == AuthConversation.HiChainDataType);
+                if (RejectProof)
+                    return [ServerFrame(AuthConversation.HiChainDataType, 3, "{\"payload\":{\"errorCode\":16387}}"u8.ToArray())];
                 return [ServerFrame(AuthConversation.HiChainDataType, 3, server.ProcessClientRequest(Read(frame.Payload)))];
             case 2:
                 var result = server.ProcessClientConfirm(Read(frame.Payload));
                 Key = result.SessionKey;
-                var node = BrNodeInfoCodec.CreateOwnNodeInfo(Own.DeviceId);
-                return [ServerFrame(AuthConversation.HiChainDataType,3,result.Confirm),
-                    ServerFrame(AuthConversation.DeviceInfoDataType,5,SoftBusSessionCipher.Encrypt(Key,Sequence,node.Payload))];
+                var node = new JsonObject
+                {
+                    ["CODE"] = 5, ["DEVICE_UDID"] = Own.DeviceId,
+                    ["NETWORK_ID"] = Digest(Own.SoftBusUuid), ["authVersion"] = Version,
+                    ["USERID"] = 100, ["ACCOUNT_ID"] = Account
+                };
+                if (IncludeChain)
+                    node["ATTEST_CERTS"] = "unsupported";
+                ChangeNode?.Invoke(node);
+                byte[] body = Pack(node);
+                SentCompressed = SawCompression && Compression && !PlainResponse;
+                if (SentCompressed)
+                {
+                    using var compressed = new MemoryStream();
+                    using (var gzip = new GZipStream(compressed, CompressionLevel.Fastest, true))
+                        gzip.Write(body);
+                    body = compressed.ToArray();
+                }
+                if (EncodeNode != null)
+                    body = EncodeNode(body);
+                var envelope = SoftBusSessionCipher.Encrypt(Key, Sequence, body);
+                if (BadTag)
+                    envelope[^1] ^= 1;
+                var confirm = ServerFrame(AuthConversation.HiChainDataType, 3, result.Confirm);
+                var info = ServerFrame(AuthConversation.DeviceInfoDataType, 5, envelope, flag: SentCompressed ? 1 : 0);
+                return EarlyNode ? [info, confirm] : [confirm, info];
             case 3:
                 That(frame.DataType == AuthConversation.DeviceInfoDataType);
+                ReceivedCompressed = frame.Flag == 1;
+                That(ReceivedCompressed == (SawCompression && Compression));
                 var peer = SoftBusSessionCipher.Decrypt(Key, Sequence, frame.Payload);
+                if (ReceivedCompressed)
+                {
+                    using var stream = new MemoryStream(peer);
+                    using var gzip = new GZipStream(stream, CompressionMode.Decompress);
+                    using var raw = new MemoryStream();
+                    gzip.CopyTo(raw);
+                    peer = raw.ToArray();
+                }
                 That(BrNodeInfoCodec.ValidatePeerNodeInfo(peer, Client.Identity.DeviceId).DeviceIdMatches);
+                var local = Read(peer);
+                That(!local.EnumerateObject().Any(p => p.Name.EndsWith("_CERTS", StringComparison.Ordinal)));
+                if (SuppressClose)
+                    return [];
                 return [ServerFrame(AuthConversation.CloseAckDataType, 0, [0])];
             case 4:
                 That(frame.DataType == AuthConversation.CloseAckDataType);
@@ -144,7 +212,7 @@ internal sealed class ScriptPair(bool failVerify, MemoryVault vault) : ITrustPro
             OwnEd25519Seed = Candidate
         });
     }
-    public Task VerifyAsync(IRfcommTransport transport, PairProfile profile, Func<AuthenticatedSessionContext, CancellationToken, Task>? next, CancellationToken token)
+    public Task VerifyAsync(IRfcommTransport transport, PairProfile profile, Func<AuthenticatedSessionContext, CancellationToken, Task>? next, CancellationToken token, IFeedback? feedback = null)
     {
         That(next == null && !vault.Data.ContainsKey(Slot.Profile));
         if (failVerify)
@@ -181,10 +249,10 @@ internal static class TrustTests
         });
         Case("Trust / additional certificate requirement fails explicitly", async () =>
         {
-            using var peer = new SyntheticPeer { RejectCertificate = true };
+            using var peer = new SyntheticPeer { RequestCertificate = true };
             using var radio = peer.Attach();
             var e = await RejectAsync<ShareException>(() => new PairedProtocol().VerifyAsync(radio, peer.Client, (_, _) => throw new Exception(), default));
-            That(e.Fault == Fault.AdditionalProof);
+            That(e.Fault == Fault.Certificate && !peer.Confirmed && radio.Written.Count == 1);
         });
         Case("Trust / fresh transport required before saving, erase a failed candidate", async () =>
         {
