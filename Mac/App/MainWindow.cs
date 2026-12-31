@@ -444,7 +444,13 @@ internal sealed partial class MainWindow : Window
                 <= (int)Phase.AuthorizeRoute => 2,
                 _ => 3
             };
-            string[] steps = ["蓝牙身份验证", "加入临时 Wi‑Fi", "手机授权移动数据", "验证上网连接"];
+            string third = model.State.Channel?.Step switch
+            {
+                < ChannelStep.Signal => "建立共享通道",
+                ChannelStep.Signal => "等待手机回连",
+                _ => "手机授权移动数据"
+            };
+            string[] steps = ["蓝牙身份验证", "加入临时 Wi‑Fi", third, "验证上网连接"];
             var stack = Stack(12);
             for (int i = 0; i < 4; i++)
             {
@@ -464,7 +470,7 @@ internal sealed partial class MainWindow : Window
         content.Children.Add(Hero("切换到手机网络？", "将连接到 " + (model.Saved?.Device.Name ?? "已配对手机") + " 创建的临时 Wi‑Fi。"));
         content.Children.Add(Card(Stack(12,
             Description("1", "当前 Wi‑Fi 会暂时断开", "请先保存工作。停止共享后会尝试恢复原网络。"),
-            Description("2", "授权后曾断开？选“先授权再连接”", "先确认临时地址权限，再联系手机。普通连接按需授权。"),
+            Description("2", "建议先授权再连接", "提前授权本次临时地址，减少手机等待时间。也可在需要时再授权。"),
             Description("3", "会消耗手机流量", "需允许定位和本地网络。连接后会访问少量站点验证上网。"))));
         void Start(bool early)
         {
@@ -472,8 +478,8 @@ internal sealed partial class MainWindow : Window
             model.Share(authorizeAhead: early);
         }
         ShowActions(Flat("取消", "back", () => Navigate(Panel.Home)),
-            Button("先授权再连接", "confirm-early", () => Start(true)),
-            Primary("连接手机", "confirm-connect", () => Start(false)));
+            Button("按需授权连接", "confirm-connect", () => Start(false)),
+            Primary("先授权再连接", "confirm-early", () => Start(true)));
     }
     private void LivePage()
     {
@@ -529,6 +535,9 @@ internal sealed partial class MainWindow : Window
             ShowActions(Flat("设置", "manage", () => Navigate(Panel.Preferences)), Primary("重试恢复", "recover", model.Load));
         else if (model.Previous is Operation.Save or Operation.Forget)
             ShowActions(Flat("重新读取", "reload", model.Load), Primary("返回设置", "manage", () => Navigate(Panel.Preferences)));
+        else if (model.Saved != null && state.Fault is Fault.SignalTimeout or Fault.SignalProfile)
+            ShowActions(Flat("设置", "manage", () => Navigate(Panel.Preferences)),
+                Button("查看诊断", "signal-log", () => Navigate(Panel.Journal)), Primary("重新连接", "retry", ConfirmConnection));
         else if (model.Saved != null)
             ShowActions(Flat("设置", "manage", () => Navigate(Panel.Preferences)), Primary("重新连接", "retry", ConfirmConnection));
         else if (model.Previous == Operation.Pair && model.Selected != null && state.Auth != null)

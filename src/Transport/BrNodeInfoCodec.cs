@@ -29,7 +29,7 @@ public static class BrNodeInfoCodec
     internal static OwnBrNodeInfo CreateOwnNodeInfo(string ownDeviceId, bool supportInfoCompression,
         string? deviceName = null, string? ownNetworkId = null,
         ulong? ownBluetoothAddress = null, LocalP2pServiceProfile? p2pServices = null,
-        long? accountId = null)
+        long? accountId = null, string? preparedClientMac = null)
     {
         ValidateString(ownDeviceId, 64, nameof(ownDeviceId));
         deviceName = WindowsDeviceInfo.ProtocolName(deviceName ?? WindowsDeviceInfo.AdvertisedName());
@@ -68,7 +68,10 @@ public static class BrNodeInfoCodec
             string hex = address.ToString("X12", CultureInfo.InvariantCulture);
             fields["BT_MAC"] = string.Join(":", Enumerable.Range(0, 6).Select(index => hex.Substring(index * 2, 2)));
         }
-        p2pServices?.Apply(fields);
+        if (preparedClientMac != null)
+            LocalP2pServiceProfile.ApplyClientSupport(fields, preparedClientMac, p2pServices);
+        else
+            p2pServices?.Apply(fields);
         byte[] json = JsonSerializer.SerializeToUtf8Bytes(fields);
         byte[] payload = new byte[json.Length + 1];
         json.CopyTo(payload, 0);

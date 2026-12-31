@@ -9,7 +9,7 @@ namespace HwCommShare.Independent;
 // cross this interface. Only the current owner of the session can subscribe.
 internal enum SharingEvent
 {
-    EndpointAgreed, InitialConnected, InitialVerified, InitialAccepted, InitialClosed,
+    EndpointAgreed, InitialConnected, InitialVerified, InitialData, InitialAccepted, InitialClosed, EndpointReused,
     WifiReuse, BluetoothReuse, WifiEndpoint, BluetoothEndpoint,
     IncomingTcp, UnsupportedDirect, UnsupportedProxy, SignalTcp, SignalBluetooth,
     Capability, ModemReady, MobileUnavailable, MobileAvailable, ActivationSent,
@@ -70,7 +70,7 @@ public sealed class PairedSharingSession
                 { Progress = Progress, StopOnMobileFailure = StopOnMobileFailure };
             if (ownLinkMac != null && linkAlive != null)
                 lease = new(p2p, ownLinkMac, linkAlive) { PeerDisconnected = RegisterLink == null ? null : Disconnect };
-            control=new(p2p,businessListener,uid,life.Token,lease) { Progress = Progress };
+            control=new(p2p,businessListener,uid,life.Token,lease,Progress);
             void StartApplications()
             {
                 Func<CancellationToken,Task>? wait = WaitForApproval ? modem.WaitForActivationAsync : null;
@@ -105,7 +105,7 @@ public sealed class PairedSharingSession
                         try
                         {
                             modem.ObserveInitialStatus(bytes);
-                            if (modem.Handshake.Result == 0) Progress?.Invoke(SharingEvent.InitialAccepted);
+                            Progress?.Invoke(modem.Handshake.Result == 0 ? SharingEvent.InitialAccepted : SharingEvent.InitialData);
                             events.Enqueue(new { kind = "InitialApplicationBytes", bytes = bytes.Length });
                         }
                         finally { CryptographicOperations.ZeroMemory(bytes); }

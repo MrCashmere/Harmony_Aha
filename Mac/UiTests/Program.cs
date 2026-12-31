@@ -302,7 +302,7 @@ internal static class Program
         using (var report = System.Text.Json.JsonDocument.Parse(model.Diagnostics()))
         {
             var root = report.RootElement;
-            Expect(root.GetProperty("format").GetInt32() == 7 && root.GetProperty("selectedSystemPaired").GetBoolean() &&
+            Expect(root.GetProperty("format").GetInt32() == 8 && root.GetProperty("selectedSystemPaired").GetBoolean() &&
                 !root.GetProperty("paired").GetBoolean());
             Expect(root.GetProperty("events").EnumerateArray().Last().GetProperty("NativeCode").GetString() == "0xE00002BC");
         }
@@ -376,6 +376,8 @@ internal static class Program
         await Capture("05-saved");
         await Click("connect");
         await Capture("06-confirm");
+        Expect(Find<Button>("confirm-early").Classes.Contains("main") && !Find<Button>("confirm-connect").Classes.Contains("main"));
+        Expect(client.EarlyRequests == 0 && client.Shares == 0);
         await Click("back");
         Expect(client.Shares == 0);
         await Click("connect");
@@ -549,15 +551,19 @@ internal static class Program
             Expect(!Words.Failure(refusal with { Channel = new(ChannelStep.Activation) }).Contains("热点"));
         }
         var waiting = new ChannelDetails(ChannelStep.Signal, 25500, ChannelPath.Bluetooth, ChannelPath.Bluetooth,
-            InitialAccepted: true, InitialClosed: true);
+            InitialAccepted: true, InitialClosed: true, InitialDataReceived: true);
+        var silent = new ChannelDetails(ChannelStep.Signal, 25949, InitialClosed: true);
         foreach (var (fault, details, screen) in new[]
         {
+            (Fault.SignalTimeout, silent, "44-silent-close"),
+            (Fault.SignalTimeout, silent with { InitialDataReceived = true }, "45-unrecognized-data"),
+            (Fault.SignalTimeout, silent with { Incoming = IncomingOpen.Tcp }, "46-incoming-signal"),
             (Fault.SignalTimeout, waiting, "33-signal-timeout"),
             (Fault.SignalProfile, waiting with { Incoming = IncomingOpen.UnsupportedTcp }, "34-signal-profile"),
             (Fault.MobileDeclined, new ChannelDetails(ChannelStep.Activation, 1320, Signal: ChannelPath.Bluetooth,
                 MobileReady: true), "35-mobile-denied"),
             (Fault.UserTimeout, new ChannelDetails(ChannelStep.User, 60000, ChannelPath.Wifi, ChannelPath.Bluetooth,
-                IncomingOpen.Tcp, Signal: ChannelPath.Wifi, MobileReady: true, ConfigurationReceived: true), "36-user-timeout")
+                IncomingOpen.Tcp, Signal: ChannelPath.Wifi, MobileReady: true, ConfigurationReceived: true, ReusedEndpoint: true), "36-user-timeout")
         })
         {
             client.ChannelProblem = (fault, details);
@@ -576,15 +582,32 @@ internal static class Program
             Expect(model.Saved != null && !Words.Failure(model.State).Contains("VPN"));
             await Capture(screen);
             ExpectInWindow("retry");
+            if (fault is Fault.SignalTimeout or Fault.SignalProfile)
+                ExpectInWindow("signal-log");
+            if (details == silent)
+            {
+                Expect(Words.Failure(model.State).Contains("未收到手机确认或回连") &&
+                    !Words.Failure(model.State).Contains("权限") && !Words.ChannelHint(details).Contains("防火墙"));
+                await Click("signal-log");
+                ExpectInWindow("export");
+                await Click("home");
+                Expect(model.State.Fault == Fault.SignalTimeout && !model.Busy);
+            }
+            if (screen == "45-unrecognized-data")
+                Expect(Words.Failure(model.State).Contains("未识别"));
+            if (screen == "46-incoming-signal")
+                Expect(Words.Failure(model.State).Contains("已收到手机的连接"));
             var report = model.Diagnostics();
             using var json = System.Text.Json.JsonDocument.Parse(report);
             var root = json.RootElement;
             var last = root.GetProperty("events").EnumerateArray().Last();
             var channel = last.GetProperty("Channel");
-            Expect(root.GetProperty("format").GetInt32() == 7 && root.GetProperty("lastStep").GetString() == "OpenChannel");
+            Expect(root.GetProperty("format").GetInt32() == 8 && root.GetProperty("lastStep").GetString() == "OpenChannel");
             Expect(last.GetProperty("Fault").GetString() == fault.ToString());
-            Expect(channel.EnumerateObject().Count() == 11 && channel.GetProperty("Step").GetString() == details.Step.ToString() &&
+            Expect(channel.EnumerateObject().Count() == 13 && channel.GetProperty("Step").GetString() == details.Step.ToString() &&
                 channel.GetProperty("ElapsedMs").GetInt64() == details.ElapsedMs &&
+                channel.GetProperty("InitialDataReceived").GetBoolean() == details.InitialDataReceived &&
+                channel.GetProperty("ReusedEndpoint").GetBoolean() == details.ReusedEndpoint &&
                 channel.GetProperty("Endpoint").GetString() == details.Endpoint.ToString() &&
                 channel.GetProperty("Signal").GetString() == details.Signal.ToString() &&
                 channel.GetProperty("InitialClosed").GetBoolean() == details.InitialClosed);
@@ -640,7 +663,7 @@ internal static class Program
         using (var parsed = System.Text.Json.JsonDocument.Parse(model.Diagnostics()))
         {
             var last = parsed.RootElement.GetProperty("events").EnumerateArray().Last().GetProperty("Channel");
-            Expect(last.EnumerateObject().Count() == 12 && last.GetProperty("Step").GetString() == "Activation" &&
+            Expect(last.EnumerateObject().Count() == 14 && last.GetProperty("Step").GetString() == "Activation" &&
                 last.GetProperty("Refusal").GetString() == "Initial");
         }
         await Capture("42-late-refusal");

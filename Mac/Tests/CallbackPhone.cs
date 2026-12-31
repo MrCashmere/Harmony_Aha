@@ -25,7 +25,7 @@ internal sealed class CallbackPhone(SyntheticPeer paired, TestRadio radio, strin
     {
         "no-endpoint" => new(ChannelStep.Endpoint, Fault.ChannelOpenTimeout, 10),
         "no-initial" => new(ChannelStep.InitialReply, Fault.ChannelOpenTimeout, 60),
-        "no-return-close" => new(ChannelStep.Signal, Fault.SignalTimeout, 25),
+        "no-return-close" or "silent-close" or "other-close" => new(ChannelStep.Signal, Fault.SignalTimeout, 25),
         "no-return" => new(ChannelStep.Signal, Fault.SignalTimeout, 30),
         "no-modem" => new(ChannelStep.Modem, Fault.MobileTimeout, 60),
         "no-service" => new(ChannelStep.Availability, Fault.MobileUnavailable, 60),
@@ -34,18 +34,34 @@ internal sealed class CallbackPhone(SyntheticPeer paired, TestRadio radio, strin
         "no-route" => new(ChannelStep.Route, Fault.RouteTimeout, 15),
         _ => null
     };
-    internal bool Rejected => Force || Hotspot || LateRefusal || Decline || InvalidConfig || Silence != null;
+    internal bool PartialInitial => mode == "partial-initial";
+    internal bool Rejected => Force || Hotspot || LateRefusal || Decline || InvalidConfig || PartialInitial || Silence != null;
     internal bool Force => mode is "force" or "force-wifi";
     internal bool TwoUses => mode == "two-uses";
     internal bool Early => mode == "immediate";
-    internal bool Bluetooth => mode is "darwin-br" or "force" || Early || TwoUses;
-    internal bool Wifi => mode is "reuse-wifi" or "force-wifi";
-    internal bool Close => Force || TwoUses || mode is "no-return-close" or "slow-close" or "darwin-br" or "reuse-wifi";
+    internal bool SelectFromLedger => mode is "ledger" or "ledger-reuse" or "ledger-no-bt-address";
+    internal SyntheticPeer? CachedAuth => mode == "ledger-reuse" ? paired : null;
+
+    // OH 7's lane manager reads the BR ledger. An already-authenticated
+    // P2P link alone does not update these selection inputs.
+    internal bool CanReturn()
+    {
+        var ledger = paired.ClientNode;
+        return (ledger.GetProperty("STATIC_NET_CAP").GetInt32() & (1 << 3)) != 0 &&
+            (ledger.GetProperty("NEW_CONN_CAP").GetInt32() & (1 << 3)) != 0 &&
+            (ledger.GetProperty("TRANSPORT_PROTOCOL").GetInt32() & 4) != 0 &&
+            (CachedAuth == null || (ledger.GetProperty("FEATURE").GetInt32() & (1 << 1)) != 0);
+    }
+    internal bool Bluetooth => mode is "darwin-br" or "force" or "query-br" || Early || TwoUses;
+    internal bool Wifi => mode is "reuse-wifi" or "force-wifi" or "query-wifi";
+    internal bool Query => mode is "query-br" or "query-wifi";
+    internal bool Close => SelectFromLedger || Force || TwoUses || Query || mode is "no-return-close" or "silent-close" or "other-close"
+        or "slow-close" or "darwin-br" or "reuse-wifi";
     internal int DelayMs => mode == "slow-close" ? 6500 : mode == "slow-open" ? 13000 : 0;
 
     internal bool Accept(AuthenticationFrame response, JsonElement root)
     {
-        if (response.Module != 16 && root.GetProperty("KEY_COMMAND_TYPE").GetInt32() != 19)
+        if (response.Module != 16 && root.GetProperty("KEY_COMMAND_TYPE").GetInt32() is not (19 or 31))
             return false;
         That(Bluetooth && replies.Writer.TryWrite(response with { Payload = response.Payload.ToArray() }));
         return true;
@@ -68,7 +84,16 @@ internal sealed class CallbackPhone(SyntheticPeer paired, TestRadio radio, strin
     {
         if (!Hotspot && !CancelCallback && !Close && DelayMs == 0)
             return original;
-        await InitialStatus(initial, Hotspot, token);
+        if (SelectFromLedger || mode == "silent-close")
+        {
+            // End the initial session without a status before returning to the
+            // original listener. No second endpoint or V1 reuse request.
+            await Task.Delay(740, token);
+        }
+        else if (mode == "other-close")
+            await initial.SendAsync("test only"u8.ToArray(), token);
+        else
+            await InitialStatus(initial, Hotspot, token);
         if (Close)
             first.Client.Shutdown(SocketShutdown.Send);
         if (DelayMs != 0)
@@ -104,6 +129,16 @@ internal sealed class CallbackPhone(SyntheticPeer paired, TestRadio radio, strin
 
         using var reuse = CancellationTokenSource.CreateLinkedTokenSource(token);
         reuse.CancelAfter(TimeSpan.FromSeconds(2));
+        if (Query)
+        {
+            await Send(15, 1020, JsonSerializer.SerializeToUtf8Bytes(new
+                { KEY_COMMAND_TYPE = 30, KEY_INTERFACE_NAME = "p2p0" }), reuse.Token);
+            var reply = await Read(reuse.Token);
+            That(reply.Module == 15 && reply.Flag == 0);
+            var iface = WifiDirectNegotiation.ParseInterfaceResponse(Plain(reply));
+            That(iface.Mac == Local.ToUpperInvariant() && iface.Ip == Client.ToString());
+            That(iface.Mac == paired.ClientNode.GetProperty("P2P_MAC_ADDR").GetString()!.ToUpperInvariant());
+        }
         await Send(15, 1022, Link(12), reuse.Token);
         var retained = await Read(reuse.Token);
         That(retained.Module == 15 && retained.Flag == 0);

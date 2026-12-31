@@ -32,6 +32,47 @@ internal static class ChannelTests
 
     internal static void Add()
     {
+        Case("Channel / EOF on a frame boundary differs from a truncated initial application packet", async () =>
+        {
+            var key = RandomNumberGenerator.GetBytes(32);
+            byte[] packet = TcpDirectDataCodec.Encode(key, 2, 0, new byte[38]);
+            using var whole = new MemoryStream(packet);
+            That((await TcpDirectDataCodec.ReadAsync(whole, key, default)).Payload.Length == 38);
+            await RejectAsync<EndOfStreamException>(() => TcpDirectDataCodec.ReadAsync(whole, key, default));
+            for (int n = 1; n < packet.Length; n++)
+            {
+                using var partial = new MemoryStream(packet, 0, n);
+                await RejectAsync<InvalidDataException>(() => TcpDirectDataCodec.ReadAsync(partial, key, default));
+            }
+        });
+        Case("Channel / endpoint request buffered before pump startup is answered and recorded", async () =>
+        {
+            var key = RandomNumberGenerator.GetBytes(32);
+            var request = TcpDirectProtocol.CreateEndpointRequest(Sample.OwnerIp, 57001, Client, 100);
+            var frame = TcpDirectProtocol.CreateEndpointTransfer(key, 42, P2pAuthRole.Server, 1, 3, request);
+            using var stream = new MemoryStream();
+            stream.Write(SoftBusFrames.Encode(frame));
+            long boundary = stream.Position;
+            stream.Position = 0;
+            var seen = new List<SharingEvent>();
+            await using var control = new P2pAuthenticatedChannel(stream, key, 42, P2pAuthRole.Client, 2,
+                Client, Sample.OwnerIp, 57002, 501, default, progress: seen.Add);
+            await RejectAsync<EndOfStreamException>(() => control.Completion);
+            That(seen.SequenceEqual(new[] { SharingEvent.WifiEndpoint }));
+            stream.Position = boundary;
+            var response = await P2pTcpAuthenticationServer.ReadAsync(stream, default);
+            var reply = TcpDirectProtocol.DecryptEndpointReply(response, key, 42, P2pAuthRole.Server, 3);
+            That(TcpDirectProtocol.ParseEndpointReply(reply, Client).Port == 57002);
+        });
+        Test("Channel / silent close, other application bytes and initial approval are distinct", () =>
+        {
+            That(Timeout(SharingEvent.InitialVerified, SharingEvent.InitialClosed).Channel is
+                { InitialDataReceived: false, InitialAccepted: false, InitialClosed: true, ReusedEndpoint: false });
+            That(Timeout(SharingEvent.InitialVerified, SharingEvent.InitialData, SharingEvent.InitialClosed).Channel is
+                { InitialDataReceived: true, InitialAccepted: false, InitialClosed: true });
+            That(Timeout(SharingEvent.InitialVerified, SharingEvent.InitialAccepted, SharingEvent.EndpointReused).Channel is
+                { InitialDataReceived: true, InitialAccepted: true, InitialClosed: false, ReusedEndpoint: true });
+        });
         Test("Channel / distinguish endpoint, connection, first reply and no return connection", () =>
         {
             That(Timeout() is { Fault: Fault.ChannelOpenTimeout, Channel.Step: ChannelStep.Endpoint });
@@ -98,7 +139,7 @@ internal static class ChannelTests
             var e = p.Failure(Fault.MobileDeclined, 7);
             That(e.PeerCode == 7 && e.Channel is { Endpoint: ChannelPath.Both, Reuse: ChannelPath.Both });
             var fields = JsonSerializer.SerializeToElement(e.Channel).EnumerateObject();
-            That(fields.Count() == 11 && fields.All(x => x.Value.ValueKind != JsonValueKind.String ||
+            That(fields.Count() == 13 && fields.All(x => x.Value.ValueKind != JsonValueKind.String ||
                 x.Name is "Step" or "Reuse" or "Endpoint" or "Incoming" or "Signal" or "User"));
         });
         Case("Channel / initial close does not restart the hard deadline or admit late callbacks", async () =>
@@ -133,6 +174,23 @@ internal static class ChannelTests
             h.Observe(response);
             That(await pending == "mobile-rejected" && h.Result == 11 && !h.AdmitSignal());
         });
+        Case("Channel / interface reply is restricted to the active peer and negotiated interface", () =>
+            WithLink((callbacks, lease, link, wifi, _, _) =>
+            {
+                JsonElement Query(string name = "p2p0", string peer = Peer) =>
+                    JsonSerializer.SerializeToElement(new { KEY_COMMAND_TYPE = 30, KEY_INTERFACE_NAME = name, KEY_MAC = peer });
+                That(callbacks.InterfaceReply(Query()) == null);
+                That(lease.InterfaceReply(Query("en0"), Client) == null);
+                That(lease.InterfaceReply(Query(peer: Base), Client) == null);
+                That(lease.InterfaceReply(Link(), Client) == null);
+                Reject<InvalidDataException>(() => lease.InterfaceReply(Query(), Sample.OwnerIp));
+                var fields = SyntheticPeer.Read(lease.InterfaceReply(Query(), link.ControlAddress)!);
+                That(fields.EnumerateObject().Count() == 3 && fields.GetProperty("KEY_COMMAND_TYPE").GetInt32() == 31);
+                That(fields.GetProperty("KEY_MAC").GetString() == Local && fields.GetProperty("KEY_GC_IP").GetString() == Client.ToString());
+                That(!lease.RemoteUseRetained);
+                wifi.Now = Other;
+                Reject<InvalidOperationException>(() => lease.InterfaceReply(Query(), Client));
+            }));
         Case("Channel / reuse retains only the negotiated peer and releases without killing the base link", () =>
             WithLink((callbacks, lease, link, _, listener, token) =>
             {

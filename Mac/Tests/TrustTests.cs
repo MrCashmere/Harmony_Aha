@@ -16,7 +16,7 @@ internal sealed class SyntheticPeer : IDisposable
     internal long Sequence;
     internal byte[] Key = [];
     internal bool Confirmed;
-    internal JsonElement LinkHandshake;
+    internal JsonElement LinkHandshake, ClientNode;
     internal bool ChangeIdentity;
     internal bool RequestCertificate;
     internal int Version, SoftBusVersion = 100;
@@ -143,7 +143,7 @@ internal sealed class SyntheticPeer : IDisposable
                     peer = raw.ToArray();
                 }
                 That(BrNodeInfoCodec.ValidatePeerNodeInfo(peer, Client.Identity.DeviceId).DeviceIdMatches);
-                var local = Read(peer);
+                var local = ClientNode = Read(peer);
                 That(!local.EnumerateObject().Any(p => p.Name.EndsWith("_CERTS", StringComparison.Ordinal)));
                 if (SuppressClose)
                     return [];
@@ -214,9 +214,9 @@ internal sealed class ScriptPair(bool failVerify, MemoryVault vault) : ITrustPro
             OwnEd25519Seed = Candidate
         });
     }
-    public Task VerifyAsync(IRfcommTransport transport, PairProfile profile, Func<AuthenticatedSessionContext, CancellationToken, Task>? next, CancellationToken token, IFeedback? feedback = null)
+    public Task VerifyAsync(IRfcommTransport transport, PairProfile profile, Func<AuthenticatedSessionContext, CancellationToken, Task>? next, CancellationToken token, IFeedback? feedback = null, string? preparedClientMac = null)
     {
-        That(next == null && !vault.Data.ContainsKey(Slot.Profile));
+        That(next == null && preparedClientMac == null && !vault.Data.ContainsKey(Slot.Profile));
         if (failVerify)
             throw new ShareException(Fault.Authentication);
         return Task.CompletedTask;

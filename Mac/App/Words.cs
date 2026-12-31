@@ -104,7 +104,11 @@ internal static class Words
     {
         ChannelStep.Signal when details.Incoming == IncomingOpen.Tcp =>
             "已收到手机连接，正在核对通道信息。请保持手机解锁。",
-        ChannelStep.Signal => "若 Mac 弹出防火墙提示，请允许 CommShare 接收入站连接。保持手机解锁。",
+        ChannelStep.Signal when details.Incoming is IncomingOpen.UnsupportedBluetooth or IncomingOpen.UnsupportedTcp =>
+            "收到的回连未通过检查，正在等待手机再次请求连接。",
+        ChannelStep.Signal when details.InitialClosed && !details.InitialAccepted =>
+            "初始通道已关闭，手机仍可回连。请保持手机解锁，查看是否有共享提示。",
+        ChannelStep.Signal => "请保持手机解锁，查看是否有共享提示。若 Mac 询问，请允许 CommShare 接收入站连接。",
         ChannelStep.User => "手机已同意开通共享。请保持 Wi‑Fi 和蓝牙连接。",
         ChannelStep.Availability when details.MobileReady == false =>
             "手机报告移动数据暂不可用。请检查手机的数据开关、信号和通信共享。",
@@ -116,10 +120,15 @@ internal static class Words
         var path = details.Signal switch
         {
             ChannelPath.Bluetooth => "蓝牙信令",
+            ChannelPath.Wifi when details.ReusedEndpoint => "Wi‑Fi 信令 · 端口复用",
             ChannelPath.Wifi => "Wi‑Fi 信令",
             _ when details.Incoming == IncomingOpen.Tcp => "已收到连接",
             _ when details.Reuse is ChannelPath.Bluetooth or ChannelPath.Both => "蓝牙复用",
-            _ when details.InitialClosed => "初始通道已关闭",
+            _ when details.Reuse == ChannelPath.Wifi => "Wi‑Fi 复用",
+            _ when details.Endpoint != ChannelPath.None => "已回复回连端口",
+            _ when details.InitialClosed && details.InitialAccepted => "初始确认后关闭",
+            _ when details.InitialClosed && details.InitialDataReceived => "收到数据后关闭",
+            _ when details.InitialClosed => "初始通道关闭，未收到数据",
             _ => ""
         };
         var source = details.Refusal switch
@@ -150,8 +159,18 @@ internal static class Words
                 };
             if (state.Fault == Fault.DataChannel && channel.Signal != ChannelPath.None)
                 return "手机已回连，共享协商期间通道中断。请保持手机解锁，若仍失败请导出诊断。";
+            if (state.Fault == Fault.DataChannel && channel.Step == ChannelStep.Signal)
+                return "等待回连时共享通道异常中断。请保留配对，若重复出现请导出诊断。";
             if (state.Fault == Fault.SignalTimeout && channel.Incoming == IncomingOpen.Tcp)
                 return "Mac 已收到手机的连接，但未完成信令通道确认。请保留配对并导出诊断。";
+            if (state.Fault == Fault.SignalTimeout && (channel.Endpoint != ChannelPath.None || channel.Reuse != ChannelPath.None))
+                return "手机已联系 Mac 协商回连，但信令通道未建立。请核对本地网络和入站连接权限。";
+            if (state.Fault == Fault.SignalTimeout && channel.InitialAccepted)
+                return "手机已确认初始请求，Mac 未收到后续连接。请核对本地网络和入站连接权限。";
+            if (state.Fault == Fault.SignalTimeout && channel.InitialDataReceived)
+                return "收到手机数据，但未识别到共享确认，也未等到回连。请保留配对并导出诊断。";
+            if (state.Fault == Fault.SignalTimeout && channel.InitialClosed)
+                return "初始通道已关闭，未收到手机确认或回连。请解锁手机，确认通信共享已开启后重试。";
             if (state.Fault == Fault.MobileTimeout && channel.Step == ChannelStep.Activation)
                 return "手机尚未确认开通共享。请查看手机上的授权提示，若仍失败请导出诊断。";
             if (state.Fault == Fault.MobileTimeout && channel.Step == ChannelStep.Configuration)
@@ -237,7 +256,7 @@ internal static class Words
         Fault.DataChannel => "无法建立共享业务通道。请检查 Mac 防火墙的入站许可和手机的通信共享开关。",
         Fault.MobileDeclined => "手机未允许共享移动数据。请确认手机能通过移动数据上网，再检查通信共享授权。",
         Fault.ChannelOpenTimeout => "手机未及时完成共享通道握手。请保持手机解锁，确认通信共享开启后重试。",
-        Fault.SignalTimeout => "未收到手机回连。请检查本地网络权限，允许 CommShare 接收入站连接。",
+        Fault.SignalTimeout => "等待手机回连超时。请确认手机已开启通信共享，检查 Mac 的本地网络和入站连接权限。",
         Fault.SignalProfile => "手机已回连，但请求的信令通道未通过检查。请保留配对并导出诊断。",
         Fault.UserTimeout => "手机已同意共享，数据通道尚未建立。请检查 CommShare 入站权限。",
         Fault.MobileUnavailable => "手机报告移动数据暂不可用。请核对手机的数据开关、信号和通信共享。",

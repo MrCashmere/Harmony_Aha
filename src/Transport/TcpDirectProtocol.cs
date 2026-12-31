@@ -51,7 +51,11 @@ public static class TcpDirectProtocol
         byte[] result=new byte[json.Length+1];json.CopyTo(result,0);return result;
     }
     public sealed record IncomingOpen(string SessionName,byte[] ApplicationKey,int Mtu,int PeerPid,int PeerUid)
-    {public bool PeerRequestedUk{get;init;}public int OfferedCapabilities{get;init;}}
+    {
+        public bool PeerRequestedUk{get;init;}
+        public int OfferedCapabilities{get;init;}
+        internal bool ReusedEndpoint { get; init; }
+    }
     public static IncomingOpen ParseIncomingOpen(ConnectionFrame frame,ReadOnlySpan<byte> key,long authSequence,P2pAuthRole localRole,string expectedPeerUuid,IReadOnlySet<string> allowedSessions)
     {
         if(frame.Module!=SessionModule||frame.Flag!=P2pFlag||!P2pAuthSequence.IsPeer(localRole,frame.Sequence))throw new InvalidDataException("Invalid peer TCP-direct opening role or header.");
@@ -100,7 +104,11 @@ public static class TcpDirectProtocol
         foreach(string name in new[]{"MY_HANDLE_ID","PEER_HANDLE_ID"})if(r.TryGetProperty(name,out var handle)&&handle.GetInt32()!=-1)throw new NotSupportedException("Direct application handles are not implemented.");
         byte[] appKey=Convert.FromBase64String(r.GetProperty("SESSION_KEY").GetString()??"");
         if(appKey.Length!=32){CryptographicOperations.ZeroMemory(appKey);throw new InvalidDataException("Invalid incoming direct application key.");}
-        return new(session,appKey,mtu,pid,uid){PeerRequestedUk=ukHint,OfferedCapabilities=offered};
+        // WIFI_P2P_REUSE is a route hint only. It cannot select a key,
+        // authorise an open, or change the validated peer address.
+        bool reused = r.TryGetProperty("ROUTE_TYPE", out var route) && route.ValueKind == JsonValueKind.Number &&
+            route.TryGetInt32(out int type) && type == 6;
+        return new(session,appKey,mtu,pid,uid){PeerRequestedUk=ukHint,OfferedCapabilities=offered,ReusedEndpoint=reused};
     }
     public static ConnectionFrame CreateOpenReply(ReadOnlySpan<byte> key,long authSequence,P2pAuthRole localRole,long peerSequence,string ownUuid,int pid,int uid,int negotiatedMtu)
     {

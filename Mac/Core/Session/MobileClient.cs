@@ -9,7 +9,8 @@ internal interface ITrustProtocol
 {
     Task<IndependentBinding> PairAsync(IRfcommTransport transport, LocalIdentity identity, IFeedback ui, CancellationToken token);
     Task VerifyAsync(IRfcommTransport transport, PairProfile profile,
-        Func<AuthenticatedSessionContext, CancellationToken, Task>? next, CancellationToken token, IFeedback? feedback = null);
+        Func<AuthenticatedSessionContext, CancellationToken, Task>? next, CancellationToken token, IFeedback? feedback = null,
+        string? preparedClientMac = null);
 }
 internal sealed class PairedProtocol : ITrustProtocol
 {
@@ -59,7 +60,8 @@ internal sealed class PairedProtocol : ITrustProtocol
     }
 
     public async Task VerifyAsync(IRfcommTransport transport, PairProfile profile,
-        Func<AuthenticatedSessionContext, CancellationToken, Task>? next, CancellationToken token, IFeedback? feedback = null)
+        Func<AuthenticatedSessionContext, CancellationToken, Task>? next, CancellationToken token, IFeedback? feedback = null,
+        string? preparedClientMac = null)
     {
         bool continued = false;
         async Task Continue(AuthenticatedSessionContext context, CancellationToken ct)
@@ -71,7 +73,7 @@ internal sealed class PairedProtocol : ITrustProtocol
         {
             var phase = next == null ? Phase.VerifyPairing : Phase.Authenticate;
             bool verified = await IndependentAuthentication.RunAsync(transport, profile.Identity, profile.Binding, token,
-                next == null ? null : Continue, details => feedback?.Report(new(phase, Auth: details)));
+                next == null ? null : Continue, details => feedback?.Report(new(phase, Auth: details)), preparedClientMac);
             token.ThrowIfCancellationRequested();
             if (!verified || next != null && !continued)
                 throw new ShareException(Fault.Authentication);
@@ -178,6 +180,9 @@ internal sealed class MobileClient(Registry registry, IRadio radio, ITrustProtoc
             await stations.ConfirmOriginalAsync(station, token);
         ui.Report(new(Phase.OpeningRadio));
         using var connection = await radio.ConnectAsync(profile.Device, token, ui);
+        // The radio may have taken long enough for the user to change Wi-Fi.
+        // Never introduce a stale interface to the paired phone.
+        await stations.ConfirmOriginalAsync(station, token);
         ui.Report(new(Phase.Authenticate));
         var cell = new CellularSession(check, ui);
         Volatile.Write(ref live, cell);
@@ -199,7 +204,7 @@ internal sealed class MobileClient(Registry registry, IRadio radio, ITrustProtoc
                     }
                     catch (ShareException error) when (error.Fault == Fault.Restore) { cleanup = error; throw; }
                 }, ct);
-            }, token, ui);
+            }, token, ui, station.Mac);
         }
         finally
         {

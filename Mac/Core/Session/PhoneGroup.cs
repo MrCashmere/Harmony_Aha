@@ -211,6 +211,12 @@ internal sealed class PhoneGroup(AuthenticatedSessionContext context, IFeedback 
                         var offer = GroupCodec.ReadOffer(root, peer!, localMac);
                         station = runStation(offer, inbox, life.Token);
                     }
+                    else if (command == OwnedP2pLinkLease.InterfaceQuery && station != null)
+                    {
+                        await Callbacks.AwaitListenerAsync(station, life.Token);
+                        if (Callbacks.InterfaceReply(root) is { } reply)
+                            await Send(reply, life.Token);
+                    }
                     else if (command == OwnedP2pLinkLease.Reuse && station != null)
                     {
                         await Callbacks.AwaitListenerAsync(station, life.Token);

@@ -81,7 +81,7 @@ internal sealed class PanelModel(IMobileClient client)
     internal bool Live => Running == Operation.Share && State.Phase is Phase.Online or Phase.LinkOnly;
     internal string Diagnostics() => JsonSerializer.Serialize(new
     {
-        format = 7,
+        format = 8,
         client = ClientName,
         system = Environment.OSVersion.Version.ToString(),
         cpu = RuntimeInformation.ProcessArchitecture.ToString(),

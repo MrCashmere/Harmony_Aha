@@ -59,7 +59,7 @@ public sealed class TcpDirectBusinessService : IAsyncDisposable
             progress?.Invoke(SharingEvent.IncomingTcp);
             Record(new{kind="AuthenticatedPeerBusinessTcpAccepted"});
             await RunAcceptedStreamAsync(client.GetStream(),auth.Key,auth.AuthSequence,auth.LocalRole,ownUuid,peerUuid,pid,uid,admit,async(session,token)=>
-            {opened = true;Record(new{kind="IncomingDirectApplicationOpened",session.SessionName,session.Mtu,session.PeerRequestedUk,session.OfferedCapabilities,negotiatedCapabilities=TcpDirectProtocol.SupportedChannelCapabilities});await handler(session,token);},life.Token,frame=>Record(new{kind="IncomingDirectOpenHeader",frame.Module,frame.Flag,authServerSideBit=frame.Sequence&1,bytes=frame.Payload.Length}),alternateBrKey,alternateBrAuthSequence,waitForActivation);
+            {opened = true;Record(new{kind="IncomingDirectApplicationOpened",session.SessionName,session.Mtu,session.PeerRequestedUk,session.OfferedCapabilities,negotiatedCapabilities=TcpDirectProtocol.SupportedChannelCapabilities});await handler(session,token);},life.Token,frame=>Record(new{kind="IncomingDirectOpenHeader",frame.Module,frame.Flag,authServerSideBit=frame.Sequence&1,bytes=frame.Payload.Length}),alternateBrKey,alternateBrAuthSequence,waitForActivation,progress);
         }
         catch(Exception e){
             if (!opened && !life.IsCancellationRequested &&
@@ -71,7 +71,7 @@ public sealed class TcpDirectBusinessService : IAsyncDisposable
     internal static async Task RunAcceptedStreamAsync(Stream stream,ReadOnlyMemory<byte> key,long authSequence,P2pAuthRole localRole,string ownUuid,string peerUuid,int pid,int uid,
         Func<string,bool> admit,Func<DirectByteSession,CancellationToken,Task> handler,CancellationToken token,Action<ConnectionFrame>? observeOpen=null,
         ReadOnlyMemory<byte> alternateBrKey=default,long alternateBrAuthSequence=0,
-        Func<CancellationToken, Task>? waitForActivation = null)
+        Func<CancellationToken, Task>? waitForActivation = null, Action<SharingEvent>? progress = null)
     {
         using var handshake=CancellationTokenSource.CreateLinkedTokenSource(token);handshake.CancelAfter(TimeSpan.FromSeconds(10));
         var frame=await P2pTcpAuthenticationServer.ReadAsync(stream,handshake.Token);observeOpen?.Invoke(frame);
@@ -91,6 +91,7 @@ public sealed class TcpDirectBusinessService : IAsyncDisposable
                 ?TcpDirectProtocol.CreateOpenReplyWithFlag((usedBrKey?alternateBrKey:key).Span,usedBrKey?alternateBrAuthSequence:authSequence,frame.Sequence,replyFlag,ownUuid,pid,uid,opened.Mtu)
                 :TcpDirectProtocol.CreateOpenReply(key.Span,authSequence,localRole,frame.Sequence,ownUuid,pid,uid,opened.Mtu);
             await P2pTcpAuthenticationServer.WriteAsync(stream,reply,handshake.Token);
+            if (opened.ReusedEndpoint) progress?.Invoke(SharingEvent.EndpointReused);
             using var session=new DirectByteSession(stream,opened);await handler(session,token);
         }
         finally{CryptographicOperations.ZeroMemory(opened.ApplicationKey);}

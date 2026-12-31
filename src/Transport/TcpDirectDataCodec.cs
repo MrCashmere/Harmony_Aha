@@ -38,8 +38,20 @@ public static class TcpDirectDataCodec
     }
     public static async Task<Packet> ReadAsync(Stream stream,ReadOnlyMemory<byte> key,CancellationToken token)
     {
-        byte[] header=new byte[HeaderLength];await stream.ReadExactlyAsync(header,token);int length=Length(header);
+        // Only EOF at a packet boundary is a clean initial-channel close.
+        // A partial header/body must not start a full signal grace period.
+        byte[] header=new byte[HeaderLength];
+        int count = await stream.ReadAtLeastAsync(header, HeaderLength, false, token);
+        if (count == 0) throw new EndOfStreamException();
+        if (count != HeaderLength) throw new InvalidDataException("Incomplete TCP data header.");
+        int length=Length(header);
         byte[] packet=new byte[HeaderLength+length];header.CopyTo(packet,0);
-        try{await stream.ReadExactlyAsync(packet.AsMemory(HeaderLength),token);return Decode(key.Span,packet);}finally{CryptographicOperations.ZeroMemory(packet);}
+        try
+        {
+            if (await stream.ReadAtLeastAsync(packet.AsMemory(HeaderLength), length, false, token) != length)
+                throw new InvalidDataException("Incomplete TCP data payload.");
+            return Decode(key.Span,packet);
+        }
+        finally { CryptographicOperations.ZeroMemory(packet); }
     }
 }

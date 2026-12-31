@@ -14,10 +14,10 @@ internal static class AuthenticationTests
             That(phone.Confirmed && session.PeerUuid == phone.Own.SoftBusUuid && session.PeerNetworkId.Length == 64);
             That(log.Events.Last().Auth?.Step == AuthStep.Verified);
             var own = SyntheticPeer.Read(session.OwnNodeInfo.ToArray());
-            That(own.GetProperty("FEATURE").GetInt32() == 1 << 5 && !own.TryGetProperty("ACCOUNT_ID", out _));
+            That(own.GetProperty("FEATURE").GetInt32() == ((1 << 5) | (1 << 1)) && !own.TryGetProperty("ACCOUNT_ID", out _));
             continuations++;
             return Task.CompletedTask;
-        }, default, log);
+        }, default, log, GroupTests.Local.ToUpperInvariant());
         That(continuations == 1 && phone.Confirmed && radio.Pending == 0 && radio.Written.Count == 5);
         return log;
     }
@@ -36,6 +36,39 @@ internal static class AuthenticationTests
 
     internal static void Add()
     {
+        Case("Auth / BR ledger publishes GC support before group join without advertising a live group", async () =>
+        {
+            using var phone = new SyntheticPeer().Modern();
+            await Authenticate(phone);
+            var node = phone.ClientNode;
+            foreach (string field in new[] { "CONN_CAP", "NEW_CONN_CAP", "STATIC_NET_CAP" })
+                That(node.GetProperty(field).GetInt32() == ((1 << 1) | (1 << 3)));
+            That(node.GetProperty("TRANSPORT_PROTOCOL").GetInt32() == 5);
+            That(node.GetProperty("P2P_ROLE").GetInt32() == 0 && node.GetProperty("P2P_MAC_ADDR").GetString() == GroupTests.Local);
+            That(!node.TryGetProperty("AUTH_PORT", out _) && !node.TryGetProperty("SESSION_PORT", out _));
+        });
+        Case("Auth / a client address requires a sharing continuation and a valid prepared interface", async () =>
+        {
+            using var phone = new SyntheticPeer();
+            using var radio = phone.Attach();
+            foreach (string bad in new[] { "", "03:00:00:00:00:01", "00:00:00:00:00:00", "abc", GroupTests.Local })
+            {
+                var error = await RejectAsync<ShareException>(() => new PairedProtocol().VerifyAsync(radio, phone.Client,
+                    bad == GroupTests.Local ? null : (_, _) => Task.CompletedTask, default, preparedClientMac: bad));
+                That(error.Fault == Fault.WifiIdentity && radio.Written.Count == 0);
+            }
+        });
+        Case("Auth / pair-only verification leaves P2P unadvertised", async () =>
+        {
+            using var phone = new SyntheticPeer().Modern();
+            using var radio = phone.Attach();
+            await new PairedProtocol().VerifyAsync(radio, phone.Client, null, default);
+            var node = phone.ClientNode;
+            foreach (string field in new[] { "CONN_CAP", "NEW_CONN_CAP", "STATIC_NET_CAP" })
+                That(node.GetProperty(field).GetInt32() == (1 << 1));
+            That(node.GetProperty("FEATURE").GetInt32() == (1 << 5) && node.GetProperty("TRANSPORT_PROTOCOL").GetInt32() == 1);
+            That(!node.TryGetProperty("P2P_ROLE", out _) && !node.TryGetProperty("P2P_MAC_ADDR", out _));
+        });
         Test("Auth / legacy callers do not advertise compression without an explicit opt-in", () =>
         {
             LocalIdentity id = Fixture.Identity();

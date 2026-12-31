@@ -196,6 +196,24 @@ internal static class AddressTests
             await new StationManager(wifi, new(new MemoryVault())).ConfirmOriginalAsync(Previous, default);
             That(reads == 4 && wifi.Actions.Count == 0);
         });
+        Case("Address / a network switch during Bluetooth setup stops before sending the old client address", async () =>
+        {
+            foreach (bool early in new[] { true, false })
+            {
+                var vault = new MemoryVault();
+                var registry = new Registry(vault);
+                using var paired = Fixture.Pair();
+                registry.SaveProfile(paired);
+                var saved = vault.Data[Slot.Profile].ToArray();
+                var radio = new ScriptRadio();
+                var wifi = new TestStation { ReadStation = () => radio.Open.Count > 0 ? Other : Previous };
+                var client = new MobileClient(registry, radio, new PairedProtocol(), wifi, new(new SyntheticInternet()), 501);
+                var error = await RejectAsync<ShareException>(() => client.ConnectAsync(false, new Observer(), default, early));
+                That(error.Fault == Fault.WrongNetwork && radio.Open.Single() is { Disposed: true, Written.Count: 0 });
+                That(wifi.Actions.Count == 0 && wifi.Activations == 0 && wifi.Disposals == (early ? 1 : 0));
+                That(vault.Data.Count == 1 && vault.Data[Slot.Profile].SequenceEqual(saved));
+            }
+        });
         Case("Address / refused early grant, AP switch and automatic attempt never open Bluetooth", async () =>
         {
             foreach (var fault in new[] { Fault.AdminDenied, Fault.WrongNetwork, Fault.AutomaticSuspended, Fault.OtherRoute })

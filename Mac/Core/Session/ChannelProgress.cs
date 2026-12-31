@@ -24,7 +24,8 @@ internal readonly record struct ChannelDetails(ChannelStep Step, long ElapsedMs 
     ChannelPath Reuse = ChannelPath.None, ChannelPath Endpoint = ChannelPath.None,
     IncomingOpen Incoming = IncomingOpen.None, ChannelPath Signal = ChannelPath.None, ChannelPath User = ChannelPath.None,
     bool InitialAccepted = false, bool InitialClosed = false, bool? MobileReady = null, bool ConfigurationReceived = false,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RefusalSource? Refusal = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RefusalSource? Refusal = null,
+    bool InitialDataReceived = false, bool ReusedEndpoint = false);
 
 internal sealed class ChannelProgress(IFeedback ui)
 {
@@ -59,8 +60,10 @@ internal sealed class ChannelProgress(IFeedback ui)
                 SharingEvent.EndpointAgreed => Advance(ChannelStep.Connect),
                 SharingEvent.InitialConnected => Advance(ChannelStep.InitialReply),
                 SharingEvent.InitialVerified => Advance(ChannelStep.Signal),
-                SharingEvent.InitialAccepted => current with { InitialAccepted = true },
+                SharingEvent.InitialData => current with { InitialDataReceived = true },
+                SharingEvent.InitialAccepted => current with { InitialAccepted = true, InitialDataReceived = true },
                 SharingEvent.InitialClosed => current with { InitialClosed = true },
+                SharingEvent.EndpointReused => current with { ReusedEndpoint = true },
                 SharingEvent.WifiReuse => current with { Reuse = Include(current.Reuse, ChannelPath.Wifi) },
                 SharingEvent.BluetoothReuse => current with { Reuse = Include(current.Reuse, ChannelPath.Bluetooth) },
                 SharingEvent.WifiEndpoint => current with { Endpoint = Include(current.Endpoint, ChannelPath.Wifi) },

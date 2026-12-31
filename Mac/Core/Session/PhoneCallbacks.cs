@@ -87,6 +87,12 @@ internal sealed class PhoneCallbacks
         }
     }
 
+    internal byte[]? InterfaceReply(JsonElement request)
+    {
+        lock (gate)
+            return active?.Lease.InterfaceReply(request, active.Check().Address);
+    }
+
     internal byte[]? Reuse(JsonElement request)
     {
         lock (gate)

@@ -5,7 +5,7 @@ namespace HwCommShare.Independent;
 /// <summary>Retains the existing owned local link for its authenticated peer. It never creates a group.</summary>
 public sealed class OwnedP2pLinkLease : IDisposable
 {
-    internal const int Disconnect = 5, Reuse = 12, ForceDisconnect = 32;
+    internal const int Disconnect = 5, Reuse = 12, InterfaceQuery = 30, ForceDisconnect = 32;
     private readonly P2pAuthenticatedContext peer;
     private readonly string ownMac, peerMac;
     private readonly Func<bool> ownedLinkAlive;
@@ -41,6 +41,26 @@ public sealed class OwnedP2pLinkLease : IDisposable
             _ = peer.Key;
             if (!ownedLinkAlive())
                 throw new InvalidOperationException("The owned link is no longer live.");
+        }
+    }
+    // V1 may ask for the interface again before opening the callback. Only
+    // describe this authenticated group, using its original negotiation MAC
+    // and the control address of the live listener. No other adapters.
+    internal byte[]? InterfaceReply(JsonElement message, System.Net.IPAddress local)
+    {
+        lock (gate)
+        {
+            EnsureOwned();
+            if (message.GetProperty("KEY_COMMAND_TYPE").GetInt32() != InterfaceQuery ||
+                !message.TryGetProperty("KEY_INTERFACE_NAME", out var name) || !name.ValueEquals("p2p0") ||
+                message.TryGetProperty("KEY_MAC", out var mac) &&
+                !string.Equals(mac.GetString(), peerMac, StringComparison.OrdinalIgnoreCase))
+                return null;
+            TcpDirectProtocol.ValidateAddress(local);
+            if (local.Equals(peer.PeerAddress))
+                throw new InvalidDataException("Cannot advertise the remote address as a local interface.");
+            return JsonSerializer.SerializeToUtf8Bytes(new
+                { KEY_COMMAND_TYPE = 31, KEY_MAC = ownMac, KEY_GC_IP = local.ToString() });
         }
     }
     internal byte[]? Handle(JsonElement message)

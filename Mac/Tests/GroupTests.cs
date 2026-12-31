@@ -29,7 +29,7 @@ internal sealed class TestRadio : IRfcommTransport
     internal Action<ConnectionFrame>? Sent;
     internal bool Disposed;
     internal int Pending;
-    public ulong? LocalBluetoothAddress => 0x021122334455;
+    public ulong? LocalBluetoothAddress { get; init; } = 0x021122334455;
     public async Task<ConnectionFrame> ReadFrameAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
     {
         if (Interlocked.Increment(ref Pending) != 1)

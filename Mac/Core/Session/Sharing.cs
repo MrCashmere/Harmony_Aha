@@ -144,7 +144,8 @@ internal sealed class LinkSession(int uid, CellularSession cellular, IFeedback u
         using var node = JsonDocument.Parse(original);
         string networkId = node.RootElement.GetProperty("NETWORK_ID").GetString() ?? throw new ShareException(Fault.Authentication);
         var ownInfo = BrNodeInfoCodec.CreateOwnNodeInfo(profile.Identity.DeviceId, ownNetworkId: networkId,
-            ownBluetoothAddress: br.Transport.LocalBluetoothAddress, p2pServices: services, supportInfoCompression: true);
+            ownBluetoothAddress: br.Transport.LocalBluetoothAddress, p2pServices: services,
+            supportInfoCompression: true, preparedClientMac: link.NegotiatedMac);
         try
         {
             bool continued = false;
