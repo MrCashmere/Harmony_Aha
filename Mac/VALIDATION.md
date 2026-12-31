@@ -4,20 +4,37 @@
 
 ## 已完成的验证
 
-1.0.4（构建 5）在 Linux x86-64 上构建并测试，输出目标为 `osx-arm64`。还原仅使用空源和已缓存的锁定包。完整构建在独立网络命名空间内执行，仅有回环接口，无外网路由。
+1.0.5（构建 6）在 Linux x86-64 上构建并测试，输出目标为 `osx-arm64`。还原仅使用空源和已缓存的锁定包。完整构建在独立网络命名空间内执行，仅有回环接口，无外网路由。
 
 | 检查 | 结果 | 覆盖范围 |
 | --- | --- | --- |
 | Release 构建 | 4 个项目通过，0 警告、0 错误 | 核心、桌面、协议测试、界面测试 |
 | 原生蓝牙 | 21 / 21 | 真实 Objective-C ARC 代码，覆盖延迟销毁、取消、启动失败、迟到与重复回调、已配对列表、停止确认、状态轮询、分阶段超时、服务查询重试、数据缓冲、立即打开和关闭通道 |
 | 跨语言蓝牙 | 8 / 8 | C# 通过 P/Invoke 调用原生库，验证设备回调、取消与重试、已开通道、系统错误码、各阶段超时、数据帧回传及关闭 |
-| 核心 | 92 / 92 | 帧边界、MTU 分包、并发、取消、超时、手机确认、授权码清理、已配对设备认证、证书请求、压缩、拒绝、配对记录保护、组协商、分阶段授权、地址选择、网络切换、恢复及诊断前置逻辑 |
+| 核心 | 110 / 110 | 帧边界、MTU 分包、并发、取消、超时、手机确认、授权码清理、已配对设备认证、证书请求、压缩、拒绝、配对记录保护、组协商、分阶段授权、地址选择、Darwin 路由查询与临时网关、切换和恢复 |
 | 双端会话 | 1 / 1 | 两个本机 IPv4 地址上的 TCP 通信、加密通道、业务流、移动数据请求及撤销 |
-| 完全隔离的联调 | 7 / 7 | 5 种完整共享会话，另有真实 UDP DNS 收发与系统解析、真实 TCP 和 TLS 域名及状态码检查 |
-| 界面 | 27 / 27 | Avalonia Headless 配合 Skia 渲染主窗口，覆盖浅色、深色、最小窗口、已配对列表与刷新、搜索失败、取消重试、蓝牙通道超时、直接重试配对、身份复验、协议版本、提前授权、手机关闭直连、拒绝、停止、DNS、诊断脱敏及忘记设备 |
+| 完全隔离的联调 | 9 / 9 | 7 种完整共享会话，另有真实 UDP DNS 收发与系统解析、真实 TCP 和 TLS 域名及状态码检查 |
+| 界面 | 31 / 31 | Avalonia Headless 配合 Skia 渲染主窗口，覆盖浅色、深色、最小窗口、已配对列表与刷新、搜索失败、取消重试、蓝牙通道超时、直接重试配对、身份复验、协议版本、提前授权、手机关闭直连、拒绝、停止、DNS、路由尚未建立、缺少接口、隧道、诊断脱敏及忘记设备 |
 | 包结构与完整性 | 通过 | 单文件清单 195 项、5 个 ARM64 Mach-O、系统框架依赖、签名页哈希、权限、资源、ZIP 完整性和执行权限 |
 
-**重复性**　53 项网络与协商测试、28 项身份与配对测试、8 项跨语言蓝牙测试和 6 项常规隔离测试分别额外运行 40 轮，共 3,800 项次。每轮完整共享会话都检查移动数据停用、直连组释放、原网络恢复和配对记录保留。
+**重复性**　71 项网络与协商测试、28 项身份与配对测试、8 项跨语言蓝牙测试和 8 项常规隔离测试分别额外运行 40 轮，共 4,600 项次。每轮完整共享会话都检查移动数据停用、直连组释放、原网络恢复和配对记录保留。
+
+### 1.0.4 在确认本机地址时显示 OtherRoute
+
+手机指定静态地址时，Mac 刚加入网络，可能还没有到手机的路由。Apple 的 [route 命令](https://github.com/apple-oss-distributions/network_cmds/blob/97e27e6244c16d399bfeb254315ddc5828711c56/route.tproj/route.c#L863-L890) 在处理 `get` 后可以直接返回 0。若内核报告没有表项，命令可能只在[标准错误中警告](https://github.com/apple-oss-distributions/network_cmds/blob/97e27e6244c16d399bfeb254315ddc5828711c56/route.tproj/route.c#L1653-L1665)，其中 [ESRCH 对应 not in table](https://github.com/apple-oss-distributions/network_cmds/blob/97e27e6244c16d399bfeb254315ddc5828711c56/route.tproj/route.c#L642-L655)。旧版丢弃标准错误，把缺少接口信息一律归为 `OtherRoute`。旧版诊断没有记录查询结果，无法仅凭这个错误判断 VPN 是否参与。
+
+**新旧版对照**　在两个干净目录离线编译，各自运行原有的进程读取、路径解析和网络管理代码。测试替身提供模拟接入点和手机邀请。查询命令的退出码为 0，标准输出为空，标准错误为 `route: writing to routing socket: not in table`。网关脚本另在临时目录单独执行，替换全部系统网络工具。两个实验均不修改宿主机网络。
+
+| 同一组模拟输入 | 1.0.4（05f2150） | 1.0.5 |
+| --- | --- | --- |
+| 普通连接，已加入手机网络，指定静态地址，到手机的路由尚未建立 | `Addressing → Restoring`，`OtherRoute`，未申请授权 | 申请一次地址授权，添加并核对临时地址，到达 TCP 阶段，结束时恢复原网络 |
+| 网关脚本，手机已直连，系统明确报告默认路由缺失 | 状态 24，未添加网关 | 状态 0，添加一次，结束时撤销一次 |
+
+[路由测试](Tests/RouteTests.cs)区分了缺失、权限被拒、超时、输出不完整、系统阻止、其他接口和源地址改变。只有明确的缺失结果可作为无路由处理。添加地址后，最多进行 12 次 100 毫秒间隔的复查。路径仍未就绪就撤销改动。普通连接与提前授权均经过带真实 TCP 收发的隔离联调，覆盖初始无路由、临时地址、网关、DNS、模拟上网验证和逆序清理。
+
+[脚本测试](Tests/TemporaryChangeTests.cs)执行实际 POSIX 控制流程。只有确认已成功添加临时网关，退出时仍能核对相同 Wi-Fi 接口、网关和静态路由标记，才尝试撤销。若 macOS 在授权期间配置了网关，必须重新核对默认路由和公网目标。应用不会把它登记为自己的临时网关。
+
+**诊断格式 5**　路由相关事件增加可选的 `Route`。其中 `Target` 取值为 `Phone`、`Default`、`Internet`、`Dns` 或 `Website`。`State` 只保留结果分类，例如 `Missing`、`NoInterface`、`Tunnel` 或 `OtherGateway`。在准备静态地址时，`Missing` 可能是预期状态。只有最终出现 `RouteMissing` 才表示所需路径未建立。诊断中没有实际地址、接口名称、路由表或命令输出。
 
 ### 1.0.3 管理员授权后停止
 
@@ -109,13 +126,14 @@
 
 ```bash
 dotnet Mac/Tests/bin/Release/net10.0/CommShare.Tests.dll
+dotnet Mac/Tests/bin/Release/net10.0/CommShare.Tests.dll "Route /" "Address /" "Approval /" "Rollback /" "Group /" "Station /"
 dotnet Mac/Tests/bin/Release/net10.0/CommShare.Tests.dll "Auth /" Pairing Trust
 dotnet Mac/UiTests/bin/Release/net10.0/CommShare.UiTests.dll Mac/out/screens
 CS_SANITIZE=1 bash Mac/Build/test-bluetooth.sh "$PWD/Mac/Tests/bin/Release/net10.0/CommShare.Tests.dll"
 python3 -I Mac/Build/verify.py Mac/out/CommShare.app
 ```
 
-在允许非特权用户创建独立网络命名空间且安装了 util-linux、iproute2 的 Linux 上，可运行 `bash Mac/Build/test-isolated.sh` 复现六项常规隔离测试。加上 `CS_SLOW_APPROVAL_TEST=1` 可同时验证等待 12 秒才批准的场景。脚本只在新命名空间的回环接口配置临时地址，退出时一并释放。若要复现包含全部 156 项测试的断网构建，先准备好锁定依赖、.NET 10 SDK、Zig 0.14.1 以及 apple-codesign 0.29.0 的 `rcodesign`。可通过 `ZIG` 和 `RCODESIGN` 指定可执行文件路径。
+在允许非特权用户创建独立网络命名空间且安装了 util-linux、iproute2 的 Linux 上，可运行 `bash Mac/Build/test-isolated.sh` 复现八项常规隔离测试。加上 `CS_SLOW_APPROVAL_TEST=1` 可同时验证等待 12 秒才批准的场景。脚本只在新命名空间的回环接口配置临时地址，退出时一并释放。若要复现包含全部 180 项测试的断网构建，先准备好锁定依赖、.NET 10 SDK、Zig 0.14.1 以及 apple-codesign 0.29.0 的 `rcodesign`。可通过 `ZIG` 和 `RCODESIGN` 指定可执行文件路径。
 
 Linux 上的蓝牙测试额外使用 Clang 19 和 [libobjc2 v2.3](https://github.com/gnustep/libobjc2/tree/v2.3)。将 `CS_OBJC_ROOT` 指向包含 `include/objc` 与 `lib/libobjc.so` 的安装目录，必要时设置 `CLANG`。未设置该目录的 Linux 构建会跳过 29 个原生及跨语言测试。Apple 平台使用系统 Objective-C 运行时和 Foundation。两种平台都将 [Bluetooth.m](Native/Bluetooth.m) 原样编译到单独的测试目标中，使用测试专用的蓝牙接口和可手动推进的队列。
 
@@ -152,9 +170,12 @@ unshare --user --map-root-user --net /bin/sh -ec '
 | NetworkMissing、NetworkMismatch、Associate | 手机临时网是否对普通 Wi-Fi 客户端可见，接入点、频段、WPA2 及关联是否符合邀请。 |
 | AuthorizeAhead、AuthorizeAddress、AdminDenied、AdminTimeout | 先授权模式下，手机应在 Mac 完成授权后才收到连接请求。普通模式无需地址调整时不应弹窗。 |
 | GroupClosed、WifiDetached、WifiUnconfirmed、NetworkChanged | 分别核对手机是否主动关闭、网卡失去关联、定位权限不足或接入点确实变化。 |
-| DhcpTimeout、AddressConflict、AddressSetup、AddressLost、HelperExited | 查看最后一步和诊断中的地址模式、耗时和来源，核对网卡、临时地址和路由。 |
+| DhcpTimeout、AddressSetup、AddressLost、HelperExited | 查看最后一步和诊断中的地址模式、耗时和来源，核对网卡、临时地址和路由。 |
 | LocalNetwork、LinkAuthentication、DataChannel | Mac 入站和本地网络许可、实际无线网卡地址、手机二次认证和反向业务连接。 |
-| MobileDeclined、RouteDenied、OtherRoute | 手机能否使用移动数据并接受当前源地址。VPN 或有线出口冲突时会停止，不会抢占其他网卡的默认路由。 |
+| MobileDeclined、RouteDenied | 手机能否使用移动数据并接受当前源地址。 |
+| OtherRoute、AddressConflict | 查看具体检查目标和原因，按提示核对隧道、网卡、网关、子网或源地址。 |
+| RouteMissing、RouteUnreadable、RouteBlocked | 查看 `Route.Target` 与 `Route.State`。区分配置后的路径缺失、结果不可读和系统明确阻止。 |
+| RouteSetup | 核对临时网关是否获得系统授权，默认出口是否由手机提供。 |
 | Dns、Https | 链路已建立但联网验证仍失败时，核对手机流量、DNS 和系统时间。新开网页复核，必要时重新验证。 |
 | Restore | 停止、拔掉手机网络或意外退出后，检查原 Wi-Fi、地址、网关及 DNS 恢复情况。手动选择新网络后确认它被保留。 |
 

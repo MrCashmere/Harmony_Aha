@@ -143,7 +143,7 @@ internal sealed class MobileClient(Registry registry, IRadio radio, ITrustProtoc
     }
     private async Task RequireIdle(CancellationToken token)
     {
-        if (platform.Snapshot().Associated || await platform.RouteAsync(null, token) != null ||
+        if (platform.Snapshot().Associated || await platform.RouteAsync(null, token, RouteTarget.Default) != null ||
             platform.SourceTo(IPAddress.Parse("1.1.1.1")) != null)
             throw new ShareException(Fault.AutomaticSuspended);
     }

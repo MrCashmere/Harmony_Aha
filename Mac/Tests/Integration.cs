@@ -18,6 +18,8 @@ internal static class Integration
         Case("Isolated / TLS identity and HTTPS status over actual TCP sockets", IsolatedInternet.Https);
         Case("Isolated / MobileClient through negotiated addresses and ports to modem shutdown", () => RunIsolated("proposed"));
         Case("Isolated / MobileClient binds the actual lease when the DHCP proposal differs", () => RunIsolated("dynamic"));
+        Case("Isolated / MobileClient static invitation, zero-exit no-route replies, alias, gateway and DNS", () => RunIsolated("darwin"));
+        Case("Isolated / MobileClient preauthorized static address with no initial phone or default route", () => RunIsolated("darwin-early"));
         Case("Isolated / MobileClient early approval before BR, static alias and teardown", () => RunIsolated("early"));
         Case("Isolated / MobileClient password prompt completes after DHCP, without an alias", () => RunIsolated("late"));
     }
@@ -45,12 +47,14 @@ internal static class Integration
         using var p2p = new SyntheticPeer(paired).Modern();
         using var radio = new TestRadio();
         var adapter = new LocalRadio(radio);
-        bool early = mode == "early", late = mode == "late";
-        var wifi = new TestStation { Addresses = early || late ? [] : [Client] };
+        bool early = mode is "early" or "darwin-early", late = mode == "late", darwin = mode is "darwin" or "darwin-early";
+        var wifi = darwin ? RouteTests.StaticPhone() : new TestStation { Addresses = early || late ? [] : [Client] };
         var permission = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var prompt = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         wifi.OnAuthorize = async token =>
         {
+            if (darwin && !early)
+                return;
             prompt.TrySetResult();
             await permission.Task.WaitAsync(token);
         };
@@ -83,7 +87,7 @@ internal static class Integration
             offer["KEY_GO_PORT"] = port;
             if (mode == "dynamic")
                 offer["KEY_GC_IP"] = "192.168.49.3"; // not assigned in this namespace
-            if (early)
+            if (early || darwin)
                 offer["KEY_GROUP_CONFIG"] = offer["KEY_GROUP_CONFIG"]!.ToString()[..^1] + "0";
             byte[] json = command == 30
                 ? JsonSerializer.SerializeToUtf8Bytes(new
@@ -140,17 +144,21 @@ internal static class Integration
             if (early)
                 steps.Add(Phase.AuthorizeAhead);
             steps.AddRange([Phase.OpeningRadio, Phase.Authenticate, Phase.QueryGroup, Phase.AskGroup, Phase.Joining, Phase.Addressing]);
-            if (early)
+            if (darwin && !early)
+                steps.Add(Phase.AuthorizeAddress);
+            if (early || darwin)
                 steps.Add(Phase.ApplyAddress);
             if (late)
                 steps.AddRange([Phase.WaitingAddress, Phase.AuthorizeAddress]);
             steps.AddRange([Phase.ConfirmAddress, Phase.LinkAuthentication, Phase.OpenChannel, Phase.RequestMobile, Phase.AuthorizeRoute,
                 Phase.ConfigureRoute, Phase.VerifyInternet, Phase.Online, Phase.Restoring]);
             That(log.Events.Select(e => e.Phase).Distinct().SequenceEqual(steps));
-            That(wifi.ApplyCount == (early || late ? 1 : 0) && wifi.Activations == (early ? 1 : 0));
-            That(wifi.Disposals == wifi.ApplyCount && (early ? wifi.Addresses.Count == 0 : wifi.Addresses.SequenceEqual(new[] { Client })));
+            That(wifi.ApplyCount == (darwin ? 3 : early || late ? 1 : 0) && wifi.Activations == (darwin ? 3 : early ? 1 : 0));
+            That(wifi.Disposals == wifi.ApplyCount && (early || darwin ? wifi.Addresses.Count == 0 : wifi.Addresses.SequenceEqual(new[] { Client })));
+            if (darwin)
+                RouteTests.CheckReleased(wifi, log, early);
             That(log.Events.Single(e => e.Phase == Phase.ConfirmAddress).Address?.Source ==
-                (early ? AddressSource.Temporary : mode == "dynamic" ? AddressSource.Dhcp : AddressSource.Proposed));
+                (early || darwin ? AddressSource.Temporary : mode == "dynamic" ? AddressSource.Dhcp : AddressSource.Proposed));
         }
         catch
         {

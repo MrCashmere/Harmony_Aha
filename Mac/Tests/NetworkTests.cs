@@ -267,10 +267,11 @@ internal static class NetworkTests
         });
         Test("Station / macOS route and scutil resolver snapshots", () =>
         {
-            var path = MacStation.ParsePath("  route to: default\n  gateway: 192.168.49.1\n  interface: en0\n");
+            PathInfo Parse(string text) => MacRoute.Parse(new(0, text), RouteTarget.Default)!;
+            var path = Parse("  route to: default\n  gateway: 192.168.49.1\n  interface: en0\n  flags: <UP,GATEWAY,DONE,STATIC>\n");
             That(path.Matches("en0", Sample.OwnerIp));
-            That(MacStation.ParsePath("  gateway: link#5\n interface: en0").Gateway == null);
-            Reject<ShareException>(() => MacStation.ParsePath("unreadable"));
+            That(Parse("  gateway: link#5\n interface: en0\n flags: <UP,DONE>").Gateway == null);
+            Reject<ShareException>(() => Parse("unreadable"));
             var dns = MacStation.ParseDns("DNS configuration\nresolver #1\n  nameserver[0] : 223.5.5.5\n  nameserver[1] : ::1\nresolver #2\n  domain : local\n  nameserver[0] : 10.0.0.2\nDNS configuration (for scoped queries)\nresolver #1\n  nameserver[0] : 9.9.9.9\n");
             That(dns.SequenceEqual(new[] { Resolver }));
         });

@@ -73,16 +73,82 @@ internal sealed class TemporaryChange : IAdjustment
                 break;
             case Adjustment.Gateway when plan != null:
                 var gw = plan.Gateway;
+                // On Darwin a failed route get/add/delete can exit zero. Only
+                // a positive add acknowledgement transfers cleanup ownership.
+                // default_state: 0 ours, 1 absent, 2 unknown, 3 someone else's.
                 setup = $$"""
-                    if /sbin/route -n get default >/dev/null 2>&1; then exit 24; fi
-                    /sbin/route -n get {{gw}} | /usr/bin/awk '$1=="interface:" && $2=="{{name}}" {ok=1} END {exit !ok}' || exit 25
+                    default_state() {
+                      entry=$(/sbin/route -n get default 2>&1)
+                      status=$?
+                      detail=$(printf '%s\n' "$entry" | /usr/bin/awk 'NF && !($1=="route" && $2=="to:") {print}') || return 2
+                      case "$detail" in
+                        {{MacRoute.MissingPatterns}}) [ "$status" -le 1 ] || return 2; return 1 ;;
+                      esac
+                      [ "$status" = 0 ] || return 2
+                      printf '%s\n' "$entry" | /usr/bin/awk '
+                        $1=="route:" {bad=1}
+                        $1=="interface:" {n++; iface=$2; if (NF!=2) bad=1}
+                        $1=="gateway:" {m++; gw=$2; if (NF!=2) bad=1}
+                        $1=="flags:" {
+                          f++
+                          if (NF!=2 || $2 !~ /^<[^>]+>$/) bad=1
+                          fixed=($2 ~ /[<,]STATIC[,>]/ && $2 ~ /[<,]UP[,>]/ && $2 ~ /[<,]GATEWAY[,>]/ &&
+                                 $2 !~ /[<,](DYNAMIC|MODIFIED|REJECT|BLACKHOLE)[,>]/)
+                        }
+                        END {
+                          if (bad || n!=1 || !iface || m>1 || f!=1) exit 2
+                          if (iface!="{{name}}" || gw!="{{gw}}" || !fixed) exit 3
+                          exit 0
+                        }'
+                    }
+                    default_state
+                    case "$?" in
+                      1) ;;
+                      0|3) exit 24 ;;
+                      *) exit 30 ;;
+                    esac
+                    peer=$(/sbin/route -n get {{gw}} 2>&1) || exit 25
+                    printf '%s\n' "$peer" | /usr/bin/awk '
+                      function link_layer(s, parts, i) {
+                        if (s ~ /^link#[0-9]+$/) return 1
+                        if (split(s,parts,":") != 6) return 0
+                        for (i=1;i<=6;i++) if (parts[i] !~ /^[[:xdigit:]][[:xdigit:]]?$/) return 0
+                        return 1
+                      }
+                      $1=="route:" || /[<,](REJECT|BLACKHOLE)[,>]/ {bad=1}
+                      $1=="interface:" {n++; iface=$2; if (NF!=2) bad=1}
+                      $1=="gateway:" {m++; gw=$2; if (NF!=2) bad=1}
+                      $1=="flags:" {
+                        f++
+                        if (NF!=2 || $2 !~ /^<[^>]+>$/ || $2 !~ /[<,]UP[,>]/) bad=1
+                        via=($2 ~ /[<,]GATEWAY[,>]/)
+                      }
+                      END {
+                        if (bad || n!=1 || iface!="{{name}}" || m>1 || f!=1) exit 1
+                        if (via) exit gw!="{{gw}}"
+                        exit !(m==0 || gw=="{{gw}}" || link_layer(gw))
+                      }' || exit 25
                     alive || exit 21
-                    /sbin/route -n add default {{gw}} || exit 26
+                    added=$(/sbin/route -n add default {{gw}} 2>&1)
+                    status=$?
+                    case "$added" in
+                      'add net default: gateway {{gw}}') [ "$status" = 0 ] || exit 26 ;;
+                      *'File exists') exit 24 ;;
+                      *) exit 26 ;;
+                    esac
                     """;
                 undo = $$"""
-                    if /sbin/route -n get default 2>/dev/null | /usr/bin/awk '$1=="gateway:" && $2=="{{gw}}" {a=1} $1=="interface:" && $2=="{{name}}" {b=1} END {exit !(a && b)}'; then
-                      /sbin/route -n delete default {{gw}} || exit 33
-                    fi
+                    default_state
+                    case "$?" in
+                      0)
+                        removed=$(/sbin/route -n delete default {{gw}} 2>&1) || exit 33
+                        if [ "$removed" != 'delete net default: gateway {{gw}}' ]; then
+                          default_state
+                          case "$?" in 1|3) ;; *) exit 33 ;; esac
+                        fi ;;
+                      1|3) ;;
+                      *) exit 33 ;;
+                    esac
                     """;
                 break;
             case Adjustment.Dns when plan != null && plan.Dns.Length != 0:
@@ -148,7 +214,8 @@ internal sealed class TemporaryChange : IAdjustment
         string text = shell.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\n", "\\n");
         return "try\nwith timeout of 604800 seconds\ndo shell script \"" + text +
             "\" with administrator privileges\nend timeout\nreturn \"released\"\non error number n\n" +
-            "if n is -128 then return \"cancelled\"\nif n is 22 then return \"existing\"\n" +
+            "if n is -128 then return \"cancelled\"\nif n is 22 or n is 24 then return \"existing\"\n" +
+            "if n is 30 then return \"route-unreadable\"\nif n is 25 then return \"peer-unconfirmed\"\n" +
             "if n is 29 then return \"expired\"\nif n is 32 or n is 33 or n is 34 then return \"restore\"\nreturn \"failed\"\nend try\n";
     }
     private static Fault Reason(Change? change) => change?.Kind switch
@@ -210,8 +277,11 @@ internal sealed class TemporaryChange : IAdjustment
             {
                 var result = await process;
                 var status = result.Output.Trim();
-                if (status == "existing" && part == "starting" && (plan == null || plan.Kind == Adjustment.Address))
+                if (status == "existing" && part == "starting" && plan?.Kind != Adjustment.Dns)
                     return false;
+                if (status is "route-unreadable" or "peer-unconfirmed")
+                    throw new RouteDetails(status == "route-unreadable" ? RouteTarget.Default : RouteTarget.Phone,
+                        RouteState.Unreadable).Failure(Fault.RouteUnreadable);
                 throw new ShareException(status switch
                 {
                     "cancelled" => Fault.AdminDenied,
@@ -249,11 +319,20 @@ internal sealed class TemporaryChange : IAdjustment
                 await Task.Delay(125, token);
             if (!Alive)
                 throw new ShareException(Fault.HelperExited);
-            if (change.Kind == Adjustment.Gateway
-                ? (await platform.RouteAsync(null, token))?.Matches(name, change.Gateway) == true
-                : change.Dns.All((await platform.DnsAsync(token)).Contains))
+            if (change.Kind == Adjustment.Gateway)
+            {
+                var current = await platform.RouteAsync(null, token, RouteTarget.Default);
+                if (current == null)
+                    continue;
+                if (!current.Matches(name, change.Gateway))
+                    throw current.Conflict(name, RouteTarget.Default);
+                return true;
+            }
+            if (change.Dns.All((await platform.DnsAsync(token)).Contains))
                 return true;
         }
+        if (change.Kind == Adjustment.Gateway)
+            throw new RouteDetails(RouteTarget.Default, RouteState.Missing).Failure(Fault.RouteMissing);
         throw new ShareException(Reason(change));
     }
     private static void Remove(string path)

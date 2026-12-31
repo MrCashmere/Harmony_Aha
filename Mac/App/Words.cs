@@ -58,6 +58,52 @@ internal static class Words
         (details.Link == AuthLink.Bluetooth ? "蓝牙" : "Wi‑Fi") + "  ·  " + AuthStepName(details.Step);
     internal static string AuthVersion(AuthDetails? auth) =>
         auth?.PeerVersion is int number ? "  ·  认证版本 " + number : "";
+    private static string Target(RouteTarget target) => target switch
+    {
+        RouteTarget.Default => "默认路由",
+        RouteTarget.Phone => "到手机的路由",
+        RouteTarget.Dns => "DNS 路由",
+        RouteTarget.Website => "网页路由",
+        _ => "上网出口"
+    };
+    internal static string RouteLabel(RouteDetails details)
+    {
+        var reason = details.State switch
+        {
+            RouteState.Missing => "暂未建立",
+            RouteState.Direct => "直连",
+            RouteState.ViaPhone => "经手机",
+            RouteState.Tunnel => "隧道接口",
+            RouteState.OtherInterface => "其他网卡",
+            RouteState.OtherGateway => "其他网关",
+            RouteState.OtherSource => "源地址变化",
+            RouteState.Blocked => "系统阻止",
+            RouteState.Denied => "读取被拒",
+            RouteState.Timeout => "读取超时",
+            RouteState.NoInterface => "缺少接口信息",
+            _ => "无法读取"
+        };
+        return $"{Target(details.Target)}  ·  {reason}";
+    }
+    internal static string Failure(ProgressInfo state)
+    {
+        if (state.Route is not RouteDetails route)
+            return Error(state.Fault, state.PeerCode);
+        string target = Target(route.Target);
+        return route.State switch
+        {
+            RouteState.Tunnel => $"{target}正在使用隧道接口。请检查系统 VPN 或网络扩展是否仍在接管连接。",
+            RouteState.OtherInterface => $"{target}指向其他网卡。程序不会替换当前出口。请检查有线或其他网络连接。",
+            RouteState.OtherGateway => $"{target}指向其他网关。请等待 Wi‑Fi 切换完成后重试。",
+            RouteState.OtherSource => "系统选择的本机地址发生变化。请等待 Wi‑Fi 稳定后重试。",
+            RouteState.Missing => $"{target}尚未就绪。请检查手机的通信共享状态，稍后重试。",
+            RouteState.Blocked => $"系统阻止了{target}。请检查当前网络策略。",
+            RouteState.Denied => $"macOS 未允许读取{target}。请检查系统的网络访问限制。",
+            RouteState.Timeout or RouteState.NoInterface or RouteState.Unreadable =>
+                $"暂时无法确认{target}。请等 Wi‑Fi 稳定后重试，若仍失败可导出诊断。",
+            _ => Error(state.Fault, state.PeerCode)
+        };
+    }
     internal static string Error(Fault fault, int? peerCode = null) => fault switch
     {
         Fault.NativeUnavailable => "无法载入系统组件。请将完整应用移到“应用程序”文件夹后重新打开。",
@@ -111,7 +157,7 @@ internal static class Words
         Fault.AddressLost => "直连使用的本机地址已失效。请检查 Wi‑Fi 的 IP 设置，再重新连接。",
         Fault.DhcpTimeout => "手机要求自动分配地址，但 Mac 没有及时获得可用地址。请检查 Wi‑Fi 的 IPv4 设置是否为 DHCP。",
         Fault.AdminTimeout => "本次临时网络授权已超时。请重新连接并在系统窗口中确认。",
-        Fault.AddressConflict => "手机分配的地址与当前网络冲突。请检查 VPN、其他网卡和手动 IP 设置。",
+        Fault.AddressConflict => "手机分配的地址与当前网络冲突。请核对其他网卡和手动 IP 设置。",
         Fault.AdminDenied => "未获得临时网络配置的管理员授权。没有继续使用该连接。",
         Fault.AddressSetup => "无法把手机协商的地址配置到当前 Wi‑Fi。请检查管理员授权和已有的 IP 设置。",
         Fault.TcpUnreachable => "手机的共享服务无法访问。请检查本地网络权限，并确认手机支持此连接方式。",
@@ -121,7 +167,10 @@ internal static class Words
         Fault.MobileTimeout => "手机没有及时完成移动数据协商。请解锁手机，确认通信共享和移动数据已开启。",
         Fault.MobileConfiguration => "手机未返回可用的 IPv4 蜂窝配置。请检查移动数据与 SIM 卡状态。",
         Fault.RouteDenied => "手机没有为 Mac 的实际地址开通上网权限。请重新连接并留意手机上的授权提示。",
-        Fault.OtherRoute => "系统流量从其他网络送出。请检查 VPN 或有线网卡，确认需要切换后重试。",
+        Fault.OtherRoute => "当前出口与手机网络不符。请检查网络连接后重试。",
+        Fault.RouteUnreadable => "暂时无法确认系统路由。请等待 Wi‑Fi 稳定后重试。",
+        Fault.RouteBlocked => "当前系统路由阻止了连接。请检查网络策略。",
+        Fault.RouteMissing => "系统尚未建立所需路由。请确认手机仍在共享，稍后重试。",
         Fault.RouteSetup => "无法确认临时网关。请检查系统路由和管理员授权。",
         Fault.Dns => "手机已连接，但域名解析尚未通过。请检查移动数据与自定义 DNS，或稍后重新验证。",
         Fault.Https => "手机已连接，但未能通过两个站点的 HTTPS 检查。请确认移动数据和系统时间正常。",

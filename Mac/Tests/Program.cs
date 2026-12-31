@@ -40,6 +40,7 @@ internal static class Check
         GroupTests.Add();
         NetworkTests.Add();
         AddressTests.Add();
+        RouteTests.Add();
         TemporaryChangeTests.Add();
         TrustTests.Add();
         AuthenticationTests.Add();

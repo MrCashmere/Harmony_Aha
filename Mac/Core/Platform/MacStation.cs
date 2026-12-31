@@ -8,13 +8,16 @@ using System.Text;
 
 namespace CommShare.Mac;
 
-internal readonly record struct CommandResult(int ExitCode, string Output);
+internal readonly record struct CommandResult(int ExitCode, string Output, string Error = "")
+{
+    public override string ToString() => nameof(CommandResult);
+}
 internal static class MacTool
 {
     // Arguments are not interpolated into command lines. osascript gets a
     // separate fixed script on stdin. Never return stderr to diagnostics.
     internal static async Task<CommandResult> RunAsync(string executable, string[] args,
-        CancellationToken token, string? stdin = null, int timeoutSeconds = 7)
+        CancellationToken token, string? stdin = null, int timeoutSeconds = 7, bool captureError = false)
     {
         token.ThrowIfCancellationRequested();
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -34,7 +37,14 @@ internal static class MacTool
             start.ArgumentList.Add(item);
         using var process = Process.Start(start) ?? throw new ShareException(Fault.NativeUnavailable);
         var output = process.StandardOutput.ReadToEndAsync(limit.Token);
-        var errors = process.StandardError.BaseStream.CopyToAsync(Stream.Null, limit.Token);
+        async Task<string> ReadErrorAsync()
+        {
+            if (captureError)
+                return await process.StandardError.ReadToEndAsync(limit.Token);
+            await process.StandardError.BaseStream.CopyToAsync(Stream.Null, limit.Token);
+            return "";
+        }
+        var errors = ReadErrorAsync();
         try
         {
             if (stdin != null)
@@ -43,8 +53,7 @@ internal static class MacTool
                 process.StandardInput.Close();
             }
             await process.WaitForExitAsync(limit.Token);
-            await errors;
-            return new(process.ExitCode, await output);
+            return new(process.ExitCode, await output, await errors);
         }
         catch
         {
@@ -179,26 +188,8 @@ internal sealed class MacStation : IStationPlatform
         }
         catch (SocketException) { return null; }
     }
-    internal static PathInfo ParsePath(string output)
-    {
-        string? name = null;
-        IPAddress? gateway = null;
-        foreach (var line in output.Split('\n', StringSplitOptions.TrimEntries))
-        {
-            if (line.StartsWith("interface:", StringComparison.Ordinal))
-                name = line[10..].Trim();
-            else if (line.StartsWith("gateway:", StringComparison.Ordinal))
-                IPAddress.TryParse(line[8..].Trim(), out gateway);
-        }
-        if (string.IsNullOrWhiteSpace(name))
-            throw new ShareException(Fault.OtherRoute);
-        return new(name, gateway);
-    }
-    public async Task<PathInfo?> RouteAsync(IPAddress? destination, CancellationToken token)
-    {
-        var result = await MacTool.RunAsync("/sbin/route", ["-n", "get", destination?.ToString() ?? "default"], token);
-        return result.ExitCode == 0 ? ParsePath(result.Output) : null;
-    }
+    public Task<PathInfo?> RouteAsync(IPAddress? destination, CancellationToken token, RouteTarget target)
+        => MacRoute.QueryAsync(destination, target, token);
     internal static IPAddress[] ParseDns(string text)
     {
         // Only global resolvers. Per-domain and interface-scoped records are

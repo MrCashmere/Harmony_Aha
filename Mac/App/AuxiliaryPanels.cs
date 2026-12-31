@@ -127,18 +127,20 @@ internal sealed partial class MainWindow
             string label = stamp.Fault ?? stamp.Auth?.Step.ToString() ?? stamp.Phase;
             if (stamp.Address is AddressDetails detail)
                 label += $"  ·  {detail.ElapsedMs} ms";
+            if (stamp.Route is RouteDetails route)
+                label += "\n" + Words.RouteLabel(route);
             if (stamp.Result != null)
                 label += "  " + stamp.Result;
             if (stamp.NativeCode != null)
                 label += "  ·  " + stamp.NativeCode;
-            log.Children.Add(Columns("86,*,1.2*", Text(stamp.Utc.ToLocalTime().ToString("HH:mm:ss"), 12, Muted),
+            log.Children.Add(Columns("74,*,1.2*", Text(stamp.Utc.ToLocalTime().ToString("HH:mm:ss"), 12, Muted),
                 Text(stamp.Auth is AuthDetails auth ? Words.AuthTitle(auth) : Words.Step(phase), 13, Ink),
                 Text(label + Words.AuthVersion(stamp.Auth), 12, stamp.Fault == null ? Muted : Danger)));
         }
         if (log.Children.Count == 0)
             log.Children.Add(Text("还没有操作记录。", 14, Muted));
-        content.Children.Add(Card(new ScrollViewer { Content = log, MaxHeight = 320, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled }));
-        content.Children.Add(Text("导出的 JSON 包含版本、配对状态、认证步骤、协商选项和错误编号。不会写入设备名称、地址、网络名称、配对码或密钥。", 13, Muted));
+        content.Children.Add(Card(new ScrollViewer { Content = log, MaxHeight = 266, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled }));
+        content.Children.Add(Text("诊断记录包含版本、配对状态、连接步骤、路由检查结果和错误编号。不会导出设备名、网卡名、地址、网络名称、配对码或密钥。", 13, Muted));
     }
     private async Task ExportAsync()
     {

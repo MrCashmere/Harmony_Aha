@@ -502,7 +502,7 @@ internal sealed partial class MainWindow : Window
             Operation.Share => "连接已停止",
             _ => "需要处理"
         };
-        var message = Words.Error(state.Fault, state.PeerCode);
+        var message = Words.Failure(state);
         if (model.LastStep == Phase.AuthorizeAddress && state.Fault is Fault.GroupClosed or Fault.WifiDetached)
             message = (state.Fault == Fault.GroupClosed ? "手机在等待授权时结束了直连。" : "等待授权时，Mac 与手机的 Wi‑Fi 连接中断。") +
                 "请点“重新连接”，再选“先授权再连接”。";
@@ -510,7 +510,8 @@ internal sealed partial class MainWindow : Window
         content.Children.Add(Card(Stack(10, Text("最后一步", 12, Muted), Text(state.Auth is AuthDetails auth ?
                 Words.AuthTitle(auth) : Words.Step(model.LastStep), 16, Ink, true),
             Rule(), Text(state.Fault + (state.PeerCode == null ? "" : "  ·  " + state.PeerCode) +
-                (state.NativeCode == null ? "" : "  ·  macOS  " + state.NativeCode) + Words.AuthVersion(state.Auth), 13, Muted))));
+                (state.NativeCode == null ? "" : "  ·  macOS  " + state.NativeCode) + Words.AuthVersion(state.Auth) +
+                (state.Route is RouteDetails route ? "  ·  " + Words.RouteLabel(route) : ""), 13, Muted))));
         if (state.Fault == Fault.Restore || model.Previous == Operation.Load)
             ShowActions(Flat("设置", "manage", () => Navigate(Panel.Preferences)), Primary("重试恢复", "recover", model.Load));
         else if (model.Saved != null)

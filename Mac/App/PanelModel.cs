@@ -16,7 +16,9 @@ internal readonly record struct EventStamp(DateTimeOffset Utc, string Phase, str
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     AuthDetails? Auth,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    AddressDetails? Address);
+    AddressDetails? Address,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    RouteDetails? Route);
 
 internal sealed class PanelModel(IMobileClient client)
 {
@@ -76,7 +78,7 @@ internal sealed class PanelModel(IMobileClient client)
     internal bool Live => Running == Operation.Share && State.Phase is Phase.Online or Phase.LinkOnly;
     internal string Diagnostics() => JsonSerializer.Serialize(new
     {
-        format = 4,
+        format = 5,
         client = ClientName,
         system = Environment.OSVersion.Version.ToString(),
         cpu = RuntimeInformation.ProcessArchitecture.ToString(),
@@ -103,7 +105,7 @@ internal sealed class PanelModel(IMobileClient client)
             if (journal.Count == 96)
                 journal.RemoveAt(0);
             journal.Add(new(DateTimeOffset.UtcNow, info.Phase.ToString(), info.Fault == Fault.None ? null : info.Fault.ToString(),
-                info.PeerCode, info.NativeCode, info.Auth, info.Address));
+                info.PeerCode, info.NativeCode, info.Auth, info.Address, info.Route));
         }
         Changed?.Invoke();
     }
@@ -324,7 +326,7 @@ internal sealed class PanelModel(IMobileClient client)
                     _ => ByStage(LastStep)
                 };
                 end = new(Phase.Failed, reason, (e as ShareException)?.PeerCode, NativeStatus: (e as ShareException)?.NativeStatus,
-                    Auth: reason is Fault.Restore or Fault.Keychain ? null : lastAuth);
+                    Auth: reason is Fault.Restore or Fault.Keychain ? null : lastAuth, Route: (e as ShareException)?.Route);
             }
         }
         finally

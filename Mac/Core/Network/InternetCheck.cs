@@ -16,16 +16,16 @@ internal interface IInternetTransport
 }
 internal sealed class DirectInternet : IInternetTransport
 {
-    private static void CheckSource(Socket socket, IPAddress expected)
+    private static void CheckSource(Socket socket, IPAddress expected, RouteTarget target)
     {
         if (socket.LocalEndPoint is not IPEndPoint point || !expected.Equals(point.Address))
-            throw new ShareException(Fault.OtherRoute);
+            throw new RouteDetails(target, RouteState.OtherSource).Failure(Fault.OtherRoute);
     }
     public async Task<IPAddress[]> LookupAsync(string host, IPAddress resolver, IPAddress source, CancellationToken token)
     {
         using var udp = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
         await udp.ConnectAsync(resolver, 53, token);
-        CheckSource(udp, source);
+        CheckSource(udp, source, RouteTarget.Dns);
         ushort id = BinaryPrimitives.ReadUInt16BigEndian(RandomNumberGenerator.GetBytes(2));
         byte[] query = DnsWire.CreateDnsQuery(host, id);
         await udp.SendAsync(query, SocketFlags.None, token);
@@ -51,7 +51,7 @@ internal sealed class DirectInternet : IInternetTransport
     {
         using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
         await socket.ConnectAsync(remote, 443, token);
-        CheckSource(socket, source);
+        CheckSource(socket, source, RouteTarget.Website);
         using var stream = new NetworkStream(socket);
         using var tls = new SslStream(stream);
         await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
@@ -113,7 +113,7 @@ internal sealed class InternetCheck(IInternetTransport transport)
             {
                 try
                 {
-                    await link.ConfirmPathAsync(server, token);
+                    await link.ConfirmPathAsync(server, token, RouteTarget.Dns);
                     using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
                     deadline.CancelAfter(TimeSpan.FromSeconds(4));
                     addresses = await transport.LookupAsync(host, server, source, deadline.Token);
@@ -129,12 +129,12 @@ internal sealed class InternetCheck(IInternetTransport transport)
             {
                 try
                 {
-                    await link.ConfirmPathAsync(address, token);
+                    await link.ConfirmPathAsync(address, token, RouteTarget.Website);
                     using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
                     deadline.CancelAfter(TimeSpan.FromSeconds(6));
                     if (!await transport.HttpsAsync(host, address, source, deadline.Token))
                         continue;
-                    await link.ConfirmPathAsync(address, token);
+                    await link.ConfirmPathAsync(address, token, RouteTarget.Website);
                     verified.Add(address);
                     break;
                 }

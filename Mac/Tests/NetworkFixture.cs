@@ -11,7 +11,7 @@ internal sealed class TestStation : IStationPlatform
     internal Station Now = Previous;
     internal List<IPAddress> Addresses = [Client];
     internal IPAddress[] Servers = [Resolver];
-    internal IPAddress Source = Client;
+    internal IPAddress? Source = Client;
     internal PathInfo? Route = new("en0", Sample.OwnerIp);
     internal IPAddress? Detour;
     internal List<string> Actions = [];
@@ -20,6 +20,7 @@ internal sealed class TestStation : IStationPlatform
     internal Func<CancellationToken, Task>? OnAuthorize;
     internal Func<Station>? ReadStation;
     internal Func<PathInfo?>? OwnerPath;
+    internal Func<IPAddress?, RouteTarget, CommandResult>? RouteCommand;
     internal int Waited, Activations, Disposals;
     internal IPAddress[] PreviousAddresses = [];
     internal int ApplyCount;
@@ -59,8 +60,10 @@ internal sealed class TestStation : IStationPlatform
     public bool SubnetInUseElsewhere(string name, IPAddress target) => Conflict;
     public IReadOnlyList<IPAddress> Assigned(string name) => Now.Is(Active.Name, Active.Ssid, Active.Bssid) ? Addresses : PreviousAddresses;
     public IPAddress? SourceTo(IPAddress ip) => ip.Equals(Sample.OwnerIp) || Route != null ? Source : null;
-    public Task<PathInfo?> RouteAsync(IPAddress? ip, CancellationToken token)
+    public Task<PathInfo?> RouteAsync(IPAddress? ip, CancellationToken token, RouteTarget target)
     {
+        if (RouteCommand != null)
+            return MacRoute.ResolveAsync(target, _ => Task.FromResult(RouteCommand(ip, target)), token);
         if (ip?.Equals(Sample.OwnerIp) == true && OwnerPath != null)
             return Task.FromResult(OwnerPath());
         if (ip != null && ip.Equals(Detour))
@@ -92,7 +95,8 @@ internal sealed class TestStation : IStationPlatform
             started = true;
             wifi.Activations++;
             wifi.OnActivate?.Invoke();
-            if (change.Kind == Adjustment.Address && wifi.Addresses.Contains(change.Address))
+            if (change.Kind == Adjustment.Address && wifi.Addresses.Contains(change.Address) ||
+                change.Kind == Adjustment.Gateway && wifi.Route != null)
                 return Task.FromResult(false);
             release = wifi.Apply(change);
             return Task.FromResult(true);

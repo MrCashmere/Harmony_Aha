@@ -29,14 +29,55 @@ internal static class TemporaryChangeTests
             }
             fake_route() {
               if [ "$2" = get ] && [ "$3" = default ]; then
-                if [ "$active" != 1 ] && [ "$mode" != existing ]; then return 1; fi
+                if [ "$active" != 1 ] && [ "$mode" != existing ]; then
+                  case "$mode" in
+                    silent) return 0 ;;
+                    denied) echo 'route: writing to routing socket: Operation not permitted' >&2; return 0 ;;
+                    nonzero) echo 'route: writing to routing socket: not in table' >&2; return 1 ;;
+                    network) echo 'route: writing to routing socket: Network is unreachable' >&2; return 0 ;;
+                    header) echo 'route: message indicates error 3: No such process' >&2; echo '   route to: default'; return 0 ;;
+                    *) echo 'route: writing to routing socket: not in table' >&2; return 0 ;;
+                  esac
+                fi
+                if [ "$mode" = vanished ]; then echo 'route: writing to routing socket: not in table' >&2; return 0; fi
                 if [ "$mode" = replaced ]; then echo 'gateway: 10.1.1.1'; else echo 'gateway: 192.168.49.1'; fi
-                echo 'interface: en0'
+                if [ "$mode" = swapped ]; then echo 'interface: utun1'; else echo 'interface: en0'; fi
+                case "$mode" in
+                  dynamic) echo 'flags: <UP,GATEWAY,DONE>' ;;
+                  modified) echo 'flags: <UP,GATEWAY,DONE,STATIC,MODIFIED>' ;;
+                  blackhole) echo 'flags: <UP,GATEWAY,DONE,STATIC,BLACKHOLE>' ;;
+                  *) echo 'flags: <UP,GATEWAY,DONE,STATIC>' ;;
+                esac
               elif [ "$2" = get ]; then
                 if [ "$mode" = elsewhere ]; then echo 'interface: en3'; else echo 'interface: en0'; fi
+                case "$mode" in
+                  blocked) echo 'flags: <UP,REJECT,DONE>' ;;
+                  truncated) ;;
+                  missinggw) echo 'flags: <UP,GATEWAY,DONE>' ;;
+                  via) echo 'flags: <UP,GATEWAY,DONE>'; echo 'gateway: 192.168.49.1' ;;
+                  *) echo 'flags: <UP,DONE,CLONING,STATIC>' ;;
+                esac
+                case "$mode" in
+                  wronggw) echo 'gateway: 10.2.1.1' ;;
+                  badlink) echo 'gateway: link#five' ;;
+                  link) echo 'gateway: link#5' ;;
+                  mac) echo 'gateway: a:ff:34:0:c:89' ;;
+                  duplicateif) echo 'interface: en0' ;;
+                esac
               else
                 echo "route $*" >&3
                 if [ "$mode" = failure ]; then return 1; fi
+                if [ "$mode" = duplicate ]; then
+                  echo 'route: writing to routing socket: File exists' >&2
+                  echo 'add net default: gateway 192.168.49.1: File exists'
+                  return 0
+                fi
+                if [ "$mode" = addError ] || { [ "$mode" = deleteError ] && [ "$2" = delete ]; }; then
+                  echo 'route: writing to routing socket: Operation not permitted' >&2
+                  echo "$2 net default: gateway $4: Operation not permitted"
+                  return 0
+                fi
+                echo "$2 net default: gateway $4"
               fi
             }
             fake_scutil() {
@@ -47,13 +88,13 @@ internal static class TemporaryChangeTests
         shell = shell.Replace("/private/tmp/" + Path.GetFileName(dir), dir)
             .Replace("/sbin/route", "fake_route").Replace("/sbin/ifconfig", "fake_ifconfig")
             .Replace("/usr/sbin/scutil", "fake_scutil");
-        if (mode == "interactive" || mode == "existing-race")
+        if (mode.StartsWith("interactive") || mode == "existing-race")
             shell = shell.Replace("/bin/sleep 1", "/bin/sleep 0.02");
         else
             shell = shell.Replace("test -d ./live", "test \"$permit\" = 1 && test -d ./live")
                 .Replace("/bin/sleep 1", "tick");
         That(!shell.Contains("/sbin/") && shell.Contains(dir));
-        return prefix + "\nmode=" + (mode == "existing-race" ? "existing" : mode) + "\n" + shell;
+        return prefix + "\nmode=" + (mode == "existing-race" ? "existing" : mode.Replace("interactive-", "")) + "\n" + shell;
     }
     private static async Task<CommandResult> Run(Adjustment kind, string mode = "normal", string? early = null)
     {
@@ -163,6 +204,75 @@ internal static class TemporaryChangeTests
                 var keys = dns.Output.Split('\n').Where(x => x.StartsWith("set ") || x.StartsWith("remove ")).ToArray();
                 That(dns.ExitCode == 0 && dns.Output.Contains("d.add ServerAddresses * 223.5.5.5"));
                 That(keys.Length == 2 && keys[0].StartsWith("set State:/Network/Service/CommShare-") && keys[1] == "remove " + keys[0][4..]);
+            }
+        });
+        Case("Route / two-phase gateway approval, late default, unreadable peer and a takeover after add", async () =>
+        {
+            foreach (string mode in new[] { "normal", "existing", "duplicate", "denied", "elsewhere", "swapped" })
+            {
+                var wifi = new TestStation();
+                if (mode == "swapped")
+                    wifi.Route = new("utun1", null);
+                var change = new Change(Adjustment.Gateway, "en0", Client, Sample.OwnerIp, []);
+                string? marker = null, trace = null;
+                async Task<CommandResult> Launch(string dir, string shell, CancellationToken token)
+                {
+                    marker = dir;
+                    var result = await MacTool.RunAsync("/bin/sh", ["-s"], token,
+                        Sandbox(dir, shell, "interactive-" + mode), 6);
+                    trace = result.Output;
+                    return new(0, result.ExitCode switch
+                    {
+                        0 => "released", 24 => "existing", 25 => "peer-unconfirmed", 30 => "route-unreadable", _ => "failed"
+                    });
+                }
+                await using (var lease = await TemporaryChange.BeginAsync(wifi, "en0", change, TempRoot, Launch, default))
+                {
+                    That(lease.Alive && trace == null && Directory.Exists(Path.Combine(marker!, "starting")));
+                    if (mode is "denied" or "elsewhere" or "swapped")
+                    {
+                        var e = await RejectAsync<ShareException>(() => lease.ActivateAsync(change, default));
+                        That(e.Fault == (mode == "swapped" ? Fault.OtherRoute : Fault.RouteUnreadable));
+                        That(e.Route?.Target == (mode == "elsewhere" ? RouteTarget.Phone : RouteTarget.Default));
+                    }
+                    else
+                        That(await lease.ActivateAsync(change, default) == (mode == "normal"));
+                }
+                That(!Directory.Exists(marker) && trace != null);
+                That(trace == (mode switch
+                {
+                    "normal" => "route -n add default 192.168.49.1\nroute -n delete default 192.168.49.1\n",
+                    "swapped" or "duplicate" => "route -n add default 192.168.49.1\n",
+                    _ => ""
+                }));
+            }
+        });
+        Case("Route / Darwin zero-exit missing default allows an acknowledged add and exact undo", async () =>
+        {
+            foreach (string mode in new[] { "normal", "nonzero", "network", "header", "link", "mac", "via" })
+            {
+                var result = await Run(Adjustment.Gateway, mode);
+                That(result.ExitCode == 0 && result.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries).SequenceEqual(new[]{
+                    "route -n add default 192.168.49.1", "route -n delete default 192.168.49.1" }));
+            }
+        });
+        Case("Route / unreadable, denied or conflicting lookups never authorize a gateway", async () =>
+        {
+            foreach (string mode in new[] { "silent", "denied", "blocked", "elsewhere", "wronggw", "existing",
+                         "badlink", "missinggw", "duplicateif", "truncated" })
+            {
+                var result = await Run(Adjustment.Gateway, mode);
+                That(result.ExitCode is 24 or 25 or 30 && result.Output.Length == 0);
+            }
+        });
+        Case("Route / zero-exit write failures, concurrent DHCP and replaced entries retain ownership", async () =>
+        {
+            foreach (var (mode, status) in new[] { ("duplicate", 24), ("addError", 26), ("vanished", 0),
+                         ("dynamic", 0), ("modified", 0), ("blackhole", 0), ("replaced", 0), ("swapped", 0), ("deleteError", 33) })
+            {
+                var result = await Run(Adjustment.Gateway, mode);
+                That(result.ExitCode == status && result.Output.StartsWith("route -n add default"));
+                That(result.Output.Contains("delete") == (mode == "deleteError"));
             }
         });
         Case("Rollback / existing, failed and replaced routes or aliases remain untouched", async () =>

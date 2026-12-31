@@ -11,7 +11,7 @@
 
 The Mac client targets the Mate 90 Pro Max running HarmonyOS 7. It supports Bluetooth pairing, joining a temporary phone-hosted Wi-Fi group, mobile data authorization, connectivity checks, Wi-Fi restoration and menu bar controls. The arm64 build and offline tests ran on Linux. Compatibility with the actual devices still needs verification.
 
-**Mac 1.0.4** adds an option to approve a temporary address before the phone starts waiting. If you saw `LinkLost` right after the macOS password prompt, keep the pairing and choose **开始共享 → 先授权再连接**. The regular connection path requests access only when needed.
+**Mac 1.0.5** fixes a case where a missing route before static address setup appeared as `OtherRoute`. The client now checks the route again after assigning the address and reports a tunnel only when it sees a tunnel interface. Quit the old version and replace the app to keep your existing pairing. If the connection dropped during the password prompt, choose **开始共享 → 先授权再连接**.
 
 ## Windows version
 

@@ -28,7 +28,7 @@ internal enum Fault
     Scan, NetworkMissing, NetworkMismatch, Associate, LinkLost, GroupClosed, NetworkChanged,
     WifiUnconfirmed, WifiDetached, HelperExited, AddressLost, DhcpTimeout, AdminTimeout, AddressConflict,
     AdminDenied, AddressSetup, TcpUnreachable, LinkAuthentication, DataChannel, MobileDeclined,
-    MobileTimeout, MobileConfiguration, RouteDenied, OtherRoute, RouteSetup, Dns, Https,
+    MobileTimeout, MobileConfiguration, RouteDenied, OtherRoute, RouteUnreadable, RouteBlocked, RouteMissing, RouteSetup, Dns, Https,
     Restore, AutomaticSuspended
 }
 
@@ -44,12 +44,31 @@ internal readonly record struct AuthDetails(AuthLink Link, AuthStep Step, int? P
     int? SoftBusVersion = null, bool? CertificateRequested = null, bool? SupportsCompression = null,
     bool? NodeCompressed = null);
 
-internal sealed class ShareException(Fault fault, int? peerCode = null, Exception? inner = null, int? nativeStatus = null)
+[JsonConverter(typeof(JsonStringEnumConverter<RouteTarget>))]
+internal enum RouteTarget { Default, Internet, Phone, Dns, Website }
+
+[JsonConverter(typeof(JsonStringEnumConverter<RouteState>))]
+internal enum RouteState
+{
+    Missing, Direct, ViaPhone, Tunnel, OtherInterface, OtherGateway, OtherSource,
+    Blocked, Denied, Timeout, NoInterface, Unreadable
+}
+
+// Only expose what was being checked and the outcome. Never export command
+// lines, stdout, stderr, IP addresses, interface names or route table contents.
+internal readonly record struct RouteDetails(RouteTarget Target, RouteState State)
+{
+    internal ShareException Failure(Fault fault) => new(fault, route: this);
+}
+
+internal sealed class ShareException(Fault fault, int? peerCode = null, Exception? inner = null, int? nativeStatus = null,
+    RouteDetails? route = null)
     : Exception(fault.ToString(), inner)
 {
     internal Fault Fault { get; } = fault;
     internal int? PeerCode { get; } = peerCode;
     internal int? NativeStatus { get; } = nativeStatus;
+    internal RouteDetails? Route { get; } = route;
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<AddressSource>))]
@@ -60,7 +79,8 @@ internal readonly record struct AddressDetails(bool DhcpRequested, bool HasPropo
     long ElapsedMs, AddressSource? Source = null);
 
 internal readonly record struct ProgressInfo(Phase Phase, Fault Fault = Fault.None, int? PeerCode = null,
-    bool CanUsePhoneDns = false, int? NativeStatus = null, AuthDetails? Auth = null, AddressDetails? Address = null)
+    bool CanUsePhoneDns = false, int? NativeStatus = null, AuthDetails? Auth = null, AddressDetails? Address = null,
+    RouteDetails? Route = null)
 {
     internal string? NativeCode => NativeStatus is int status ? $"0x{status:X8}" : null;
 }

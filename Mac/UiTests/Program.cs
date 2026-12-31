@@ -26,6 +26,7 @@ internal sealed class OfflineClient : IMobileClient
     internal bool Refuse, Idle, Drop, SuggestDns, ChangedDns, GroupEnds;
     internal TaskCompletionSource? ApprovalGate;
     internal int EarlyRequests;
+    internal RouteDetails? RouteProblem;
     private TaskCompletionSource? check;
     public Task RecoverAsync(CancellationToken token) => Task.CompletedTask;
     public SavedPhone? Saved() => Profile;
@@ -87,6 +88,11 @@ internal sealed class OfflineClient : IMobileClient
     public async Task ConnectAsync(bool automatic, IFeedback ui, CancellationToken token, bool authorizeAhead = false)
     {
         Shares++;
+        if (RouteProblem is { Target: RouteTarget.Internet } preflight)
+        {
+            await Task.Delay(70, token);
+            throw preflight.Failure(Fault.OtherRoute);
+        }
         if (authorizeAhead)
         {
             if (automatic)
@@ -107,6 +113,11 @@ internal sealed class OfflineClient : IMobileClient
             ui.Report(new(Phase.Joining));
             var address = new AddressDetails(false, true, authorizeAhead, 30);
             ui.Report(new(Phase.Addressing, Address: address));
+            if (RouteProblem is { State: RouteState.NoInterface } problem)
+            {
+                await Task.Delay(70, token);
+                throw problem.Failure(Fault.RouteUnreadable);
+            }
             if (GroupEnds)
             {
                 ui.Report(new(Phase.AuthorizeAddress, Address: address));
@@ -114,8 +125,13 @@ internal sealed class OfflineClient : IMobileClient
                 throw new ShareException(Fault.GroupClosed);
             }
             if (authorizeAhead)
-                ui.Report(new(Phase.ApplyAddress, Address: address));
+                ui.Report(new(Phase.ApplyAddress, Address: address, Route: new(RouteTarget.Phone, RouteState.Missing)));
             ui.Report(new(Phase.ConfirmAddress, Address: address with { Source = authorizeAhead ? AddressSource.Temporary : AddressSource.Proposed }));
+            if (RouteProblem is { State: RouteState.Missing } missing)
+            {
+                await Task.Delay(70, token);
+                throw missing.Failure(Fault.RouteMissing);
+            }
             ui.Report(new(Phase.RequestMobile));
             if (Drop)
                 throw new ShareException(Fault.LinkLost);
@@ -261,7 +277,7 @@ internal static class Program
         using (var report = System.Text.Json.JsonDocument.Parse(model.Diagnostics()))
         {
             var root = report.RootElement;
-            Expect(root.GetProperty("format").GetInt32() == 4 && root.GetProperty("selectedSystemPaired").GetBoolean() &&
+            Expect(root.GetProperty("format").GetInt32() == 5 && root.GetProperty("selectedSystemPaired").GetBoolean() &&
                 !root.GetProperty("paired").GetBoolean());
             Expect(root.GetProperty("events").EnumerateArray().Last().GetProperty("NativeCode").GetString() == "0xE00002BC");
         }
@@ -460,6 +476,44 @@ internal static class Program
             Expect(details.GetProperty("Preauthorized").GetBoolean() && details.GetProperty("Source").GetString() == "Temporary");
             Expect(details.EnumerateObject().Count() == 5 && !model.Diagnostics().Contains("192.168.") && !model.Diagnostics().Contains("HUAWEI"));
         }
+        foreach (var target in Enum.GetValues<RouteTarget>())
+        {
+            foreach (var state in Enum.GetValues<RouteState>())
+            {
+                var progress = new ProgressInfo(Phase.Failed, Fault.AddressConflict, Route: new(target, state));
+                Expect(Words.Failure(progress).Contains("VPN") == (state == RouteState.Tunnel));
+            }
+        }
+        Expect(!Words.Error(Fault.AddressConflict, null).Contains("VPN"));
+        foreach (var (target, state, last, fault, screen) in new[] {
+            (RouteTarget.Phone, RouteState.NoInterface, Phase.Addressing, Fault.RouteUnreadable, "28-route-unknown"),
+            (RouteTarget.Internet, RouteState.Tunnel, Phase.Preflight, Fault.OtherRoute, "29-route-tunnel"),
+            (RouteTarget.Phone, RouteState.Missing, Phase.ConfirmAddress, Fault.RouteMissing, "30-route-missing") })
+        {
+            client.RouteProblem = new(target, state);
+            await Click(state == RouteState.NoInterface ? "connect" : "retry");
+            await Click("confirm-early");
+            await model.Current;
+            Expect(model.LastStep == last && model.State.Route == client.RouteProblem);
+            Expect(model.State.Fault == fault);
+            Expect(Words.Failure(model.State).Contains("VPN") == (state == RouteState.Tunnel));
+            await Capture(screen);
+            ExpectInWindow("retry");
+            using var json = System.Text.Json.JsonDocument.Parse(model.Diagnostics());
+            var events = json.RootElement.GetProperty("events").EnumerateArray().ToArray();
+            var route = events.Last().GetProperty("Route");
+            Expect(route.GetProperty("Target").GetString() == target.ToString() && route.GetProperty("State").GetString() == state.ToString());
+            Expect(route.EnumerateObject().Count() == 2 && !model.Diagnostics().Contains("utun"));
+            if (state == RouteState.Missing)
+            {
+                var apply = events.Last(e => e.GetProperty("Phase").GetString() == "ApplyAddress");
+                Expect(apply.GetProperty("Address").GetProperty("Preauthorized").GetBoolean());
+                Expect(apply.GetProperty("Route").GetProperty("State").GetString() == "Missing");
+            }
+        }
+        await Click("journal");
+        await Capture("31-route-journal");
+        ExpectInWindow("export");
         window.Close();
     }
     [STAThread]
