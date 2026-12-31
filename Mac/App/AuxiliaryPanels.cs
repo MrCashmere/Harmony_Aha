@@ -117,7 +117,7 @@ internal sealed partial class MainWindow
             Description("1", "准备手机", "在手机设置中启用通信共享、WLAN、蓝牙及移动数据。关闭个人热点和占用直连的投屏任务。"),
             Description("2", "确认配对", "在 Mac 上搜索手机，或点“系统已配对设备”跳过搜索。选中手机后，仍需在手机确认并输入六位应用配对码。"),
             Description("3", "开始共享", "首次使用时允许蓝牙、定位、本地网络和入站连接。连接手机后，Mac 会暂时离开原 Wi‑Fi。"),
-            Description("4", "等待手机回连超时", "保持手机解锁，确认通信共享已开启。可在连接前开启“用蓝牙发起共享”，再选“先授权再连接”。若仍超时，请在连接停止后导出诊断。"),
+            Description("4", "等待手机回连超时", "保持手机解锁。超时后会只读检查系统防火墙设置。若提示可改用蓝牙发起，选“先授权再连接”。仍超时请在停止后导出诊断。"),
             Description("5", "停止与恢复", "从主窗口或菜单栏停止共享。程序会尝试恢复之前的网络，并保留你手动切换的新网络。"))));
         content.Children.Add(Card(Stack(6, Text("支持范围", 15, Ink, true),
             Text("适用于 Apple Silicon 和 macOS 15 或更新版本。需要手机允许普通 Wi‑Fi 客户端加入临时直连网络。系统版本与机型会影响兼容性。", 13, Muted),
@@ -151,7 +151,7 @@ internal sealed partial class MainWindow
         if (log.Children.Count == 0)
             log.Children.Add(Text("还没有操作记录。", 14, Muted));
         content.Children.Add(Card(new ScrollViewer { Content = log, MaxHeight = 266, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled }));
-        content.Children.Add(Text("诊断包含连接步骤、耗时、通道类型、路由检查结果和错误编号。不会导出设备名、地址、端口、网络名称、配对码或密钥。", 13, Muted));
+        content.Children.Add(Text("诊断包含步骤、耗时、通道、直连、路由与防火墙检查结果和错误编号。不会导出设备名、地址、端口、网络名称、配对码或密钥。", 13, Muted));
     }
     private async Task ExportAsync()
     {

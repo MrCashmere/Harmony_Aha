@@ -41,6 +41,18 @@ internal static class Integration
         Case("Isolated / truncated initial data stops promptly and restores without a false clean close", () => RunIsolated("partial-initial"));
         Case("Isolated / BR query returns the negotiated interface before phone reuse", () => RunIsolated("query-br"));
         Case("Isolated / Wi-Fi query returns the negotiated interface before phone reuse", () => RunIsolated("query-wifi"));
+        Case("Isolated / silent Bluetooth reset then the group owner confirms over BR on demand", () => RunIsolated("open-br-owner-br"));
+        Case("Isolated / silent Bluetooth reset then the group owner confirms over Wi-Fi", () => RunIsolated("open-br-owner-wifi"));
+        Case("Isolated / silent TCP close then the group owner confirms over BR", () => RunIsolated("owner-br"));
+        Case("Isolated / silent TCP close then the group owner confirms over Wi-Fi", () => RunIsolated("owner-wifi"));
+        Case("Isolated / group owner missing its optional interface response still needs the authenticated endpoint", () => RunIsolated("owner-silent"));
+        Case("Isolated / late group owner response cannot stand in for a listener response", () => RunIsolated("owner-late"));
+        Case("Isolated / a config notification and missing group IP cannot replace the authenticated address", () => RunIsolated("owner-no-address"));
+        Case("Isolated / changed group owner IP stops before advertising the callback port", () => RunIsolated("owner-other-address"));
+        Case("Isolated / changed group owner MAC stops before advertising the callback port", () => RunIsolated("owner-other-mac"));
+        Case("Isolated / late owner mismatch interrupts the initial TCP read", () => RunIsolated("owner-late-wrong"));
+        Case("Isolated / late owner mismatch interrupts the initial Bluetooth read", () => RunIsolated("open-br-owner-late-wrong"));
+        Case("Isolated / cancellation during the group owner check does not open a session", () => RunIsolated("owner-cancel"));
         Case("Isolated / MobileClient early approval before BR, static alias and teardown", () => RunIsolated("early"));
         Case("Isolated / MobileClient password prompt completes after DHCP, without an alias", () => RunIsolated("late"));
         Case("Isolated / BR retains the authenticated group and obtains its listener despite MAC rotation", () => RunIsolated("darwin-br"));
@@ -118,8 +130,8 @@ internal static class Integration
             10000 + approvalDelayMs + callback.DelayMs + 1000 * (callback.Silence?.Seconds ?? 0)));
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
         var adapter = new LocalRadio(radio);
-        bool early = bluetoothStart || mode is "early" or "darwin-early" or "ledger-reuse" or "silent-close", late = mode == "late";
-        bool darwin = bluetoothStart || mode is "darwin" or "darwin-early" or "darwin-br" or "silent-close" || callback.SelectFromLedger || callback.Query;
+        bool early = bluetoothStart && mode != "open-br-owner-br" || mode is "early" or "darwin-early" or "ledger-reuse" or "silent-close", late = mode == "late";
+        bool darwin = bluetoothStart || mode is "darwin" or "darwin-early" or "darwin-br" or "silent-close" || callback.SelectFromLedger || callback.Query || callback.OwnerReturn;
         var wifi = darwin ? RouteTests.StaticPhone() : new TestStation { Addresses = early || late ? [] : [Client] };
         var permission = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var prompt = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -139,6 +151,7 @@ internal static class Integration
         using var listener = new TcpListener(Sample.OwnerIp, 0);
         listener.Start(1);
         int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        callback.AuthPort = port;
         List<int> controls = [];
         radio.Sent = frame =>
         {
@@ -187,7 +200,13 @@ internal static class Integration
                 SoftBusSessionCipher.Encrypt(paired.Key, paired.Sequence, json), controls.Count * 2 + 1)));
         };
         var phone = PhoneAsync(p2p, listener, Client, Sample.OwnerIp, log, stop, timeout.Token, callback);
-        var client = new MobileClient(registry, adapter, new PairedProtocol(), wifi, new(net), 501);
+        int lookups = 0;
+        var client = new MobileClient(registry, adapter, new PairedProtocol(), wifi, new(net), 501, readInboundPolicy: ct =>
+        {
+            ct.ThrowIfCancellationRequested();
+            That(++lookups == 1 && radio.Disposed && wifi.Now == Previous && wifi.Disposals == wifi.ApplyCount);
+            return Task.FromResult(InboundPolicy.Unknown);
+        });
         var app = client.ConnectAsync(false, log, stop.Token, authorizeAhead: early, bluetoothStart: bluetoothStart);
         try
         {
@@ -228,6 +247,7 @@ internal static class Integration
                     That(detailsAtEnd.ElapsedMs >= expiry.Seconds * 1000 - 100 && detailsAtEnd.ElapsedMs < expiry.Seconds * 1000 + 9000);
                     if (expiry.Step == ChannelStep.Signal)
                     {
+                        That(detailsAtEnd.Firewall == InboundPolicy.Unknown);
                         That(detailsAtEnd.InitialClosed == (callback.Close || callback.Initial?.Closes == true) &&
                             detailsAtEnd.Signal == ChannelPath.None);
                         That(detailsAtEnd.InitialAccepted == (mode == "no-return-close"));
@@ -237,7 +257,8 @@ internal static class Integration
                         {
                             var start = log.Events.First(x => x.Channel?.Step == ChannelStep.Signal).Channel!.Value;
                             var close = log.Events.First(x => x.Channel?.InitialClosed == true).Channel!.Value;
-                            That(close.ElapsedMs - start.ElapsedMs is >= 600 and < 2200);
+                            That(close.ElapsedMs - start.ElapsedMs >= (bluetoothStart ? 450 : 600) &&
+                                close.ElapsedMs - start.ElapsedMs < 2200);
                             That(detailsAtEnd.Initial == (bluetoothStart ? ChannelPath.Bluetooth : ChannelPath.Wifi));
                             That(detailsAtEnd is { Reuse: ChannelPath.None, Endpoint: ChannelPath.None,
                                 User: ChannelPath.None, BluetoothInner: false, Refusal: null });
@@ -253,6 +274,10 @@ internal static class Integration
                         That(!detailsAtEnd.ConfigurationReceived && detailsAtEnd.User == ChannelPath.Wifi);
                     Console.WriteLine($"Observed {error.Fault} at {detailsAtEnd.Step} after {detailsAtEnd.ElapsedMs} ms");
                 }
+                else if (callback.LateMismatch)
+                    That(error is { Fault: Fault.GroupChanged, Channel: { Step: ChannelStep.InitialReply, Owner: OwnerCheck.Changed } });
+                else if (callback.OwnerChanged)
+                    That(error is { Fault: Fault.GroupChanged, Channel: { Step: ChannelStep.Endpoint, Owner: OwnerCheck.Changed } });
                 else if (mode == "open-br-refuse")
                     That(error is { Fault: Fault.MobileDeclined, PeerCode: 23, Channel: { Step: ChannelStep.InitialReply,
                         Initial: ChannelPath.Bluetooth, Refusal: RefusalSource.BluetoothOpen } });
@@ -289,11 +314,20 @@ internal static class Integration
             }
             else
                 await RejectAsync<OperationCanceledException>(() => app);
+            That(lookups == (callback.Silence?.Fault == Fault.SignalTimeout ? 1 : 0));
             That(controls.SequenceEqual(new[] { 30, 8, 5 }) && radio.Disposed && radio.Pending == 0 && adapter.Opens == 1);
             That(wifi.Now == Previous && vault.Data.Count == 1 && vault.Data[Slot.Profile].SequenceEqual(original));
             That(p2p.LinkHandshake.GetProperty("KEY_IP").GetString() == Client.ToString());
             That(p2p.LinkHandshake.GetProperty("KEY_GC_IP").GetString() == Client.ToString());
             That(p2p.LinkHandshake.GetProperty("KEY_MAC").GetString() == Local);
+            if (callback.OwnerChanged || callback.OwnerCancelled)
+            {
+                var finalStep = callback.LateMismatch ? ChannelStep.InitialReply : ChannelStep.Endpoint;
+                That(!log.Events.Any(e => e.Channel?.Step > finalStep ||
+                    e.Phase is Phase.RequestMobile or Phase.ConfigureRoute or Phase.Online));
+                That(net.Sites.Count == 0 && wifi.Disposals == wifi.ApplyCount);
+                return;
+            }
             if (callback.Initial is { } initial)
             {
                 That(initial.Opens == 1);
@@ -314,6 +348,8 @@ internal static class Integration
             That(details is { Step: ChannelStep.Route, MobileReady: true, ConfigurationReceived: true });
             That(details?.BluetoothAdvertised == radio.LocalBluetoothAddress.HasValue);
             That(details?.BluetoothInner == (mode == "open-br-inner"));
+            That(details?.WifiMacChanged == (Active.Mac != Previous.Mac));
+            That(details?.Owner == callback.ExpectedOwner);
             if (mode == "open-br-redacted")
                 That(!paired.ClientNode.TryGetProperty("BT_MAC", out _) && !p2p.ClientNode.TryGetProperty("BT_MAC", out _));
             That(details?.User == (data == null ? ChannelPath.Wifi : ChannelPath.Bluetooth));
@@ -328,10 +364,17 @@ internal static class Integration
             if (callback.Bluetooth || callback.Wifi)
             {
                 var path = callback.Bluetooth ? ChannelPath.Bluetooth : ChannelPath.Wifi;
-                That(details?.Reuse == (callback.TwoUses ? ChannelPath.Both : path) && details?.Endpoint == path);
+                That(details?.Endpoint == path);
+                if (callback.OwnerReturn)
+                {
+                    That(details is { Reuse: ChannelPath.None, GroupMismatch: true, InitialDataReceived: false } &&
+                        details.Value.GroupRequest == path);
+                }
+                else
+                    That(details?.Reuse == (callback.TwoUses ? ChannelPath.Both : path));
             }
             if (callback.Close || callback.DelayMs > 0)
-                That(details?.InitialAccepted == !callback.SelectFromLedger && details?.InitialClosed == callback.Close);
+                That(details?.InitialAccepted == !(callback.SelectFromLedger || callback.OwnerReturn) && details?.InitialClosed == callback.Close);
             if (callback.SelectFromLedger)
             {
                 That(details is { Incoming: IncomingOpen.Tcp, Endpoint: ChannelPath.None, Reuse: ChannelPath.None, InitialDataReceived: false });
@@ -478,7 +521,25 @@ internal static class Integration
         service.Start(1);
         int remotePort = ((IPEndPoint)service.LocalEndpoint).Port;
         var early = callback?.Early == true ? await callback.NegotiateAsync(p, stream, remotePort, token) : null;
+        if (callback != null)
+        {
+            var owner = SoftBusFrames.DecodeAuthentication((await P2pTcpAuthenticationServer.ReadAsync(stream, token)).Payload);
+            That(owner.Module == 15 && owner.Flag == 0 && owner.DataType == WifiDirectNegotiation.ConnectionDataType);
+            var query = SyntheticPeer.Read(SoftBusSessionCipher.Decrypt(p.Key, p.Sequence, owner.Payload));
+            That(query.GetProperty("KEY_COMMAND_TYPE").GetInt32() == 30 && query.GetProperty("KEY_INTERFACE_NAME").ValueEquals("p2p0"));
+            if (callback.OwnerCancelled)
+                stop.Cancel();
+            else if (!callback.OwnerSilent)
+                await callback.OwnerReplyAsync(p, stream, token);
+            if (callback.OwnerCancelled || callback.OwnerChanged && !callback.LateMismatch)
+            {
+                That(await stream.ReadAsync(new byte[1], token) == 0 && !service.Pending());
+                return;
+            }
+        }
         var incoming = await P2pTcpAuthenticationServer.ReadAsync(stream, token);
+        if (callback?.OwnerLate == true)
+            await callback.OwnerReplyAsync(p, stream, token);
         var inner = SoftBusFrames.DecodeAuthentication(incoming.Payload);
         That(inner.Module == 16 && inner.Flag == 0);
         var endpoint = TcpDirectProtocol.ParseEndpointRequest(SoftBusSessionCipher.Decrypt(p.Key, p.Sequence, inner.Payload), host, peer);
@@ -502,6 +563,12 @@ internal static class Integration
             That(!service.Pending());
             if (!proceed)
             {
+                if (callback.LateMismatch)
+                {
+                    await callback.OwnerReplyAsync(p, stream, token);
+                    That(await stream.ReadAsync(new byte[1], token).AsTask().WaitAsync(TimeSpan.FromSeconds(3)) == 0);
+                    return;
+                }
                 if (!callback.CancelCallback)
                     That(await stream.ReadAsync(new byte[1], token) == 0);
                 That(!service.Pending());
@@ -519,6 +586,8 @@ internal static class Integration
                     await Task.Delay(5, token);
                 }
             }
+            if (callback.OwnerReturn)
+                That(await callback.NegotiateAsync(p, stream, remotePort, token) == endpoint);
         }
         else
         {
@@ -527,6 +596,12 @@ internal static class Integration
             var opened = TcpDirectProtocol.ParseIncomingOpen(opening, p.Key, p.Sequence, P2pAuthRole.Server,
                 p.Client.Identity.SoftBusUuid, new HashSet<string> { SessionProbe.AutoSession });
             initial = new DirectByteSession(firstStream, opened);
+            if (callback?.LateMismatch == true)
+            {
+                await callback.OwnerReplyAsync(p, stream, token);
+                That(await firstStream.ReadAsync(new byte[1], token).AsTask().WaitAsync(TimeSpan.FromSeconds(3)) == 0);
+                return;
+            }
             if (callback?.Silence?.Step == ChannelStep.InitialReply)
             {
                 That(await firstStream.ReadAsync(new byte[1], token) == 0);

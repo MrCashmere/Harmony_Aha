@@ -50,11 +50,51 @@ internal static class GroupCodec
     }
     internal static Offer ReadOffer(JsonElement e, string peer, string local)
     {
-        string Text(string name) => e.GetProperty(name).GetString() ?? throw new InvalidDataException();
         if (e.GetProperty("KEY_COMMAND_TYPE").GetInt32() != 9)
             throw new ShareException(Fault.GroupInvalid);
         if (e.TryGetProperty("KEY_RESULT", out var result) && result.GetInt32() != 0)
             throw new ShareException(Fault.GroupRejected, result.GetInt32());
+        return ReadGroupInfo(e, peer, local);
+    }
+
+    // P2pV1Processor::SendConnectRequestAsGo, followed by the already-GC
+    // branch of ProcessConnectRequestAsGc. No new association, address,
+    // authentication or initial application is started by a return request.
+    internal static bool MatchesGroup(JsonElement request, Offer offer, string local, IPAddress address)
+    {
+        try
+        {
+            if (request.GetProperty("KEY_COMMAND_TYPE").GetInt32() != OwnedP2pLinkLease.Connect ||
+                request.GetProperty("KEY_VERSION").GetInt32() != 2 ||
+                request.GetProperty("KEY_ROLE").GetInt32() != 2 ||
+                request.GetProperty("KEY_EXPECTED_ROLE").GetInt32() != 2 ||
+                request.TryGetProperty("KEY_RESULT", out _) ||
+                request.TryGetProperty("KEY_BRIDGE_SUPPORTED", out var bridge) && bridge.ValueKind != JsonValueKind.False ||
+                request.TryGetProperty("KEY_IP", out var ip) && !ip.ValueEquals(offer.OwnerIp.ToString()))
+                return false;
+            var claim = ReadGroupInfo(request, offer.OwnerMac, local);
+            if (!WifiFacts.Same(offer.Bssid, claim.Bssid) || claim.Ssid != offer.Ssid ||
+                claim.Password != offer.Password || claim.Frequency != offer.Frequency ||
+                !claim.OwnerIp.Equals(offer.OwnerIp) || claim.AuthPort != offer.AuthPort ||
+                !WifiFacts.PrivateHost(address) || !WifiFacts.SameSubnet(address, offer.OwnerIp) ||
+                address.Equals(offer.OwnerIp))
+                return false;
+            // DHCP may have given us an address different from the proposal.
+            // Never apply a new proposal while the authenticated link is up.
+            return offer.Dhcp
+                ? claim.ClientIp == null || claim.ClientIp.Equals(address) || claim.ClientIp.Equals(offer.ClientIp)
+                : !claim.Dhcp && address.Equals(offer.ClientIp) && address.Equals(claim.ClientIp);
+        }
+        catch (Exception e) when (e is ShareException or InvalidDataException or KeyNotFoundException or
+            FormatException or InvalidOperationException or JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static Offer ReadGroupInfo(JsonElement e, string peer, string local)
+    {
+        string Text(string name) => e.GetProperty(name).GetString() ?? throw new InvalidDataException();
         if (e.GetProperty("KEY_CONTENT_TYPE").GetInt32() != 1 || !WifiFacts.ValidMac(peer) || !WifiFacts.ValidMac(local) ||
             WifiFacts.Same(peer, local) || !WifiFacts.Same(Text("KEY_MAC"), peer) ||
             !WifiFacts.Same(Text("KEY_GO_MAC"), peer) || !WifiFacts.Same(Text("KEY_GC_MAC"), local))
@@ -98,7 +138,7 @@ internal sealed class PhoneGroup(AuthenticatedSessionContext context, IFeedback 
         }
         finally { CryptographicOperations.ZeroMemory(json); }
     }
-    private Task Query(CancellationToken token) => Send("{\"KEY_COMMAND_TYPE\":30,\"KEY_INTERFACE_NAME\":\"p2p0\"}"u8.ToArray(), token);
+    private Task Query(CancellationToken token) => Send(WifiDirectNegotiation.InterfaceRequest.ToArray(), token);
     internal async Task RunAsync(string localMac, int frequency, Func<Offer, BrSessionInbox, CancellationToken, Task> runStation,
         CancellationToken token, int queryLimitMs = 10000, int offerLimitMs = 30000, int repeatMs = 3000)
     {
@@ -210,6 +250,12 @@ internal sealed class PhoneGroup(AuthenticatedSessionContext context, IFeedback 
                     {
                         var offer = GroupCodec.ReadOffer(root, peer!, localMac);
                         station = runStation(offer, inbox, life.Token);
+                    }
+                    else if (command == OwnedP2pLinkLease.Connect && station != null)
+                    {
+                        await Callbacks.AwaitListenerAsync(station, life.Token);
+                        if (Callbacks.ConfirmGroup(root) is { } result)
+                            await Send(result, life.Token);
                     }
                     else if (command == OwnedP2pLinkLease.InterfaceQuery && station != null)
                     {

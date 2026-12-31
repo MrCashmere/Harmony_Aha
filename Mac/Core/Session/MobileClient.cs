@@ -100,7 +100,8 @@ internal interface IMobileClient
     void Recheck(bool phoneDns = false);
 }
 internal sealed class MobileClient(Registry registry, IRadio radio, ITrustProtocol protocol,
-    IStationPlatform platform, InternetCheck check, int uid, int settleMs = 1300) : IMobileClient
+    IStationPlatform platform, InternetCheck check, int uid, int settleMs = 1300,
+    Func<CancellationToken, Task<InboundPolicy>>? readInboundPolicy = null) : IMobileClient
 {
     private readonly StationManager stations = new(platform, registry);
     private CellularSession? live;
@@ -161,6 +162,22 @@ internal sealed class MobileClient(Registry registry, IRadio radio, ITrustProtoc
         catch (Exception e) when (e is not OperationCanceledException) { return false; }
     }
     public async Task ConnectAsync(bool automatic, IFeedback ui, CancellationToken token, bool authorizeAhead = false, bool bluetoothStart = false)
+    {
+        try
+        {
+            await ConnectCoreAsync(automatic, ui, token, authorizeAhead, bluetoothStart);
+        }
+        catch (ShareException error) when (error.Fault == Fault.SignalTimeout &&
+            error.Channel is { Incoming: IncomingOpen.None } channel)
+        {
+            // Finish network restoration and release the radio, authorization
+            // and pairing material before starting the optional lookup.
+            var policy = await (readInboundPolicy ?? MacInboundPolicy.CurrentAsync)(token);
+            throw new ShareException(error.Fault, channel: channel with { Firewall = policy });
+        }
+    }
+
+    private async Task ConnectCoreAsync(bool automatic, IFeedback ui, CancellationToken token, bool authorizeAhead, bool bluetoothStart)
     {
         using var profile = registry.ReadProfile() ?? throw new ShareException(Fault.BadProfile);
         ui.Report(new(Phase.Preflight));

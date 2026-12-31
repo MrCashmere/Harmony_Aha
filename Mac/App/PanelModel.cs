@@ -81,7 +81,7 @@ internal sealed class PanelModel(IMobileClient client)
     internal bool Live => Running == Operation.Share && State.Phase is Phase.Online or Phase.LinkOnly;
     internal string Diagnostics() => JsonSerializer.Serialize(new
     {
-        format = 9,
+        format = 10,
         client = ClientName,
         system = Environment.OSVersion.Version.ToString(),
         cpu = RuntimeInformation.ProcessArchitecture.ToString(),
@@ -385,6 +385,8 @@ internal sealed class PanelModel(IMobileClient client)
                 Fault.RadioOpen or Fault.RadioLink or Fault.RadioLinkTimeout or Fault.Service or
                     Fault.ServiceTimeout or Fault.ChannelTimeout or Fault.RadioBusy => "bluetooth",
                 Fault.RadioLost => "bluetooth-lost",
+                Fault.GroupChanged => "group-unavailable",
+                Fault.SignalTimeout when end.Channel?.Firewall is InboundPolicy.BlockAll or InboundPolicy.AppBlocked => "firewall",
                 Fault.LinkLost or Fault.GroupClosed or Fault.WifiDetached or Fault.AddressLost => "wifi-direct-lost",
                 Fault.GroupTimeout => "interface-timeout",
                 Fault.NetworkMissing => "phone-join",

@@ -77,6 +77,18 @@ internal static class GroupTests
         using var json = GroupCodec.Parse(JsonSerializer.SerializeToUtf8Bytes(packet));
         return GroupCodec.ReadOffer(json.RootElement, Peer, Local);
     }
+
+    internal static JsonObject OwnerRequest()
+    {
+        var request = Make();
+        request["KEY_COMMAND_TYPE"] = 8;
+        request["KEY_VERSION"] = 2;
+        request["KEY_ROLE"] = 2;
+        request["KEY_EXPECTED_ROLE"] = 2;
+        request["KEY_BRIDGE_SUPPORTED"] = false;
+        request["KEY_SELF_WIFI_CONFIG"] = "";
+        return request;
+    }
     private static (PhoneGroup, TestRadio, List<int>) Setup(Observer observer, Func<int, object?> answer, Action<Action<object>>? receive = null)
     {
         var radio = new TestRadio();

@@ -155,7 +155,8 @@ internal sealed class LinkSession(int uid, CellularSession cellular, IFeedback u
         await link.RequireOwnedAsync(token);
         // Report only whether the local adapter could be advertised in
         // node info. The existing BR stream can be used either way.
-        var progress = new ChannelProgress(ui, bluetoothStart, br.Transport.LocalBluetoothAddress.HasValue);
+        var progress = new ChannelProgress(ui, bluetoothStart, br.Transport.LocalBluetoothAddress.HasValue,
+            !WifiFacts.Same(link.Mac, link.NegotiatedMac));
         progress.Start();
         using var life = CancellationTokenSource.CreateLinkedTokenSource(token);
         life.CancelAfter(TimeSpan.FromSeconds(60));
@@ -182,6 +183,12 @@ internal sealed class LinkSession(int uid, CellularSession cellular, IFeedback u
             StopOnMobileFailure = true,
             WaitForApproval = true,
             BluetoothStart = bluetoothStart,
+            CheckGroup = group == null ? null : request =>
+            {
+                if (!GroupCodec.MatchesGroup(request, link.Offer, link.NegotiatedMac, link.ControlAddress))
+                    return null;
+                return PhoneCallbacks.CheckListener(link, business, life.Token).Address;
+            },
             RegisterLink = group == null ? null : lease =>
                 group.Callbacks.Register(lease, link, business, uid, progress, life.Token)
         };
@@ -208,7 +215,7 @@ internal sealed class LinkSession(int uid, CellularSession cellular, IFeedback u
         // A healthy session stays here until the user cancels. An independent
         // completion means that one of the required transports has gone away.
         if ((result.InitialTcpDirectVerified || result.InitialBluetoothVerified) && started == 1)
-            throw new ShareException(Fault.LinkLost);
+            throw progress.Failure(Fault.LinkLost);
         throw progress.Failure(Fault.DataChannel);
     }
 }

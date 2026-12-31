@@ -38,7 +38,7 @@ internal sealed class CallbackPhone(SyntheticPeer paired, TestRadio radio, strin
         _ => null
     };
     internal bool PartialInitial => mode == "partial-initial";
-    internal bool Rejected => Force || Hotspot || LateRefusal || Decline || InvalidConfig || PartialInitial ||
+    internal bool Rejected => Force || Hotspot || LateRefusal || Decline || InvalidConfig || PartialInitial || OwnerChanged ||
         Silence != null || mode is "open-br-refuse" or "open-br-wrong" or "open-br-crossed-wrong" or "open-br-changed";
     internal bool Force => mode is "force" or "force-wifi";
     internal bool TwoUses => mode == "two-uses";
@@ -56,16 +56,45 @@ internal sealed class CallbackPhone(SyntheticPeer paired, TestRadio radio, strin
             (ledger.GetProperty("TRANSPORT_PROTOCOL").GetInt32() & 4) != 0 &&
             (CachedAuth == null || (ledger.GetProperty("FEATURE").GetInt32() & (1 << 1)) != 0);
     }
-    internal bool Bluetooth => mode is "darwin-br" or "force" or "query-br" || Early || TwoUses;
-    internal bool Wifi => mode is "reuse-wifi" or "force-wifi" or "query-wifi";
+    internal bool OwnerReturn => mode is "owner-br" or "owner-wifi" or "open-br-owner-br" or "open-br-owner-wifi";
+    internal int AuthPort { get; set; }
+    internal bool LateMismatch => mode is "owner-late-wrong" or "open-br-owner-late-wrong";
+    internal bool OwnerChanged => LateMismatch || mode is "owner-other-address" or "owner-other-mac";
+    internal bool OwnerSilent => LateMismatch || mode is "owner-silent" or "owner-late";
+    internal bool OwnerLate => mode == "owner-late";
+    internal bool OwnerCancelled => mode == "owner-cancel";
+    internal OwnerCheck ExpectedOwner => OwnerChanged ? OwnerCheck.Changed : OwnerSilent && !OwnerLate ? OwnerCheck.NoReply :
+        mode == "owner-no-address" ? OwnerCheck.NoAddress : OwnerCheck.Confirmed;
+    internal async Task OwnerReplyAsync(SyntheticPeer direct, NetworkStream stream, CancellationToken token)
+    {
+        async Task Reply(object content, long seq)
+        {
+            var packet = direct.ServerFrame(WifiDirectNegotiation.ConnectionDataType, 15,
+                SoftBusSessionCipher.Encrypt(direct.Key, direct.Sequence, JsonSerializer.SerializeToUtf8Bytes(content)), seq);
+            await P2pTcpAuthenticationServer.WriteAsync(stream, packet, token);
+        }
+        if (mode == "owner-no-address")
+            await Reply(new { KEY_COMMAND_TYPE = 17 }, 401);
+        await Reply(new
+        {
+            KEY_COMMAND_TYPE = 31, KEY_MAC = mode == "owner-other-mac" ? Base : Peer.ToUpperInvariant(),
+            KEY_GC_IP = mode switch
+            {
+                "owner-other-address" or "owner-late-wrong" or "open-br-owner-late-wrong" => "192.168.49.9",
+                "owner-no-address" => "", _ => Sample.OwnerIp.ToString()
+            }
+        }, 403);
+    }
+    internal bool Bluetooth => mode is "darwin-br" or "force" or "query-br" or "owner-br" or "open-br-owner-br" || Early || TwoUses;
+    internal bool Wifi => mode is "reuse-wifi" or "force-wifi" or "query-wifi" or "owner-wifi" or "open-br-owner-wifi";
     internal bool Query => mode is "query-br" or "query-wifi";
-    internal bool Close => SelectFromLedger || Force || TwoUses || Query || mode is "no-return-close" or "silent-close" or "other-close"
+    internal bool Close => OwnerReturn || SelectFromLedger || Force || TwoUses || Query || mode is "no-return-close" or "silent-close" or "other-close"
         or "slow-close" or "darwin-br" or "reuse-wifi";
     internal int DelayMs => mode == "slow-close" ? 6500 : mode == "slow-open" ? 13000 : 0;
 
     internal bool Accept(AuthenticationFrame response, JsonElement root)
     {
-        if (response.Module != 16 && root.GetProperty("KEY_COMMAND_TYPE").GetInt32() is not (19 or 31))
+        if (response.Module != 16 && root.GetProperty("KEY_COMMAND_TYPE").GetInt32() is not (9 or 19 or 31))
             return false;
         That(Bluetooth && replies.Writer.TryWrite(response with { Payload = response.Payload.ToArray() }));
         return true;
@@ -88,7 +117,7 @@ internal sealed class CallbackPhone(SyntheticPeer paired, TestRadio radio, strin
     {
         if (!Hotspot && !CancelCallback && !Close && DelayMs == 0)
             return original;
-        if (SelectFromLedger || mode == "silent-close")
+        if (SelectFromLedger || OwnerReturn || mode == "silent-close")
         {
             // End the initial session without a status before returning to the
             // original listener. No second endpoint or V1 reuse request.
@@ -143,11 +172,29 @@ internal sealed class CallbackPhone(SyntheticPeer paired, TestRadio radio, strin
             That(iface.Mac == Local.ToUpperInvariant() && iface.Ip == Client.ToString());
             That(iface.Mac == paired.ClientNode.GetProperty("P2P_MAC_ADDR").GetString()!.ToUpperInvariant());
         }
-        await Send(15, 1022, Link(12), reuse.Token);
+        if (OwnerReturn)
+        {
+            var request = OwnerRequest();
+            request["KEY_GO_PORT"] = AuthPort;
+            request["KEY_GROUP_CONFIG"] = request["KEY_GROUP_CONFIG"]!.ToString()[..^1] + "0";
+            // An obsolete address has to be ignored, without aborting the
+            // current authenticated connection or accepting an update.
+            request["KEY_GC_IP"] = "192.168.49.33";
+            await Send(15, 1019, JsonSerializer.SerializeToUtf8Bytes(request), reuse.Token);
+            request["KEY_GC_IP"] = Client.ToString();
+            await Send(15, 1022, JsonSerializer.SerializeToUtf8Bytes(request), reuse.Token);
+        }
+        else
+            await Send(15, 1022, Link(12), reuse.Token);
         var retained = await Read(reuse.Token);
         That(retained.Module == 15 && retained.Flag == 0);
         var ack = SyntheticPeer.Read(Plain(retained));
-        That(ack.GetProperty("KEY_COMMAND_TYPE").GetInt32() == 19 && ack.GetProperty("KEY_RESULT").GetInt32() == 0);
+        That(ack.GetProperty("KEY_COMMAND_TYPE").GetInt32() == (OwnerReturn ? 9 : 19) && ack.GetProperty("KEY_RESULT").GetInt32() == 0);
+        if (OwnerReturn)
+        {
+            That(ack.GetProperty("KEY_CONTENT_TYPE").GetInt32() == 3 && ack.GetProperty("KEY_IP").ValueEquals(Client.ToString()));
+            That(ack.GetProperty("KEY_GC_IP").ValueEquals(Client.ToString()) && !ack.TryGetProperty("KEY_GROUP_CONFIG", out _));
+        }
         That(ack.GetProperty("KEY_MAC").GetString() == Local && Local != TestStation.Active.Mac);
 
         if (TwoUses)

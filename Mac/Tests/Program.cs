@@ -39,6 +39,7 @@ internal static class Check
         RadioTests.Add();
         GroupTests.Add();
         ChannelTests.Add();
+        InboundPolicyTests.Add();
         NetworkTests.Add();
         HandoffTests.Add();
         AddressTests.Add();

@@ -18,6 +18,7 @@ public sealed class P2pAuthenticatedChannel : IAsyncDisposable
     public IReadOnlyList<object> Events=>events.ToArray();
     public Task Completion=>pump;
     private readonly Action<SharingEvent>? progress;
+    private TaskCompletionSource<SharingEvent>? ownerCheck;
     public P2pAuthenticatedChannel(P2pAuthenticatedContext context,TcpListener boundBusinessListener,int uid,CancellationToken token,OwnedP2pLinkLease? linkLease=null)
         :this(context,boundBusinessListener,uid,token,linkLease,null){}
     internal P2pAuthenticatedChannel(P2pAuthenticatedContext context,TcpListener boundBusinessListener,int uid,CancellationToken token,
@@ -48,6 +49,38 @@ public sealed class P2pAuthenticatedChannel : IAsyncDisposable
             finally{writer.Release();}
         }
         finally{CryptographicOperations.ZeroMemory(json);CryptographicOperations.ZeroMemory(cipher);}
+    }
+    internal async Task CheckOwnerAsync(CancellationToken token)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
+        if (linkLease?.CheckGroup == null || role != P2pAuthRole.Client)
+            throw new InvalidOperationException("A registered group client is required.");
+        using var request = CancellationTokenSource.CreateLinkedTokenSource(token, life.Token);
+        request.Token.ThrowIfCancellationRequested();
+        linkLease.EnsureOwned();
+        if (pump.IsCompleted) await pump;
+        // V1 replies carry the sender's sequence, not an echo of our own.
+        // Only one query is ever sent on this new Wi-Fi auth connection.
+        var check = new TaskCompletionSource<SharingEvent>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (Interlocked.CompareExchange(ref ownerCheck, check, null) != null)
+            throw new InvalidOperationException("The group owner was already queried.");
+        progress?.Invoke(SharingEvent.CheckingOwner);
+        await SendAsync(WifiDirectNegotiation.P2pModule, Interlocked.Increment(ref linkTransfer), 0,
+            WifiDirectNegotiation.InterfaceRequest.ToArray(), request.Token);
+        try
+        {
+            await Task.WhenAny(check.Task, pump).WaitAsync(TimeSpan.FromMilliseconds(1200), request.Token);
+        }
+        catch (TimeoutException)
+        {
+            // Older phones can omit this optional response. They still
+            // have to complete the authenticated endpoint and service opens.
+            check.TrySetResult(SharingEvent.OwnerNoReply);
+        }
+        request.Token.ThrowIfCancellationRequested();
+        if (pump.IsCompleted) await pump;
+        progress?.Invoke(await check.Task);
+        linkLease.EnsureOwned();
     }
     public async Task<TcpDirectProtocol.EndpointReply> RequestEndpointAsync(CancellationToken token)
     {
@@ -105,10 +138,35 @@ public sealed class P2pAuthenticatedChannel : IAsyncDisposable
                         int command=root.GetProperty("KEY_COMMAND_TYPE").GetInt32();events.Enqueue(new{kind="LegacyP2pCommandReceived",command});
                         if(command==13)
                         {if(root.GetProperty("KEY_IP").GetString()!=peer.ToString())throw new InvalidDataException("Repeated link handshake changed the authenticated address.");events.Enqueue(new{kind="RepeatedPairedLinkHandshakeObserved"});}
+                        else if (command == OwnedP2pLinkLease.InterfaceResponse && linkLease?.CheckGroup != null)
+                        {
+                            if (Volatile.Read(ref ownerCheck) is not { } check) continue;
+                            var outcome = linkLease.CheckOwner(root);
+                            if (outcome == SharingEvent.OwnerChanged)
+                            {
+                                progress?.Invoke(outcome);
+                                throw new InvalidDataException("The group owner no longer matches the authenticated invitation.");
+                            }
+                            if (!check.TrySetResult(outcome))
+                                progress?.Invoke(outcome);
+                        }
+                        else if (command == 17 && linkLease?.CheckGroup != null)
+                        {
+                            // V1 GC Wi-Fi config notification is informational.
+                            // Never use it to change the local network.
+                            continue;
+                        }
                         else if (command == OwnedP2pLinkLease.InterfaceQuery && linkLease?.PeerDisconnected != null)
                         {
                             if (linkLease.InterfaceReply(root, local) is { } info)
                                 await SendAsync(15,Interlocked.Increment(ref linkTransfer),0,info,life.Token);
+                        }
+                        else if (command == OwnedP2pLinkLease.Connect && linkLease?.CheckGroup != null)
+                        {
+                            var reply = linkLease.ConfirmGroup(root);
+                            progress?.Invoke(reply == null ? SharingEvent.GroupMismatch : SharingEvent.WifiGroup);
+                            if (reply != null)
+                                await SendAsync(15, Interlocked.Increment(ref linkTransfer), 0, reply, life.Token);
                         }
                         else if (command is OwnedP2pLinkLease.Reuse or OwnedP2pLinkLease.Disconnect ||
                             command == OwnedP2pLinkLease.ForceDisconnect && linkLease?.PeerDisconnected != null)

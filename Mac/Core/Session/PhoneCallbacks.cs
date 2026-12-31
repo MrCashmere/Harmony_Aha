@@ -57,14 +57,7 @@ internal sealed class PhoneCallbacks
         }
         internal IPEndPoint Check()
         {
-            token.ThrowIfCancellationRequested();
-            if (!link.OwnsControlAddress())
-                throw new ShareException(link.IsOwned() ? Fault.AddressLost : Fault.NetworkChanged);
-            if (listener.LocalEndpoint is not IPEndPoint point || !point.Address.Equals(link.ControlAddress) ||
-                point.Port <= 0 || !listener.Server.IsBound ||
-                Convert.ToInt32(listener.Server.GetSocketOption(SocketOptionLevel.Socket, SocketOptionName.AcceptConnection)) != 1)
-                throw new ShareException(Fault.DataChannel);
-            return point;
+            return CheckListener(link, listener, token);
         }
         public void Dispose()
         {
@@ -72,6 +65,18 @@ internal sealed class PhoneCallbacks
                 if (ReferenceEquals(owner.active, this))
                     owner.active = null;
         }
+    }
+
+    internal static IPEndPoint CheckListener(StationLink link, TcpListener listener, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!link.OwnsControlAddress())
+            throw new ShareException(link.IsOwned() ? Fault.AddressLost : Fault.NetworkChanged);
+        if (listener.LocalEndpoint is not IPEndPoint point || !point.Address.Equals(link.ControlAddress) ||
+            point.Port <= 0 || !listener.Server.IsBound ||
+            Convert.ToInt32(listener.Server.GetSocketOption(SocketOptionLevel.Socket, SocketOptionName.AcceptConnection)) != 1)
+            throw new ShareException(Fault.DataChannel);
+        return point;
     }
 
     internal IDisposable Register(OwnedP2pLinkLease lease, StationLink link, TcpListener listener, int uid,
@@ -91,6 +96,18 @@ internal sealed class PhoneCallbacks
     {
         lock (gate)
             return active?.Lease.InterfaceReply(request, active.Check().Address);
+    }
+
+    internal byte[]? ConfirmGroup(JsonElement request)
+    {
+        lock (gate)
+        {
+            if (active == null)
+                return null;
+            var response = active.Lease.ConfirmGroup(request);
+            active.Progress.Record(response == null ? SharingEvent.GroupMismatch : SharingEvent.BluetoothGroup);
+            return response;
+        }
     }
 
     internal byte[]? Reuse(JsonElement request)

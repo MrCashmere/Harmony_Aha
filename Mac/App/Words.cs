@@ -90,10 +90,13 @@ internal static class Words
     internal static bool SuggestBluetooth(ProgressInfo state) =>
         state is { Fault: Fault.SignalTimeout, Channel: { Step: ChannelStep.Signal, Initial: ChannelPath.Wifi,
             InitialClosed: true, InitialAccepted: false, InitialDataReceived: false, Incoming: IncomingOpen.None,
+            GroupRequest: ChannelPath.None, GroupMismatch: false, Owner: not OwnerCheck.Changed,
+            Firewall: not (InboundPolicy.BlockAll or InboundPolicy.AppBlocked),
             Endpoint: ChannelPath.None, Reuse: ChannelPath.None, Signal: ChannelPath.None, Refusal: null } };
 
     internal static string ChannelTitle(ChannelDetails details) => details.Step switch
     {
+        ChannelStep.Endpoint when details.Owner is OwnerCheck.Waiting or OwnerCheck.Changed => "正在核对手机直连接口",
         ChannelStep.Endpoint => "正在交换共享端口",
         ChannelStep.Connect when details.Initial == ChannelPath.Bluetooth => "正在发送蓝牙共享请求",
         ChannelStep.InitialReply when details.Initial == ChannelPath.Bluetooth => "正在等待蓝牙回应",
@@ -111,12 +114,16 @@ internal static class Words
 
     internal static string ChannelHint(ChannelDetails details) => details.Step switch
     {
+        ChannelStep.Endpoint when details.Owner == OwnerCheck.Waiting =>
+            "已连入临时 Wi‑Fi，正在核对手机的直连地址。请保持当前连接。",
         ChannelStep.Connect or ChannelStep.InitialReply when details.Initial == ChannelPath.Bluetooth =>
             "本次通过蓝牙发起共享。请保持手机解锁，保留当前的临时 Wi‑Fi 连接。",
         ChannelStep.Signal when details.Incoming == IncomingOpen.Tcp =>
             "已收到手机连接，正在核对通道信息。请保持手机解锁。",
         ChannelStep.Signal when details.Incoming is IncomingOpen.UnsupportedBluetooth or IncomingOpen.UnsupportedTcp =>
             "收到的回连未通过检查，正在等待手机再次请求连接。",
+        ChannelStep.Signal when details.GroupRequest != ChannelPath.None =>
+            "已回应手机的直连请求，正在等待共享确认。请保持手机解锁。",
         ChannelStep.Signal when details.InitialClosed && !details.InitialAccepted =>
             "初始通道已关闭，手机仍可回连。请保持手机解锁，查看是否有共享提示。",
         ChannelStep.Signal => "请保持手机解锁，查看是否有共享提示。若 Mac 询问，请允许 CommShare 接收入站连接。",
@@ -134,12 +141,20 @@ internal static class Words
             ChannelPath.Wifi when details.ReusedEndpoint => "Wi‑Fi 信令 · 端口复用",
             ChannelPath.Wifi => "Wi‑Fi 信令",
             _ when details.Incoming == IncomingOpen.Tcp => "已收到连接",
+            _ when details.Owner == OwnerCheck.Changed => "直连接口不符",
+            _ when details.Firewall == InboundPolicy.BlockAll => "系统限制入站",
+            _ when details.Firewall == InboundPolicy.AppBlocked => "应用被限制入站",
             _ when details.Reuse is ChannelPath.Bluetooth or ChannelPath.Both => "蓝牙复用",
             _ when details.Reuse == ChannelPath.Wifi => "Wi‑Fi 复用",
             _ when details.Endpoint != ChannelPath.None => "收到回连端口请求",
+            _ when details.GroupRequest != ChannelPath.None => "已回应直连请求",
+            _ when details.GroupMismatch => "直连请求不匹配",
             _ when details.InitialClosed && details.InitialAccepted => "初始确认后关闭",
             _ when details.InitialClosed && details.InitialDataReceived => "收到数据后关闭",
             _ when details.InitialClosed => "初始通道关闭，未收到数据",
+            _ when details.Owner == OwnerCheck.Confirmed => "直连接口已确认",
+            _ when details.Owner == OwnerCheck.NoAddress => "未返回直连地址",
+            _ when details.Owner == OwnerCheck.NoReply => "直连查询未回应",
             _ => ""
         };
         var source = details.Refusal switch
@@ -184,8 +199,16 @@ internal static class Words
                 return "等待回连时共享通道异常中断。请保留配对，若重复出现请导出诊断。";
             if (state.Fault == Fault.SignalTimeout && channel.Incoming == IncomingOpen.Tcp)
                 return "Mac 已收到手机的连接，但未完成信令通道确认。请保留配对并导出诊断。";
+            if (state.Fault == Fault.SignalTimeout && channel.Firewall == InboundPolicy.BlockAll)
+                return "未收到回连。系统防火墙已开启“阻止所有传入连接”。请在“网络 → 防火墙 → 选项”中核对。";
+            if (state.Fault == Fault.SignalTimeout && channel.Firewall == InboundPolicy.AppBlocked)
+                return "未收到回连。请在“网络 → 防火墙 → 选项”中允许 CommShare 接收入站连接。";
             if (state.Fault == Fault.SignalTimeout && (channel.Endpoint != ChannelPath.None || channel.Reuse != ChannelPath.None))
                 return "手机已联系 Mac 协商回连，但信令通道未建立。请核对本地网络和入站连接权限。";
+            if (state.Fault == Fault.SignalTimeout && channel.GroupRequest != ChannelPath.None)
+                return "已回应手机的直连请求，仍未收到共享回连。请保留配对并导出诊断。";
+            if (state.Fault == Fault.SignalTimeout && channel.GroupMismatch)
+                return "手机发来的直连请求与当前网络不符，未收到共享回连。请重新连接并保持临时 Wi‑Fi 不变。";
             if (state.Fault == Fault.SignalTimeout && channel.InitialAccepted)
                 return "手机已确认初始请求，Mac 未收到后续连接。请核对本地网络和入站连接权限。";
             if (state.Fault == Fault.SignalTimeout && channel.InitialDataReceived)
@@ -266,6 +289,7 @@ internal static class Words
         Fault.Associate => "Mac 未能加入手机的直连网络。请检查手机是否仍在共享，以及系统是否允许普通 Wi‑Fi 客户端加入。",
         Fault.LinkLost => "与手机的共享通道已关闭。请检查手机的通信共享状态后重新连接。",
         Fault.GroupClosed => "手机发出了结束直连的指令。请确认通信共享仍在开启，再重新连接。",
+        Fault.GroupChanged => "手机应答中的直连接口与当前连接不符。已停止本次共享，请等 Wi‑Fi 恢复后重新连接。",
         Fault.NetworkChanged => "Mac 的 Wi‑Fi 网卡或接入点已变化。已停止配置，请确认当前网络后重试。",
         Fault.WifiDetached => "Mac 已失去与手机的 Wi‑Fi 连接。请确认手机还在共享，并保持两台设备靠近。",
         Fault.WifiUnconfirmed => "暂时无法确认手机的 Wi‑Fi 信息。请检查 CommShare 的定位权限，保持应用在前台后重试。",

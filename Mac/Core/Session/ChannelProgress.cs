@@ -12,6 +12,9 @@ internal enum ChannelStep
 [JsonConverter(typeof(JsonStringEnumConverter<ChannelPath>))]
 internal enum ChannelPath { None, Bluetooth, Wifi, Both }
 
+[JsonConverter(typeof(JsonStringEnumConverter<OwnerCheck>))]
+internal enum OwnerCheck { None, Waiting, Confirmed, NoAddress, NoReply, Changed }
+
 [JsonConverter(typeof(JsonStringEnumConverter<IncomingOpen>))]
 internal enum IncomingOpen { None, Tcp, UnsupportedTcp, UnsupportedBluetooth }
 
@@ -26,9 +29,12 @@ internal readonly record struct ChannelDetails(ChannelStep Step, long ElapsedMs 
     bool InitialAccepted = false, bool InitialClosed = false, bool? MobileReady = null, bool ConfigurationReceived = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RefusalSource? Refusal = null,
     bool InitialDataReceived = false, bool ReusedEndpoint = false,
-    ChannelPath Initial = ChannelPath.Wifi, bool BluetoothInner = false, bool BluetoothAdvertised = false);
+    ChannelPath Initial = ChannelPath.Wifi, bool BluetoothInner = false, bool BluetoothAdvertised = false,
+    bool WifiMacChanged = false, ChannelPath GroupRequest = ChannelPath.None, bool GroupMismatch = false,
+    OwnerCheck Owner = OwnerCheck.None, InboundPolicy Firewall = InboundPolicy.Unchecked);
 
-internal sealed class ChannelProgress(IFeedback ui, bool bluetoothStart = false, bool bluetoothAdvertised = false)
+internal sealed class ChannelProgress(IFeedback ui, bool bluetoothStart = false, bool bluetoothAdvertised = false,
+    bool wifiMacChanged = false)
 {
     // A macOS firewall prompt or a transport switch may outlive the original
     // five-second grace. The first close must not restart the total budget.
@@ -37,7 +43,7 @@ internal sealed class ChannelProgress(IFeedback ui, bool bluetoothStart = false,
     private readonly object gate = new();
     private readonly long start = Environment.TickCount64;
     private ChannelDetails current = new(ChannelStep.Endpoint, Initial: bluetoothStart ? ChannelPath.Bluetooth : ChannelPath.Wifi,
-        BluetoothAdvertised: bluetoothAdvertised);
+        BluetoothAdvertised: bluetoothAdvertised, WifiMacChanged: wifiMacChanged);
     private bool stopped;
     private ChannelDetails Snapshot => current with { ElapsedMs = Environment.TickCount64 - start };
 
@@ -66,6 +72,15 @@ internal sealed class ChannelProgress(IFeedback ui, bool bluetoothStart = false,
                 SharingEvent.InitialAccepted => current with { InitialAccepted = true, InitialDataReceived = true },
                 SharingEvent.InitialClosed => current with { InitialClosed = true },
                 SharingEvent.BluetoothInner => current with { BluetoothInner = true },
+                SharingEvent.BluetoothGroup => current with { GroupRequest = Include(current.GroupRequest, ChannelPath.Bluetooth) },
+                SharingEvent.WifiGroup => current with { GroupRequest = Include(current.GroupRequest, ChannelPath.Wifi) },
+                SharingEvent.GroupMismatch => current with { GroupMismatch = true },
+                SharingEvent.CheckingOwner => current with { Owner = OwnerCheck.Waiting },
+                SharingEvent.OwnerConfirmed when current.Owner != OwnerCheck.Changed => current with { Owner = OwnerCheck.Confirmed },
+                SharingEvent.OwnerNoAddress when current.Owner is OwnerCheck.Waiting or OwnerCheck.NoReply =>
+                    current with { Owner = OwnerCheck.NoAddress },
+                SharingEvent.OwnerNoReply when current.Owner == OwnerCheck.Waiting => current with { Owner = OwnerCheck.NoReply },
+                SharingEvent.OwnerChanged => current with { Owner = OwnerCheck.Changed },
                 SharingEvent.EndpointReused => current with { ReusedEndpoint = true },
                 SharingEvent.WifiReuse => current with { Reuse = Include(current.Reuse, ChannelPath.Wifi) },
                 SharingEvent.BluetoothReuse => current with { Reuse = Include(current.Reuse, ChannelPath.Bluetooth) },
@@ -113,6 +128,8 @@ internal sealed class ChannelProgress(IFeedback ui, bool bluetoothStart = false,
         lock (gate)
         {
             stopped = true;
+            if (fault is Fault.DataChannel or Fault.LinkLost && current.Owner == OwnerCheck.Changed)
+                fault = Fault.GroupChanged;
             if (fault == Fault.MobileConfiguration)
                 current = current with { Step = ChannelStep.Configuration };
             return new(fault, result, channel: Snapshot with { Refusal = refusal });
@@ -124,7 +141,7 @@ internal sealed class ChannelProgress(IFeedback ui, bool bluetoothStart = false,
         lock (gate)
         {
             stopped = true;
-            var fault = current.Step switch
+            var fault = current.Owner == OwnerCheck.Changed ? Fault.GroupChanged : current.Step switch
             {
                 <= ChannelStep.InitialReply => Fault.ChannelOpenTimeout,
                 ChannelStep.Signal when current.Incoming is IncomingOpen.UnsupportedBluetooth or IncomingOpen.UnsupportedTcp =>

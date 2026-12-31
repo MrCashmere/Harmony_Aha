@@ -25,7 +25,7 @@ internal enum Fault
     PeerIdentity, AdditionalProof, Authentication, AuthenticationTimeout, PeerAuthVersion, Certificate,
     PeerRejected, NodeCompression, NodeValidation, AuthRuntime, Location, LocalNetwork,
     WifiOff, WifiIdentity, WrongNetwork, GroupTimeout, GroupRejected, GroupInvalid, GroupBusy,
-    Scan, NetworkMissing, NetworkMismatch, Associate, LinkLost, GroupClosed, NetworkChanged,
+    Scan, NetworkMissing, NetworkMismatch, Associate, LinkLost, GroupClosed, GroupChanged, NetworkChanged,
     WifiUnconfirmed, WifiDetached, HelperExited, AddressLost, DhcpTimeout, AdminTimeout, AddressConflict,
     AdminDenied, AddressSetup, TcpUnreachable, LinkAuthentication, DataChannel, MobileDeclined,
     ChannelOpenTimeout, SignalTimeout, SignalProfile, UserTimeout, MobileUnavailable,

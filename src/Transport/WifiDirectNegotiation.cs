@@ -17,9 +17,11 @@ public static class WifiDirectNegotiation
         public object Metadata() => new { command = 31, macPresent = MacPresent, ipv4Present = Ipv4Present };
     }
 
+    internal static ReadOnlySpan<byte> InterfaceRequest => "{\"KEY_COMMAND_TYPE\":30,\"KEY_INTERFACE_NAME\":\"p2p0\"}"u8;
+
     public static ConnectionFrame CreateInterfaceRequest(ReadOnlySpan<byte> key, long authSeq, long outerSeq, long transferSeq)
     {
-        return CreateControl(key, authSeq, outerSeq, transferSeq, "{\"KEY_COMMAND_TYPE\":30,\"KEY_INTERFACE_NAME\":\"p2p0\"}"u8);
+        return CreateControl(key, authSeq, outerSeq, transferSeq, InterfaceRequest);
     }
 
     public static ConnectionFrame CreateControl(ReadOnlySpan<byte> key, long authSeq, long outerSeq, long transferSeq, ReadOnlySpan<byte> json)
@@ -61,7 +63,13 @@ public static class WifiDirectNegotiation
             if (!names.Add(field.Name)) throw new InvalidDataException("Duplicate P2P response key.");
         if (!root.TryGetProperty("KEY_COMMAND_TYPE", out var cmd) || cmd.ValueKind != JsonValueKind.Number || !cmd.TryGetInt32(out int command) || command != 31)
             throw new InvalidDataException("Unexpected P2P response command.");
-        string mac = ReadString(root, "KEY_MAC", 17), ip = ReadString(root, "KEY_GC_IP", 15);
+        return ReadInterfaceFields(root, false);
+    }
+
+    internal static InterfaceInfo ReadInterfaceFields(JsonElement root, bool allowMissing)
+    {
+        string Field(string name, int max) => allowMissing && !root.TryGetProperty(name, out _) ? "" : ReadString(root, name, max);
+        string mac = Field("KEY_MAC", 17), ip = Field("KEY_GC_IP", 15);
         if (mac.Length > 0 && (mac.Length != 17 || !mac.Split(':').All(s=>s.Length==2 && s.All(char.IsAsciiHexDigit))))
             throw new InvalidDataException("Invalid P2P interface MAC field.");
         if (ip.Length > 0 && (!IPAddress.TryParse(ip, out var parsed) || parsed.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork || parsed.ToString() != ip))

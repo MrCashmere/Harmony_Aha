@@ -550,7 +550,7 @@ internal sealed partial class MainWindow : Window
             ShowActions(Flat("设置", "manage", () => Navigate(Panel.Preferences)), Primary("重试恢复", "recover", model.Load));
         else if (model.Previous is Operation.Save or Operation.Forget)
             ShowActions(Flat("重新读取", "reload", model.Load), Primary("返回设置", "manage", () => Navigate(Panel.Preferences)));
-        else if (model.Saved != null && state.Fault is Fault.SignalTimeout or Fault.SignalProfile)
+        else if (model.Saved != null && state.Fault is Fault.SignalTimeout or Fault.SignalProfile or Fault.GroupChanged)
             ShowActions(Flat("设置", "manage", () => Navigate(Panel.Preferences)),
                 Button("查看诊断", "signal-log", () => Navigate(Panel.Journal)),
                 Primary(Words.SuggestBluetooth(state) ? "改用蓝牙发起" : "重新连接", "retry", ConfirmConnection));

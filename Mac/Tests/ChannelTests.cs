@@ -45,6 +45,119 @@ internal static class ChannelTests
 
     internal static void Add()
     {
+        Case("Group return / unknown owner fields neither grant approval nor announce a changed link", () =>
+            WithLink((_, lease, _, _, _, _) =>
+            {
+                SharingEvent Check(object fields) => lease.CheckOwner(JsonSerializer.SerializeToElement(fields));
+                That(Check(new { KEY_RESULT = 7 }) == SharingEvent.OwnerNoAddress);
+                That(Check(new { KEY_MAC = "", KEY_GC_IP = "" }) == SharingEvent.OwnerNoAddress);
+                That(Check(new { KEY_MAC = "00:00:00:00:00:00", KEY_GC_IP = "0.0.0.0" }) == SharingEvent.OwnerNoAddress);
+                That(Check(new { KEY_GC_IP = Sample.OwnerIp.ToString() }) == SharingEvent.OwnerNoAddress);
+                That(Check(new { KEY_MAC = Peer }) == SharingEvent.OwnerNoAddress);
+                That(Check(new { KEY_MAC = Base }) == SharingEvent.OwnerChanged);
+                That(Check(new { KEY_GC_IP = Client.ToString() }) == SharingEvent.OwnerChanged);
+                That(Check(new { KEY_MAC = Peer, KEY_GC_IP = Sample.OwnerIp.ToString() }) == SharingEvent.OwnerConfirmed);
+                Reject<InvalidDataException>(() => Check(new { KEY_GC_IP = "192.168.049.1" }));
+                Reject<InvalidDataException>(() => Check(new { KEY_MAC = 1 }));
+                That(!lease.RemoteUseRetained);
+            }));
+        Test("Group return / late owner information never advances mobile approval or conceals a mismatch", () =>
+        {
+            var log = new Observer();
+            var progress = new ChannelProgress(log);
+            progress.Start();
+            foreach (var update in new[] { SharingEvent.CheckingOwner, SharingEvent.OwnerNoReply, SharingEvent.EndpointAgreed,
+                SharingEvent.OwnerConfirmed, SharingEvent.OwnerNoAddress, SharingEvent.OwnerNoReply })
+                progress.Record(update);
+            That(log.Events[^1].Channel is { Owner: OwnerCheck.Confirmed, Step: ChannelStep.Connect,
+                Signal: ChannelPath.None, InitialAccepted: false });
+            progress.Record(SharingEvent.OwnerChanged);
+            progress.Record(SharingEvent.OwnerConfirmed);
+            That(progress.Timeout() is { Fault: Fault.GroupChanged, Channel.Owner: OwnerCheck.Changed });
+        });
+        Test("Group return / only the original GO and invitation are eligible on the current link", () =>
+        {
+            var request = OwnerRequest();
+            bool Match(IPAddress? actual = null) => GroupCodec.MatchesGroup(
+                JsonSerializer.SerializeToElement(request), Sample, Local, actual ?? Client);
+            That(Match());
+            That(!Match(Sample.OwnerIp) && !Match(IPAddress.Parse("192.168.48.1")));
+            foreach (var item in new Dictionary<string, object>
+            {
+                ["KEY_COMMAND_TYPE"] = 9, ["KEY_VERSION"] = 3, ["KEY_ROLE"] = 3, ["KEY_EXPECTED_ROLE"] = 3,
+                ["KEY_CONTENT_TYPE"] = 3, ["KEY_RESULT"] = -1, ["KEY_BRIDGE_SUPPORTED"] = true,
+                ["KEY_GO_IP"] = "192.168.49.19", ["KEY_GC_IP"] = "192.168.49.30",
+                ["KEY_IP"] = "192.168.49.30", ["KEY_MAC"] = Base, ["KEY_GO_MAC"] = Base,
+                ["KEY_GC_MAC"] = Peer, ["KEY_GO_PORT"] = 12000,
+                ["KEY_GROUP_CONFIG"] = "another\n" + Base + "\nsample-only\n5220\n1"
+            })
+            {
+                request = OwnerRequest();
+                request[item.Key] = JsonSerializer.SerializeToNode(item.Value);
+                That(!Match());
+            }
+            foreach (var field in new[] { "KEY_GO_PORT", "KEY_GC_MAC", "KEY_VERSION", "KEY_EXPECTED_ROLE", "KEY_GROUP_CONFIG" })
+            {
+                request = OwnerRequest();
+                request.Remove(field);
+                That(!Match());
+                request[field] = new System.Text.Json.Nodes.JsonArray();
+                That(!Match());
+            }
+            foreach (var changed in new[] { Sample with { Bssid = Local }, Sample with { Password = "other-private" },
+                Sample with { Frequency = 5200 }, Sample with { Dhcp = false } })
+                That(!GroupCodec.MatchesGroup(JsonSerializer.SerializeToElement(OwnerRequest()), changed, Local, Client));
+        });
+        Test("Group return / DHCP proposal never replaces the actual address and static leases cannot change", () =>
+        {
+            var request = OwnerRequest();
+            var lease = IPAddress.Parse("192.168.49.7");
+            bool Match(Offer group) => GroupCodec.MatchesGroup(JsonSerializer.SerializeToElement(request), group, Local, lease);
+            That(Match(Sample));
+            request["KEY_GC_IP"] = "";
+            That(Match(Sample));
+            request["KEY_GC_IP"] = lease.ToString();
+            That(Match(Sample));
+            request["KEY_GROUP_CONFIG"] = request["KEY_GROUP_CONFIG"]!.ToString()[..^1] + "0";
+            That(!Match(Sample with { Dhcp = false }));
+            That(Match(Sample with { Dhcp = false, ClientIp = lease }));
+        });
+        Test("Group return / duplicate invitations share a single use, separate from normal reuse", () =>
+        {
+            using var p2p = new P2pAuthenticatedContext(Stream.Null, RandomNumberGenerator.GetBytes(32), 12,
+                P2pAuthRole.Client, 2, Sample.OwnerIp, Peer);
+            int ended = 0;
+            bool live = true;
+            using var lease = new OwnedP2pLinkLease(p2p, Local, () => live)
+            {
+                PeerDisconnected = () => ended++,
+                CheckGroup = json => GroupCodec.MatchesGroup(json, Sample, Local, Client) ? Client : null
+            };
+            var request = JsonSerializer.SerializeToElement(OwnerRequest());
+            using var go = new OwnedP2pLinkLease(p2p, Local, () => true);
+            That(go.ConfirmGroup(request) == null);
+            That(lease.ConfirmGroup(Link(8, Base)) == null && !lease.RemoteUseRetained);
+            Parallel.For(0, 8, _ =>
+            {
+                byte[] bytes = lease.ConfirmGroup(request)!;
+                var result = SyntheticPeer.Read(bytes);
+                That(result.GetProperty("KEY_COMMAND_TYPE").GetInt32() == 9 && result.GetProperty("KEY_CONTENT_TYPE").GetInt32() == 3);
+                That(result.GetProperty("KEY_RESULT").GetInt32() == 0 && result.GetProperty("KEY_VERSION").GetInt32() == 2);
+                That(result.GetProperty("KEY_MAC").ValueEquals(Local) && result.GetProperty("KEY_IP").ValueEquals(Client.ToString()));
+                That(!Encoding.UTF8.GetString(bytes).Contains(Sample.Password));
+            });
+            That(lease.RemoteUseRetained && lease.Handle(Link()) != null);
+            lease.Handle(Link(5));
+            That(lease.RemoteUseRetained && ended == 0);
+            lease.Handle(Link(5));
+            That(!lease.RemoteUseRetained && ended == 0);
+            live = false;
+            Reject<InvalidOperationException>(() => lease.ConfirmGroup(request));
+            live = true;
+            lease.Handle(Link(5));
+            That(ended == 1);
+            Reject<ObjectDisposedException>(() => lease.ConfirmGroup(request));
+        });
         Case("Channel / EOF on a frame boundary differs from a truncated initial application packet", async () =>
         {
             var key = RandomNumberGenerator.GetBytes(32);
@@ -165,24 +278,31 @@ internal static class ChannelTests
             var log = new Observer();
             var p = new ChannelProgress(log);
             p.Start();
+            p.Record(SharingEvent.CheckingOwner);
             for (int i = 0; i < 128; i++)
             {
                 p.Record(SharingEvent.WifiReuse);
                 p.Record(SharingEvent.BluetoothReuse);
                 p.Record(SharingEvent.BluetoothEndpoint);
                 p.Record(SharingEvent.WifiEndpoint);
+                p.Record(SharingEvent.GroupMismatch);
+                p.Record(SharingEvent.BluetoothGroup);
+                p.Record(SharingEvent.WifiGroup);
+                p.Record(SharingEvent.OwnerConfirmed);
             }
-            That(log.Events.Count == 5);
+            That(log.Events.Count == 10);
             var e = p.Failure(Fault.MobileDeclined, 7);
-            That(e.PeerCode == 7 && e.Channel is { Endpoint: ChannelPath.Both, Reuse: ChannelPath.Both });
+            That(e.PeerCode == 7 && e.Channel is { Endpoint: ChannelPath.Both, Reuse: ChannelPath.Both,
+                GroupRequest: ChannelPath.Both, GroupMismatch: true, Owner: OwnerCheck.Confirmed });
             var fields = JsonSerializer.SerializeToElement(e.Channel).EnumerateObject();
-            That(fields.Count() == 16 && fields.All(x => x.Value.ValueKind != JsonValueKind.String ||
-                x.Name is "Step" or "Reuse" or "Endpoint" or "Incoming" or "Signal" or "User" or "Initial"));
+            That(fields.Count() == 21 && fields.All(x => x.Value.ValueKind != JsonValueKind.String ||
+                x.Name is "Step" or "Reuse" or "Endpoint" or "Incoming" or "Signal" or "User" or "Initial"
+                    or "GroupRequest" or "Owner" or "Firewall"));
             var alternative = new ChannelProgress(log, true);
             alternative.Start();
             alternative.Record(SharingEvent.InitialVerified);
             for (int i = 0; i < 100; i++) alternative.Record(SharingEvent.BluetoothInner);
-            That(log.Events.Count == 8);
+            That(log.Events.Count == 13);
             That(alternative.Timeout() is { Fault: Fault.SignalTimeout, Channel: { Initial: ChannelPath.Bluetooth,
                 BluetoothInner: true, InitialAccepted: false, Signal: ChannelPath.None } });
         });

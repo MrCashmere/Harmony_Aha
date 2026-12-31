@@ -5,17 +5,20 @@ namespace HwCommShare.Independent;
 /// <summary>Retains the existing owned local link for its authenticated peer. It never creates a group.</summary>
 public sealed class OwnedP2pLinkLease : IDisposable
 {
-    internal const int Disconnect = 5, Reuse = 12, InterfaceQuery = 30, ForceDisconnect = 32;
+    internal const int Disconnect = 5, Connect = 8, Reuse = 12, InterfaceQuery = 30, InterfaceResponse = 31, ForceDisconnect = 32;
     private readonly P2pAuthenticatedContext peer;
     private readonly string ownMac, peerMac;
     private readonly Func<bool> ownedLinkAlive;
     private readonly object gate = new();
     private int remoteUses;
-    private bool disposed;
+    private bool confirmedUse, disposed;
 
     // A client routing both BR and Wi-Fi controls owns a single V1 group.
     // Other callers retain their existing idempotent, single-transport policy.
     internal Action? PeerDisconnected { get; init; }
+    // Only the GC that actually joined the group can validate a subsequent
+    // GO_INFO request. A Windows GO and the standalone probes do not opt in.
+    internal Func<JsonElement, System.Net.IPAddress?>? CheckGroup { get; init; }
     public OwnedP2pLinkLease(P2pAuthenticatedContext peer, string actualLocalMac, Func<bool> ownedLinkAlive)
     {
         if (!Mac(actualLocalMac) || !Mac(peer.PeerP2pMac ?? ""))
@@ -28,7 +31,7 @@ public sealed class OwnedP2pLinkLease : IDisposable
     }
     public bool RemoteUseRetained
     {
-        get { lock (gate) return !disposed && remoteUses > 0 && ownedLinkAlive(); }
+        get { lock (gate) return !disposed && (remoteUses > 0 || confirmedUse) && ownedLinkAlive(); }
     }
     private static bool Mac(string value) => value.Length == 17 &&
         value.Split(':').All(x => x.Length == 2 && x.All(char.IsAsciiHexDigit)) &&
@@ -41,6 +44,45 @@ public sealed class OwnedP2pLinkLease : IDisposable
             _ = peer.Key;
             if (!ownedLinkAlive())
                 throw new InvalidOperationException("The owned link is no longer live.");
+        }
+    }
+    internal SharingEvent CheckOwner(JsonElement response)
+    {
+        EnsureOwned();
+        if (response.TryGetProperty("KEY_RESULT", out var result) && result.GetInt32() != 0)
+            return SharingEvent.OwnerNoAddress;
+        // V1 SendInterfaceInfoResponse uses KEY_GC_IP for the responder's
+        // interface, even when the responder is the group owner.
+        var info = WifiDirectNegotiation.ReadInterfaceFields(response, allowMissing: true);
+        if (info.MacPresent && !string.Equals(info.Mac, peerMac, StringComparison.OrdinalIgnoreCase) ||
+            info.Ipv4Present && info.Ip != peer.PeerAddress.ToString())
+            return SharingEvent.OwnerChanged;
+        return info.MacPresent && info.Ipv4Present ? SharingEvent.OwnerConfirmed : SharingEvent.OwnerNoAddress;
+    }
+    // A V1 group owner can open a return lane with CMD_CONN_V1_REQ instead
+    // of CMD_REUSE_REQ. Acknowledge only its original, still-live group.
+    // A repeated invitation on either control stream is the same use.
+    internal byte[]? ConfirmGroup(JsonElement request)
+    {
+        lock (gate)
+        {
+            EnsureOwned();
+            if (CheckGroup == null || request.GetProperty("KEY_COMMAND_TYPE").GetInt32() != Connect ||
+                !request.TryGetProperty("KEY_MAC", out var mac) || mac.ValueKind != JsonValueKind.String ||
+                !string.Equals(mac.GetString(), peerMac, StringComparison.OrdinalIgnoreCase) ||
+                !request.TryGetProperty("KEY_GC_MAC", out var gc) || gc.ValueKind != JsonValueKind.String ||
+                !string.Equals(gc.GetString(), ownMac, StringComparison.OrdinalIgnoreCase) ||
+                CheckGroup(request) is not { } address)
+                return null;
+            TcpDirectProtocol.ValidateAddress(address);
+            if (address.Equals(peer.PeerAddress))
+                throw new InvalidDataException("The local and peer group addresses must differ.");
+            confirmedUse = true;
+            return JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                KEY_VERSION = 2, KEY_COMMAND_TYPE = 9, KEY_CONTENT_TYPE = 3, KEY_RESULT = 0,
+                KEY_MAC = ownMac, KEY_IP = address.ToString(), KEY_GC_IP = address.ToString()
+            });
         }
     }
     // V1 may ask for the interface again before opening the callback. Only
@@ -82,12 +124,18 @@ public sealed class OwnedP2pLinkLease : IDisposable
                 --remoteUses;
                 return null;
             }
+            if (command == Disconnect && confirmedUse)
+            {
+                confirmedUse = false;
+                return null;
+            }
             if (command != Disconnect && !(command == ForceDisconnect && PeerDisconnected != null))
                 throw new NotSupportedException("Unsupported owned-link lease operation.");
             if (PeerDisconnected == null)
                 return null;
             disposed = true;
             remoteUses = 0;
+            confirmedUse = false;
         }
         // Never run owner cancellation under the lease lock.
         PeerDisconnected();
@@ -99,6 +147,7 @@ public sealed class OwnedP2pLinkLease : IDisposable
         {
             disposed = true;
             remoteUses = 0;
+            confirmedUse = false;
         }
     }
 }

@@ -9,6 +9,8 @@ namespace HwCommShare.Independent;
 // cross this interface. Only the current owner of the session can subscribe.
 internal enum SharingEvent
 {
+    WifiGroup, BluetoothGroup, GroupMismatch, CheckingOwner, OwnerConfirmed, OwnerNoAddress,
+    OwnerNoReply, OwnerChanged,
     EndpointAgreed, InitialConnected, InitialVerified, InitialData, InitialAccepted, InitialClosed, EndpointReused,
     WifiReuse, BluetoothReuse, WifiEndpoint, BluetoothEndpoint, BluetoothInner,
     IncomingTcp, UnsupportedDirect, UnsupportedProxy, SignalTcp, SignalBluetooth,
@@ -37,6 +39,7 @@ public sealed class PairedSharingSession
     private readonly ConcurrentQueue<object> events=new();private int started;
     internal Action<SharingEvent>? Progress { get; init; }
     internal Func<OwnedP2pLinkLease, IDisposable>? RegisterLink { get; init; }
+    internal Func<System.Text.Json.JsonElement, IPAddress?>? CheckGroup { get; init; }
     internal TimeSpan? SignalLimit { get; init; }
     internal TimeSpan? SignalAfterClose { get; init; }
     internal bool StopOnMobileFailure { get; init; }
@@ -56,6 +59,18 @@ public sealed class PairedSharingSession
         string? failureStage = null;
         int? phoneResult = null;
         int peerDisconnected = 0;
+        int controlLost = 0;
+        Task? controlWatch = null;
+        async Task WatchControlAsync(Task completion)
+        {
+            // A late group-owner response can invalidate the link while we
+            // are blocked on a different socket or the initial BR reply.
+            // Supervise the authenticated reader even before admission.
+            await completion.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            if (life.IsCancellationRequested) return;
+            Interlocked.Exchange(ref controlLost, 1);
+            life.Cancel();
+        }
         void Disconnect()
         {
             Interlocked.Exchange(ref peerDisconnected, 1);
@@ -71,7 +86,11 @@ public sealed class PairedSharingSession
             modem=new(br.Own.DeviceId,br.PeerDeviceId,requestNetwork,handleUser,localNetworkId,observeUser)
                 { Progress = Progress, StopOnMobileFailure = StopOnMobileFailure };
             if (ownLinkMac != null && linkAlive != null)
-                lease = new(p2p, ownLinkMac, linkAlive) { PeerDisconnected = RegisterLink == null ? null : Disconnect };
+                lease = new(p2p, ownLinkMac, linkAlive)
+                {
+                    PeerDisconnected = RegisterLink == null ? null : Disconnect,
+                    CheckGroup = CheckGroup
+                };
             control=new(p2p,businessListener,uid,life.Token,lease,Progress);
             if (BluetoothStart && !WaitForApproval)
                 throw new InvalidOperationException("Bluetooth open requires application admission checks.");
@@ -88,10 +107,19 @@ public sealed class PairedSharingSession
             }
             if (!WaitForApproval) StartApplications();
             if (lease != null) registration = RegisterLink?.Invoke(lease);
+            // The link handshake is a one-way Wi-Fi Direct message. Endpoint
+            // discovery runs in another SoftBus module and can overtake it.
+            // Give the group owner a turn on that same control stream first.
+            if (lease?.CheckGroup != null)
+            {
+                controlWatch = WatchControlAsync(control.Completion);
+                await control.CheckOwnerAsync(life.Token);
+            }
             var endpoint=await control.RequestEndpointAsync(life.Token);
             Progress?.Invoke(SharingEvent.EndpointAgreed);
             // Both transports need the live, peer-bound Wi-Fi listener for
             // callbacks. Exactly one of them opens the initial application.
+            if (lease?.CheckGroup != null) lease.EnsureOwned();
             if (BluetoothStart)
             {
                 life.Token.ThrowIfCancellationRequested();
@@ -158,7 +186,7 @@ public sealed class PairedSharingSession
             }
         }
         catch(OperationCanceledException)when(token.IsCancellationRequested){}
-        catch (OperationCanceledException) when (Progress != null && !opened)
+        catch (OperationCanceledException) when (Progress != null && !opened && Volatile.Read(ref controlLost) == 0)
         {
             failureStage = "channel-timeout";
         }
@@ -204,6 +232,7 @@ public sealed class PairedSharingSession
                 }
             }
             if(control is not null)await control.DisposeAsync();
+            if (controlWatch != null) await controlWatch;
             if(incoming is not null)await incoming.DisposeAsync();
             if(proxy is not null)await proxy.DisposeAsync();
             initial?.Dispose();lease?.Dispose();CryptographicOperations.ZeroMemory(appKey);

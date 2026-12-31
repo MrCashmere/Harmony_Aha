@@ -11,7 +11,7 @@ internal sealed class BluetoothInitial(SyntheticPeer peer, TestRadio radio, stri
     internal int Opens { get; private set; }
     internal int Resets { get; private set; }
     internal bool Crossed => mode is "open-br-early" or "open-br-crossed-wrong";
-    internal bool NoStatus => mode is "open-br-no-status" or "open-br-silent";
+    internal bool NoStatus => mode is "open-br-no-status" or "open-br-silent" or "open-br-owner-br" or "open-br-owner-wifi";
     internal bool Closes => NoStatus || mode is "open-br-wifi" or "open-br-early" or "open-br-late-ack";
 
     internal bool Post(ConnectionFrame frame)
@@ -46,7 +46,7 @@ internal sealed class BluetoothInitial(SyntheticPeer peer, TestRadio radio, stri
                 stop.Cancel();
                 return false;
             }
-            if (mode == "open-br-no-reply")
+            if (mode is "open-br-no-reply" or "open-br-owner-late-wrong")
                 return false;
             if (mode is "open-br-redacted" or "open-br-inner")
             {
@@ -97,7 +97,7 @@ internal sealed class BluetoothInitial(SyntheticPeer peer, TestRadio radio, stri
             That(pong.RootElement.GetProperty("IDENTITY").GetString() == received.Identity);
             if (NoStatus)
             {
-                await Task.Delay(650, token);
+                await Task.Delay(480, token);
                 Control(3);
                 return mode != "open-br-silent";
             }
