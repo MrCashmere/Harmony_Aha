@@ -494,11 +494,16 @@ internal sealed partial class MainWindow : Window
         };
         content.Children.Add(Hero(title, Words.Error(state.Fault), false, true));
         content.Children.Add(Card(Stack(10, Text("最后一步", 12, Muted), Text(Words.Step(model.LastStep), 16, Ink, true),
-            Rule(), Text(state.Fault + (state.PeerCode == null ? "" : "  ·  " + state.PeerCode), 13, Muted))));
+            Rule(), Text(state.Fault + (state.PeerCode == null ? "" : "  ·  " + state.PeerCode) +
+                (state.NativeCode == null ? "" : "  ·  macOS  " + state.NativeCode), 13, Muted))));
         if (state.Fault == Fault.Restore || model.Previous == Operation.Load)
             ShowActions(Flat("设置", "manage", () => Navigate(Panel.Preferences)), Primary("重试恢复", "recover", model.Load));
         else if (model.Saved != null)
             ShowActions(Flat("设置", "manage", () => Navigate(Panel.Preferences)), Primary("重新连接", "retry", ConfirmConnection));
+        else if (model.Previous == Operation.Pair && model.Selected != null &&
+            state.Fault is Fault.RadioOpen or Fault.RadioLink or Fault.RadioLinkTimeout or Fault.Service or
+                Fault.ServiceTimeout or Fault.ChannelTimeout or Fault.RadioLost or Fault.RadioBusy)
+            ShowActions(Flat("重新搜索", "rescan", model.Search), PairedButton(), Primary("重试配对", "retry-pair", model.Pair));
         else
             ShowActions(Flat("查看权限", "permissions", () => Navigate(Panel.Preferences)), PairedButton(), Primary("重新搜索", "rescan", model.Search));
     }

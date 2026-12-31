@@ -20,6 +20,8 @@ internal sealed class OfflineClient : IMobileClient
     internal int NearbySearches, PairedLists;
     internal bool PairedEmpty, HoldSearch, FailSearch;
     internal Action<Phone>? LateResult;
+    internal TaskCompletionSource? ChannelGate;
+    internal Fault? RadioFailure;
     internal bool Refuse, Idle, Drop, SuggestDns, ChangedDns;
     private TaskCompletionSource? check;
     public Task RecoverAsync(CancellationToken token) => Task.CompletedTask;
@@ -48,6 +50,15 @@ internal sealed class OfflineClient : IMobileClient
     public async Task PairAsync(Phone phone, IFeedback ui, CancellationToken token)
     {
         Program.Expect(phone == Phone);
+        ui.Report(new(Phase.WaitingForInquiry));
+        ui.Report(new(Phase.LinkingRadio));
+        ui.Report(new(Phase.QueryingService));
+        ui.Report(new(Phase.OpeningRfcomm));
+        if (ChannelGate != null)
+            await ChannelGate.Task.WaitAsync(token);
+        if (RadioFailure is Fault reason)
+            throw new ShareException(reason, nativeStatus: reason == Fault.RadioOpen ? unchecked((int)0xE00002BC) : null);
+        ui.Report(new(Phase.RadioReady));
         ui.Report(new(Phase.ConfirmPhone));
         var pin = await ui.EnterPinAsync(token);
         try
@@ -136,7 +147,9 @@ internal static class Program
         var frame = window.CaptureRenderedFrame() ?? throw new InvalidOperationException("Skia headless rendering unavailable.");
         using (frame)
             frame.Save(Path.Combine(directory, name + ".png"));
-        foreach (var label in window.GetVisualDescendants().OfType<TextBlock>().Where(t => t.IsVisible && !string.IsNullOrEmpty(t.Text)))
+        // An indeterminate progress bar has a percentage label inside a
+        // hidden template parent. Only check labels visible through the tree.
+        foreach (var label in window.GetVisualDescendants().OfType<TextBlock>().Where(t => t.IsEffectivelyVisible && !string.IsNullOrEmpty(t.Text)))
         {
             if (label.Bounds.Width < 1 && label.Text!.Trim().Length > 0)
                 throw new Exception("Invisible label " + label.Text);
@@ -193,8 +206,41 @@ internal static class Program
         await model.Current;
         await Click("device-0");
         await Capture("03-device");
+        int searches = client.NearbySearches;
+        client.RadioFailure = Fault.ChannelTimeout;
+        client.ChannelGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
         await Click("pair");
+        await Until(() => model.State.Phase == Phase.OpeningRfcomm);
+        await Capture("18-opening-channel");
+        client.ChannelGate.TrySetResult();
+        await model.Current;
+        Expect(model.State.Fault == Fault.ChannelTimeout && model.Selected == OfflineClient.Phone && !model.PinAllowed);
+        Expect(model.LastStep == Phase.OpeningRfcomm && model.Saved == null);
+        await Capture("19-channel-timeout");
+        client.RadioFailure = Fault.RadioOpen;
+        client.ChannelGate = null;
+        window.Width = 575;
+        window.Height = 605;
+        await Click("retry-pair");
+        await model.Current;
+        Expect(model.State.NativeCode == "0xE00002BC" && model.State.PeerCode == null);
+        using (var report = System.Text.Json.JsonDocument.Parse(model.Diagnostics()))
+        {
+            var root = report.RootElement;
+            Expect(root.GetProperty("format").GetInt32() == 2 && root.GetProperty("selectedSystemPaired").GetBoolean() &&
+                !root.GetProperty("paired").GetBoolean());
+            Expect(root.GetProperty("events").EnumerateArray().Last().GetProperty("NativeCode").GetString() == "0xE00002BC");
+        }
+        await Capture("20-channel-status");
+        ExpectInWindow("retry-pair");
+        ExpectInWindow("system-paired");
+        ExpectInWindow("rescan");
+        window.Width = 684;
+        window.Height = 660;
+        client.RadioFailure = null;
+        await Click("retry-pair");
         await Until(() => model.PinAllowed);
+        Expect(client.NearbySearches == searches);
         await Capture("04-pin");
         var entry = Find<TextBox>("pin");
         entry.Text = "0123x4";

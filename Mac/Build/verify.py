@@ -113,6 +113,7 @@ def macho(path):
     assert at==32+cmdsz and sig and sum(sig)<=len(b)
     if primary: managed(b)
     if path.name=='libCommShareNative.dylib':
+        assert b'CSFixture' not in b and b'cs_fixture_step' not in b, 'Unexpected test bridge'
         assert set(['IOBluetooth','CoreWLAN','CoreLocation','CoreBluetooth','Security','Foundation','ServiceManagement']).issubset(deps)
         for entry in ('bridge_size','permission','login','secret_read','secret_save','secret_delete',
                       'bt_start','bt_paired','bt_stop','bt_write','wifi_info','wifi_join','wifi_leave'):

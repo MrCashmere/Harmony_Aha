@@ -27,6 +27,7 @@ void cs_bt_write(int64_t owner,const uint8_t *data,int length);
 // A manually drained queue makes the order of cancellation and late events
 // reproducible without timers. No system device, radio, or main loop needed.
 typedef void (^CSTask)(void);
+void CSRadioAfter(unsigned milliseconds,CSTask block);
 void CSEnqueue(void *queue,CSTask block);
 #undef dispatch_get_main_queue
 #undef dispatch_async

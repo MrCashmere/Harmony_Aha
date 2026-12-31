@@ -17,6 +17,10 @@
 #import <ServiceManagement/ServiceManagement.h>
 #endif
 #define CS_API __attribute__((visibility("default")))
+static inline void CSRadioAfter(unsigned milliseconds,dispatch_block_t task) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)milliseconds*NSEC_PER_MSEC),
+                   dispatch_get_main_queue(),task);
+}
 static inline void CSMain(dispatch_block_t block) {
     if (pthread_main_np()) block();
     else dispatch_sync(dispatch_get_main_queue(), block);

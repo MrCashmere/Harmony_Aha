@@ -132,14 +132,15 @@ internal sealed class MobileClient(Registry registry, IRadio radio, ITrustProtoc
         var identity = new LocalIdentity(1, Convert.ToHexString(RandomNumberGenerator.GetBytes(32)), Guid.NewGuid().ToString("D"), DateTimeOffset.UtcNow);
         ui.Report(new(Phase.OpeningRadio));
         IndependentBinding bound;
-        using (var pairing = await radio.ConnectAsync(device, token))
+        using (var pairing = await radio.ConnectAsync(device, token, ui))
             bound = await protocol.PairAsync(pairing, identity, ui, token);
         using var candidate = new PairProfile(device, identity, bound);
         candidate.Validate();
         ui.Report(new(Phase.VerifyPairing));
         await Task.Delay(settleMs, token);
         // A PIN exchange alone never promotes a candidate to saved credentials.
-        using var verification = await radio.ConnectAsync(device, token);
+        using var verification = await radio.ConnectAsync(device, token, ui);
+        ui.Report(new(Phase.VerifyPairing));
         await protocol.VerifyAsync(verification, candidate, null, token);
         token.ThrowIfCancellationRequested();
         registry.SaveProfile(candidate);
@@ -172,7 +173,7 @@ internal sealed class MobileClient(Registry registry, IRadio radio, ITrustProtoc
         await stations.RecoverAsync(token);
         var station = await stations.PrepareAsync(automatic, token);
         ui.Report(new(Phase.OpeningRadio));
-        using var connection = await radio.ConnectAsync(profile.Device, token);
+        using var connection = await radio.ConnectAsync(profile.Device, token, ui);
         ui.Report(new(Phase.Authenticate));
         var cell = new CellularSession(check, ui);
         Volatile.Write(ref live, cell);

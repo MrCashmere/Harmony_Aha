@@ -23,7 +23,7 @@ internal static class Integration
         internal int Opens;
         public Task<IReadOnlyList<Phone>> DiscoverAsync(DiscoveryMode mode, Action<Phone> found, CancellationToken token)
             => throw new InvalidOperationException("An existing pairing should not require discovery.");
-        public Task<IRfcommTransport> ConnectAsync(Phone phone, CancellationToken token)
+        public Task<IRfcommTransport> ConnectAsync(Phone phone, CancellationToken token, IFeedback? feedback = null)
         {
             That(phone == Fixture.Phone && ++Opens == 1);
             return Task.FromResult<IRfcommTransport>(radio);

@@ -29,14 +29,14 @@ internal sealed class Bluetooth : IRadio
         catch { operation.Fail(Fault.RadioLost); }
     }
 
-    private sealed class Operation(Action<Phone>? found) : IDisposable
+    private sealed class Operation(Action<Phone>? found, IFeedback? feedback = null) : IDisposable
     {
         private readonly long id = Interlocked.Increment(ref nextId);
         private readonly ConcurrentDictionary<string, Phone> devices = new();
         private readonly TaskCompletionSource ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private RadioStream? stream;
         private TaskCompletionSource? write;
-        private int ended;
+        private int ended, step;
         internal async Task Start(string? address, CancellationToken token, DiscoveryMode mode = DiscoveryMode.Nearby)
         {
             token.ThrowIfCancellationRequested();
@@ -45,13 +45,25 @@ internal sealed class Bluetooth : IRadio
             if (address is null && mode == DiscoveryMode.SystemPaired)
                 cs_bt_paired(id, Callback);
             else
-                cs_bt_start(id, address?.Replace(':', '-'), address is null ? null : SoftBusFrames.ServiceId.ToByteArray(bigEndian: true), Callback);
+                cs_bt_start(id, address, address is null ? null : SoftBusFrames.ServiceId.ToByteArray(bigEndian: true), Callback);
             try
             {
-                await ready.Task.WaitAsync(TimeSpan.FromSeconds(address is null ? 23 : 22), token);
+                // Native deadlines cover the link, service lookup and channel
+                // separately. This guard also handles a stalled system queue.
+                await ready.Task.WaitAsync(TimeSpan.FromSeconds(address is null ? 19 : 43), token);
             }
             catch (TimeoutException) when (address is null && !devices.IsEmpty) { }
-            catch (TimeoutException) { throw new ShareException(address is null ? Fault.Discovery : Fault.RadioOpen); }
+            catch (TimeoutException)
+            {
+                throw new ShareException(address is null ? Fault.Discovery : Volatile.Read(ref step) switch
+                {
+                    1 => Fault.RadioBusy,
+                    2 => Fault.RadioLinkTimeout,
+                    3 or 4 => Fault.ServiceTimeout,
+                    5 => Fault.ChannelTimeout,
+                    _ => Fault.RadioOpen
+                });
+            }
             token.ThrowIfCancellationRequested();
         }
         internal RadioStream Stream => stream ?? throw new ShareException(Fault.RadioOpen);
@@ -95,6 +107,7 @@ internal sealed class Bluetooth : IRadio
                     var local = Phone.Normalize(Marshal.PtrToStringUTF8(label));
                     ulong? radio = local == null ? null : ulong.Parse(local.Replace(":", ""), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
                     stream = new RadioStream(radio, status, Send, Dispose);
+                    feedback?.Report(new(Phase.RadioReady));
                     if (!ready.TrySetResult())
                         stream.Dispose();
                     break;
@@ -123,14 +136,33 @@ internal sealed class Bluetooth : IRadio
                             3 or 4 => Fault.Service,
                             5 => Fault.RadioOpen,
                             9 => Fault.RadioBusy,
+                            10 => Fault.RadioLink,
+                            11 => Fault.RadioLinkTimeout,
+                            12 => Fault.ServiceTimeout,
+                            13 => Fault.ChannelTimeout,
                             _ => Fault.RadioLost
-                        });
+                        }, length);
+                    break;
+                case 7:
+                    // Stage and Ended carry only numeric IOReturn values in
+                    // the length slot. Never turn device-supplied text into a log.
+                    Volatile.Write(ref step, status);
+                    Phase phase = status switch
+                    {
+                        1 => Phase.WaitingForInquiry,
+                        2 => Phase.LinkingRadio,
+                        3 => Phase.QueryingService,
+                        4 => Phase.TargetingService,
+                        5 => Phase.OpeningRfcomm,
+                        _ => Phase.OpeningRadio
+                    };
+                    feedback?.Report(new(phase, NativeStatus: length == 0 ? null : length));
                     break;
             }
         }
-        internal void Fail(Fault error)
+        internal void Fail(Fault error, int nativeStatus = 0)
         {
-            ready.TrySetException(new ShareException(error));
+            ready.TrySetException(new ShareException(error, nativeStatus: nativeStatus == 0 ? null : nativeStatus));
             Interlocked.Exchange(ref write, null)?.TrySetException(new ShareException(error));
             stream?.End();
             Dispose();
@@ -152,12 +184,12 @@ internal sealed class Bluetooth : IRadio
         await op.Start(null, token, mode);
         return op.Results;
     }
-    public async Task<IRfcommTransport> ConnectAsync(Phone phone, CancellationToken token)
+    public async Task<IRfcommTransport> ConnectAsync(Phone phone, CancellationToken token, IFeedback? feedback = null)
     {
         await Darwin.AuthorizeAsync(true, token);
         if (Phone.Normalize(phone.Address) != phone.Address)
             throw new ShareException(Fault.BadProfile);
-        var op = new Operation(null);
+        var op = new Operation(null, feedback);
         try
         {
             await op.Start(phone.Address, token);

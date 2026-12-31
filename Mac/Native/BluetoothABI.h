@@ -3,6 +3,7 @@
 #pragma once
 typedef int IOReturn;
 typedef unsigned char BluetoothRFCOMMChannelID;
+@class NSDate;
 @class IOBluetoothDevice, IOBluetoothDeviceInquiry, IOBluetoothRFCOMMChannel;
 @protocol IOBluetoothDeviceAsyncCallbacks
 - (void)remoteNameRequestComplete:(IOBluetoothDevice *)device status:(IOReturn)status;
@@ -37,6 +38,9 @@ typedef unsigned char BluetoothRFCOMMChannelID;
 @interface IOBluetoothRFCOMMChannel : NSObject
 - (IOReturn)closeChannel;
 - (IOReturn)setDelegate:(id)delegate;
+- (id)delegate;
+- (IOBluetoothDevice *)getDevice;
+- (BluetoothRFCOMMChannelID)getChannelID;
 - (IOReturn)writeAsync:(void *)data length:(unsigned short)length refcon:(void *)refcon;
 - (unsigned short)getMTU;
 - (BOOL)isOpen;
@@ -47,7 +51,11 @@ typedef unsigned char BluetoothRFCOMMChannelID;
 - (NSString *)addressString;
 - (NSString *)name;
 - (BOOL)isPaired;
+- (BOOL)isConnected;
+- (IOReturn)openConnection:(id)target;
+- (IOReturn)performSDPQuery:(id)target;
 - (IOReturn)performSDPQuery:(id)target uuids:(NSArray *)uuids;
+- (NSDate *)getLastServicesUpdate;
 - (IOBluetoothSDPServiceRecord *)getServiceRecordForUUID:(IOBluetoothSDPUUID *)uuid;
 - (IOReturn)openRFCOMMChannelAsync:(IOBluetoothRFCOMMChannel **)channel withChannelID:(BluetoothRFCOMMChannelID)channelID delegate:(id)delegate;
 @end
@@ -55,6 +63,7 @@ typedef unsigned char BluetoothRFCOMMChannelID;
 + (instancetype)inquiryWithDelegate:(id)delegate;
 - (void)setInquiryLength:(unsigned char)length;
 - (void)setUpdateNewDeviceNames:(BOOL)value;
+- (NSArray *)foundDevices;
 - (void)setDelegate:(id)delegate;
 - (IOReturn)start;
 - (IOReturn)stop;

@@ -126,13 +126,15 @@ internal sealed partial class MainWindow
             string label = stamp.Fault ?? stamp.Phase;
             if (stamp.Result != null)
                 label += "  " + stamp.Result;
+            if (stamp.NativeCode != null)
+                label += "  ·  " + stamp.NativeCode;
             log.Children.Add(Columns("86,*,1.2*", Text(stamp.Utc.ToLocalTime().ToString("HH:mm:ss"), 12, Muted),
                 Text(Words.Step(phase), 13, Ink), Text(label, 12, stamp.Fault == null ? Muted : Danger)));
         }
         if (log.Children.Count == 0)
             log.Children.Add(Text("还没有操作记录。", 14, Muted));
         content.Children.Add(Card(new ScrollViewer { Content = log, MaxHeight = 320, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled }));
-        content.Children.Add(Text("导出的 JSON 包含系统版本、连接阶段和错误编号。设备名称、地址、网络名称、配对码和密钥不会写入。", 13, Muted));
+        content.Children.Add(Text("导出的 JSON 包含系统版本、配对状态、连接阶段和错误编号。不会写入设备名称、地址、网络名称、配对码或密钥。", 13, Muted));
         content.Children.Add(Text(PanelModel.ClientName + "  ·  Apple Silicon", 12, Muted));
     }
     private async Task ExportAsync()

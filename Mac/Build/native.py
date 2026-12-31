@@ -22,7 +22,7 @@ frameworks = {
 objc = ('_OBJC_CLASS_$_NSObject _OBJC_METACLASS_$_NSObject _OBJC_EHTYPE_id ___objc_personality_v0 '
         '__objc_empty_cache _objc_alloc _objc_autoreleasePoolPop _objc_autoreleasePoolPush _objc_begin_catch '
         '_objc_end_catch _objc_exception_rethrow _objc_msgSend _objc_release _objc_retain _objc_terminate '
-        '_objc_retainAutoreleasedReturnValue _objc_storeStrong _objc_retainBlock _objc_alloc_init').split()
+        '_objc_autoreleaseReturnValue _objc_retainAutoreleasedReturnValue _objc_storeStrong _objc_retainBlock _objc_alloc_init').split()
 
 def imports(directory, lib, path, symbols):
     # No executable stubs or runtime fallback. ld must resolve every import.

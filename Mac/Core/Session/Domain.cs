@@ -9,7 +9,8 @@ namespace CommShare.Mac;
 
 internal enum Phase
 {
-    Loading, Ready, Searching, ListingPaired, OpeningRadio, ConfirmPhone, EnterPin, PairProof, VerifyPairing,
+    Loading, Ready, Searching, ListingPaired, OpeningRadio, WaitingForInquiry, LinkingRadio, QueryingService,
+    TargetingService, OpeningRfcomm, RadioReady, ConfirmPhone, EnterPin, PairProof, VerifyPairing,
     Preflight, Authenticate, QueryGroup, AskGroup, Joining, Addressing, LinkAuthentication,
     OpenChannel, RequestMobile, AuthorizeRoute, ConfigureRoute, VerifyInternet,
     Online, LinkOnly, Restoring, Stopped, Failed
@@ -18,7 +19,8 @@ internal enum Phase
 internal enum Fault
 {
     None, Internal, NativeUnavailable, Keychain, BadProfile, RadioPermission, RadioOff,
-    Discovery, Service, RadioOpen, RadioLost, RadioBusy, PairRefused, PairExpired, PairValidation,
+    Discovery, RadioLink, RadioLinkTimeout, Service, ServiceTimeout, RadioOpen, ChannelTimeout,
+    RadioLost, RadioBusy, PairRefused, PairExpired, PairValidation,
     PeerIdentity, AdditionalProof, Authentication, AuthenticationTimeout, Location, LocalNetwork,
     WifiOff, WifiIdentity, WrongNetwork, GroupTimeout, GroupRejected, GroupInvalid, GroupBusy,
     Scan, NetworkMissing, NetworkMismatch, Associate, LinkLost, AddressConflict,
@@ -27,14 +29,19 @@ internal enum Fault
     Restore, AutomaticSuspended
 }
 
-internal sealed class ShareException(Fault fault, int? peerCode = null, Exception? inner = null)
+internal sealed class ShareException(Fault fault, int? peerCode = null, Exception? inner = null, int? nativeStatus = null)
     : Exception(fault.ToString(), inner)
 {
     internal Fault Fault { get; } = fault;
     internal int? PeerCode { get; } = peerCode;
+    internal int? NativeStatus { get; } = nativeStatus;
 }
 
-internal readonly record struct ProgressInfo(Phase Phase, Fault Fault = Fault.None, int? PeerCode = null, bool CanUsePhoneDns = false);
+internal readonly record struct ProgressInfo(Phase Phase, Fault Fault = Fault.None, int? PeerCode = null,
+    bool CanUsePhoneDns = false, int? NativeStatus = null)
+{
+    internal string? NativeCode => NativeStatus is int status ? $"0x{status:X8}" : null;
+}
 internal readonly record struct Traffic(long Received, long Sent);
 internal interface IFeedback
 {
@@ -166,7 +173,7 @@ internal enum DiscoveryMode { Nearby, SystemPaired }
 internal interface IRadio
 {
     Task<IReadOnlyList<Phone>> DiscoverAsync(DiscoveryMode mode, Action<Phone> found, CancellationToken token);
-    Task<IRfcommTransport> ConnectAsync(Phone phone, CancellationToken token);
+    Task<IRfcommTransport> ConnectAsync(Phone phone, CancellationToken token, IFeedback? feedback = null);
 }
 internal static class WifiFacts
 {

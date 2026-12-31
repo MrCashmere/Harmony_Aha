@@ -12,6 +12,10 @@ enum { kCWSecurityWPA2Personal=4, kCWSecurityNone=0, kCWInterfaceModeStation=1,
        kCWChannelBand2GHz=1, kCWChannelBand5GHz=2, kCWChannelBand6GHz=3,
        kBluetoothHCIPowerStateON=1, errSecItemNotFound=-25300, errSecDuplicateItem=-25299 };
 @class NSError, NSDictionary, NSString, NSArray, CBManager;
+@interface NSDate : NSObject
+- (BOOL)isEqualToDate:(NSDate *)other;
+- (double)timeIntervalSinceNow;
+@end
 @interface NSString : NSObject
 + (instancetype)stringWithUTF8String:(const char *)s;
 - (const char *)UTF8String;

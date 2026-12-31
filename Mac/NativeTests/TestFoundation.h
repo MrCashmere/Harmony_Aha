@@ -15,6 +15,10 @@ __attribute__((objc_root_class))
 + (instancetype)stringWithUTF8String:(const char *)s;
 - (const char *)UTF8String;
 @end
+@interface NSDate : NSObject
+- (BOOL)isEqualToDate:(NSDate *)other;
+- (double)timeIntervalSinceNow;
+@end
 @interface NSData : NSObject
 + (instancetype)dataWithBytes:(const void *)bytes length:(NSUInteger)length;
 - (const void *)bytes;

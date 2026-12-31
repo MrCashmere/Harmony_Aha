@@ -4,7 +4,11 @@ using System.Runtime.InteropServices;
 // P/Invoke, ARC, callbacks and packet framing, without a live Bluetooth radio.
 internal static class NativeRadioTests
 {
-    private enum Step { Pump, ListPaired, CompleteScan, FreeInquiry, Connect, VerifyClosed }
+    private enum Step
+    {
+        Pump, ListPaired, CompleteScan, FreeInquiry, Connect, VerifyClosed,
+        HoldStop, AfterStop, ExistingChannel, StallLink, StallService, StallChannel, RejectChannel
+    }
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate uint Drive(Step command);
     internal static void Add()
@@ -66,5 +70,49 @@ internal static class NativeRadioTests
             }
             drive(Step.VerifyClosed);
         });
+        Case("NativeRadio / cancelled scan, 900 ms handoff and open channel without callback", async () =>
+        {
+            using var stop = new CancellationTokenSource();
+            var cancelled = client.SearchAsync(DiscoveryMode.Nearby, _ => { }, stop.Token);
+            drive(Step.HoldStop);
+            stop.Cancel();
+            await RejectAsync<OperationCanceledException>(() => cancelled);
+            drive(Step.AfterStop);
+            var feedback = new Observer();
+            var connecting = radio.ConnectAsync(phone, default, feedback);
+            drive(Step.Pump);
+            That(!connecting.IsCompleted && feedback.Events.Single().Phase == Phase.WaitingForInquiry);
+            drive(Step.FreeInquiry);
+            drive(Step.ExistingChannel);
+            using (await connecting)
+            {
+                That(feedback.Events.Select(e => e.Phase).SequenceEqual(new[]
+                {
+                    Phase.WaitingForInquiry, Phase.QueryingService, Phase.OpeningRfcomm, Phase.RadioReady
+                }));
+            }
+            drive(Step.VerifyClosed);
+        });
+        foreach (var (step, last, fault) in new[]
+        {
+            (Step.StallLink, Phase.LinkingRadio, Fault.RadioLinkTimeout),
+            (Step.StallService, Phase.TargetingService, Fault.ServiceTimeout),
+            (Step.StallChannel, Phase.OpeningRfcomm, Fault.ChannelTimeout),
+            (Step.RejectChannel, Phase.OpeningRfcomm, Fault.RadioOpen)
+        })
+        {
+            Case($"NativeRadio / {step} reports the exact step and system status", async () =>
+            {
+                var feedback = new Observer();
+                var pairing = client.PairAsync(phone, feedback, default);
+                drive(step);
+                var failure = await RejectAsync<ShareException>(() => pairing);
+                That(failure.Fault == fault && feedback.Events.Last().Phase == last);
+                That(failure.PeerCode == null && failure.NativeStatus ==
+                    (step == Step.RejectChannel ? unchecked((int)0xE00002BC) : null));
+                That(feedback.Events.All(e => e.Phase != Phase.EnterPin) && client.Saved() == null);
+                drive(step is Step.StallChannel or Step.RejectChannel ? Step.VerifyClosed : Step.Pump);
+            });
+        }
     }
 }

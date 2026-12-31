@@ -12,7 +12,7 @@ internal enum Operation
 {
     None, Load, Search, Pair, Share, Save, Forget
 }
-internal readonly record struct EventStamp(DateTimeOffset Utc, string Phase, string? Fault, int? Result);
+internal readonly record struct EventStamp(DateTimeOffset Utc, string Phase, string? Fault, int? Result, string? NativeCode);
 
 internal sealed class PanelModel(IMobileClient client)
 {
@@ -71,11 +71,12 @@ internal sealed class PanelModel(IMobileClient client)
     internal bool Live => Running == Operation.Share && State.Phase is Phase.Online or Phase.LinkOnly;
     internal string Diagnostics() => JsonSerializer.Serialize(new
     {
-        format = 1,
+        format = 2,
         client = ClientName,
         system = Environment.OSVersion.Version.ToString(),
         cpu = RuntimeInformation.ProcessArchitecture.ToString(),
         paired = Saved != null,
+        selectedSystemPaired = Selected?.SystemPaired,
         automatic = Saved?.Automatic ?? false,
         lastStep = LastStep.ToString(),
         events = journal.ToArray()
@@ -93,7 +94,8 @@ internal sealed class PanelModel(IMobileClient client)
                 ConnectedAt = Environment.TickCount64;
             if (journal.Count == 96)
                 journal.RemoveAt(0);
-            journal.Add(new(DateTimeOffset.UtcNow, info.Phase.ToString(), info.Fault == Fault.None ? null : info.Fault.ToString(), info.PeerCode));
+            journal.Add(new(DateTimeOffset.UtcNow, info.Phase.ToString(), info.Fault == Fault.None ? null : info.Fault.ToString(),
+                info.PeerCode, info.NativeCode));
         }
         Changed?.Invoke();
     }
@@ -257,7 +259,10 @@ internal sealed class PanelModel(IMobileClient client)
     private static Fault ByStage(Phase phase) => phase switch
     {
         Phase.Searching or Phase.ListingPaired => Fault.Discovery,
-        Phase.OpeningRadio => Fault.RadioOpen,
+        Phase.WaitingForInquiry => Fault.RadioBusy,
+        Phase.LinkingRadio => Fault.RadioLink,
+        Phase.QueryingService or Phase.TargetingService => Fault.Service,
+        Phase.OpeningRadio or Phase.OpeningRfcomm or Phase.RadioReady => Fault.RadioOpen,
         Phase.ConfirmPhone or Phase.EnterPin or Phase.PairProof => Fault.PairValidation,
         Phase.VerifyPairing or Phase.Authenticate => Fault.Authentication,
         Phase.QueryGroup or Phase.AskGroup => Fault.GroupInvalid,
@@ -309,7 +314,7 @@ internal sealed class PanelModel(IMobileClient client)
                     SocketException se when se.SocketErrorCode == SocketError.AccessDenied => Fault.LocalNetwork,
                     _ => ByStage(LastStep)
                 };
-                end = new(Phase.Failed, reason, (e as ShareException)?.PeerCode);
+                end = new(Phase.Failed, reason, (e as ShareException)?.PeerCode, NativeStatus: (e as ShareException)?.NativeStatus);
             }
         }
         finally
@@ -327,7 +332,8 @@ internal sealed class PanelModel(IMobileClient client)
         {
             string? tag = end.Fault switch
             {
-                Fault.RadioOpen or Fault.Service or Fault.RadioBusy => "bluetooth",
+                Fault.RadioOpen or Fault.RadioLink or Fault.RadioLinkTimeout or Fault.Service or
+                    Fault.ServiceTimeout or Fault.ChannelTimeout or Fault.RadioBusy => "bluetooth",
                 Fault.RadioLost => "bluetooth-lost",
                 Fault.LinkLost => "wifi-direct-lost",
                 Fault.GroupTimeout => "interface-timeout",

@@ -2,6 +2,11 @@
 #include <assert.h>
 #include <string.h>
 
+@implementation NSDate
+- (BOOL)isEqualToDate:(NSDate *)other { return self==other; }
+- (double)timeIntervalSinceNow { return -5; }
+@end
+
 @implementation NSString { char text[96]; }
 + (instancetype)stringWithUTF8String:(const char *)s {
     NSString *value=[self new];

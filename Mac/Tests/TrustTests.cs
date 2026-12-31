@@ -124,7 +124,7 @@ internal sealed class ScriptRadio : IRadio
         found(Fixture.Phone);
         return Task.FromResult<IReadOnlyList<Phone>>([Fixture.Phone]);
     }
-    public Task<IRfcommTransport> ConnectAsync(Phone phone, CancellationToken token)
+    public Task<IRfcommTransport> ConnectAsync(Phone phone, CancellationToken token, IFeedback? feedback = null)
     {
         var transport = new TestRadio();
         Open.Add(transport);
