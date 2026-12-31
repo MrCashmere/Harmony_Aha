@@ -1,61 +1,84 @@
-# CommShare
+<h1 align="center">
+  <img src="https://raw.githubusercontent.com/flypigJ/commshare/main/src/Desktop/Assets/Firmware/communicationshare.png" width="60" alt=""><br>
+  CommShare
+</h1>
 
-Use your Huawei phone’s mobile data on a Windows PC without turning on the phone’s hotspot.
+<p align="center">
+  Use your Huawei phone’s mobile data on Windows without turning on its hotspot.
+</p>
 
-**[Download CommShare.exe](https://github.com/flypigJ/commshare/releases/latest/download/CommShare.exe)** (Windows x64) · [Release notes](https://github.com/flypigJ/commshare/releases/latest) · [FAQ](https://github.com/flypigJ/commshare/blob/main/docs/FAQ.en.md) · [简体中文](README.md)
+<p align="center">
+  <a href="https://github.com/flypigJ/commshare/releases/latest/download/CommShare.exe"><img src="https://raw.githubusercontent.com/flypigJ/commshare/main/docs/images/download.svg" alt="Download CommShare.exe for Windows x64" width="202" height="44"></a><br>
+  <sub>Windows x64
+  · <a href="https://github.com/flypigJ/commshare/releases/latest">Release notes</a>
+  · <a href="https://github.com/flypigJ/commshare/blob/main/docs/FAQ.en.md">FAQ</a>
+  · <a href="README.md">简体中文</a></sub>
+</p>
 
-<p>
-  <img src="https://raw.githubusercontent.com/flypigJ/commshare/main/docs/images/wifi.png" width="256" alt="CommShare with Wi-Fi selected">
-  <img src="https://raw.githubusercontent.com/flypigJ/commshare/main/docs/images/mobile-data.png" width="256" alt="Mobile data selected, with upload and download indicators beside the signal bars">
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/flypigJ/commshare/main/docs/images/panel-dark.png">
+    <img src="https://raw.githubusercontent.com/flypigJ/commshare/main/docs/images/panel-light.png" width="268" hspace="8" vspace="4" alt="CommShare tray panel with Mobile data selected">
+  </picture>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/flypigJ/commshare/main/docs/images/quick-settings-dark.png">
+    <img src="https://raw.githubusercontent.com/flypigJ/commshare/main/docs/images/quick-settings-light.png" width="246" hspace="8" vspace="4" alt="Mobile data settings in Win+A">
+  </picture>
 </p>
 
 ## Connect your phone
 
-Your Huawei phone must support 通信共享 (communication sharing). You’ll need Bluetooth, Wi-Fi Direct and an x64 PC running Windows 10 (version 2004 or later) or Windows 11. The app is in Chinese.
+Your phone needs HarmonyOS 5 or later. Your PC must support Bluetooth and Wi-Fi Direct and run an x64 edition of Windows 10 (version 2004 or later) or Windows 11.
 
-1. Turn on Bluetooth on both devices. On the phone, enable Wi-Fi, mobile data and 通信共享, then open Bluetooth settings. CommShare tries to turn on the PC’s Wi-Fi when searching for or connecting to a phone.
-2. Double-click `CommShare.exe` and approve the administrator prompt with your current Windows account. The panel opens after approval.
-3. On the PC, select your phone and click **开始配对** (Start pairing). Confirm on your phone, enter the six-digit code on the PC and click **确认配对** (Confirm pairing).
-4. Click **开始共享** (Start sharing). If Npcap is missing, choose **Download and install** in the Windows dialog and follow the wizard. CommShare continues connecting after setup. Choose **Cancel** to return to the panel.
+1. Unlock your phone. Keep Bluetooth, Wi-Fi, mobile data, and **通信共享** (communication sharing) on. Leave Bluetooth settings open.
+2. Turn on Bluetooth on your PC. Double-click `CommShare.exe` and approve the administrator prompt.
+3. Select your phone on the PC and click **开始配对** (Start pairing). Confirm on your phone. Enter the six-digit authorization code on your PC and click **确认配对** (Confirm pairing).
+4. Click **开始共享** (Start sharing). If prompted to install Npcap, select **Download and install**. CommShare resumes the connection automatically after setup.
 
-If you’ll be offline when you first use CommShare, install [Npcap](https://npcap.com/#download) ahead of time. Connecting and checking for internet access can use mobile data.
-
-## Connect when you open the lid
-
-After pairing, right-click the blue CommShare icon in the tray and select **无网时连接已配对手机** (Connect to the paired phone when offline). To keep CommShare available after a restart, also select **登录后自动启动** (Start at sign-in). Approve any Windows administrator prompt with your current account.
-
-Leave CommShare running in the tray. When you open the lid, wake the PC or lose connectivity, CommShare gives Windows a moment to reconnect to Wi-Fi. If you’re still offline, it connects to the paired phone in the background. This mode works without a Huawei account and replaces **同账号自动连接** (Same account).
-
-**停止共享** (Stop sharing) and **取消连接** (Cancel connection) pause automatic connections for this run. Click **开始共享** (Start sharing) to resume.
+> Downloading [Npcap](https://npcap.com/#download) requires internet access. We recommend using Wi-Fi for your first connection.
 
 ## Switch networks
 
-By default, CommShare prefers Wi-Fi. If the panel says **电脑使用 Wi-Fi** (Using Wi-Fi), your phone is connected and on standby. CommShare tries to switch to your phone if Wi-Fi loses internet access, even when the PC remains connected to the access point. Windows notifies you when CommShare connects automatically or switches to the phone automatically.
+The line below the phone name shows the active network. The check mark shows your selection. When you see **电脑使用 Wi-Fi**, your phone is connected and on standby.
 
-To use your phone right away, click **移动数据** (Mobile data). Keep Wi-Fi on for the direct link to your phone.
+| Panel option | When to use it |
+| --- | --- |
+| **自动切换** (Automatic, default) | Prefer Wi-Fi. If Wi-Fi loses internet access, CommShare tries your phone and switches back when Wi-Fi recovers. |
+| **Wi-Fi** | Keep using the current Wi-Fi network. |
+| **移动数据** (Mobile data) | Use your phone now. Look for [电脑使用移动数据](https://raw.githubusercontent.com/flypigJ/commshare/main/docs/images/mobile-data.png) under its name to confirm the switch. |
 
-The check mark shows your selection. The line below the phone name shows the connection your PC is using, which may differ from the phone’s own default network. Select **自动切换** (Automatic) to prefer Wi-Fi again.
+Keep Wi-Fi on for both devices while using mobile data.
 
-When the PC uses mobile data, signal bars appear in the usual Windows Wi-Fi icon position. The arrows update once per second and show uploads and downloads independently. The label shows **4G** for a 4G reading and **5A** for a 5G reading. If Bluetooth omits the radio type while the PC uses the phone, the icon defaults to **5A**. This label alone cannot confirm 5G or 5G-Advanced service. The original network icon returns when the PC switches back to Wi-Fi.
+To disconnect, right-click the tray icon, select **打开通信共享** (Open CommShare), then click **停止共享** (Stop sharing).
 
-Click outside the panel to dismiss it. Sharing continues in the background. Click the blue CommShare icon in the system tray or double-click `CommShare.exe` again to reopen it. Click **停止共享** (Stop sharing) to disconnect.
+## Connect automatically after restarting your PC
 
-Hover over the tray icon to see **通信共享已连接** (Connected) or **通信共享未连接** (Disconnected). A connected PC can still use its own Wi-Fi. Open the panel to check the active network.
+After pairing, right-click the tray icon and enable **登录后自动连接** (Connect at sign-in). When you sign in to Windows after a restart, approve the administrator prompt. CommShare will try to connect to the last paired phone.
 
-Right-click the tray icon to see the session total, uploads and downloads. Only payload bytes sent over the phone link count toward these totals. Your carrier may meter data differently. The last session’s totals remain available until you start another connection or exit the app.
+- To connect only when offline, enable **无网时连接已配对手机** (Connect when offline). The sign-in option then reads **登录后自动启动** (Start at sign-in). After you open the lid, wake the PC, or lose connectivity, CommShare gives Windows time to reconnect to Wi-Fi.
+- This mode replaces **同账号自动连接** (Same account). [Compare automatic connection modes](https://github.com/flypigJ/commshare/blob/main/docs/FAQ.en.md#do-i-need-a-huawei-account).
+- **停止共享** (Stop sharing) and **取消连接** (Cancel connection) pause automatic connections for this run. Click **开始共享** (Start sharing) to resume.
 
-## Mobile data in Win+A
+Windows notifies you when CommShare automatically connects to the phone or switches to mobile data.
 
-Builds with the Quick Settings component add **移动数据** (Mobile data) to the Wi-Fi and Bluetooth grid. It starts in the third position. Drag it to move it. Blue indicates that traffic is using the phone. **待命** (Standby) means sharing is connected while the PC uses another network.
+## Manage CommShare in Quick Settings (Win+A)
 
-- Click the left side to use the phone. Click again to return to available Wi-Fi and keep sharing on standby. If Wi-Fi is unavailable, sharing stops.
-- Click the arrow to view the phone, session totals, uploads and downloads, or to select automatic routing, Wi-Fi or mobile data. Click **停止共享** to disconnect.
-- Pairing and driver setup stay in the desktop app.
+Complete pairing and driver setup in CommShare. Press <kbd>Win</kbd> + <kbd>A</kbd> to open Quick Settings. On supported systems, the **移动数据** (Mobile data) tile starts in the third position. Drag it to move it. A blue tile means the PC is using your phone.
 
-This optional feature uses a bundled Windhawk 1.7.3 extension for the Windows Quick Settings UI. Only matching Windows 11 x64 files from builds 26320.10022, 26320.10137 and 26320.10270 are eligible. First use may require Microsoft debug symbols. After an OS update, if another Windhawk instance is running, or if loading fails, use the tray instead. The extension unloads on exit. Set `COMMSHARE_NO_TILE=1` before launch to use the tray alone.
+- Click the icon on the left to use mobile data. Click again to switch back to available Wi-Fi and keep your phone on standby. If Wi-Fi is unavailable, sharing stops.
+- Click the arrow on the right to check data usage or switch networks. Select **停止共享** (Stop sharing) to disconnect.
+
+<details>
+<summary>Which systems support the tile? Can I use the tray alone?</summary>
+
+The tile uses the bundled Windhawk 1.7.3 extension. CommShare checks the system files against Windows 11 x64 builds `26320.10022`, `26320.10137`, and `26320.10270`. It only attempts to load the tile on a match. The first launch may download Microsoft debug symbols.
+
+Use the tray if the files do not match, another Windhawk instance is running, or the extension fails to load. Exiting CommShare removes the tile. To use the tray alone, set the environment variable `COMMSHARE_NO_TILE` to `1` before starting CommShare.
+
+</details>
 
 ---
 
-[Report an issue](https://github.com/flypigJ/commshare/issues) · [Build from source](https://github.com/flypigJ/commshare/blob/main/docs/BUILD.en.md) · [Third-party notices and icons](notices/)
+[Report an issue](https://github.com/flypigJ/commshare/issues) · [Build from source](https://github.com/flypigJ/commshare/blob/main/docs/BUILD.en.md)
 
 CommShare is an independent, experimental project with no affiliation to Huawei.

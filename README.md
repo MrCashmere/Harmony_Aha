@@ -1,61 +1,84 @@
-# CommShare
+<h1 align="center">
+  <img src="https://raw.githubusercontent.com/flypigJ/commshare/main/src/Desktop/Assets/Firmware/communicationshare.png" width="60" alt=""><br>
+  CommShare
+</h1>
 
-在 Windows 上用华为手机的移动数据上网，不用开个人热点。
+<p align="center">
+  在 Windows 上使用华为手机的移动数据，无需开启个人热点。
+</p>
 
-**[下载 CommShare.exe](https://github.com/flypigJ/commshare/releases/latest/download/CommShare.exe)**（Windows x64） · [版本说明](https://github.com/flypigJ/commshare/releases/latest) · [常见问题](https://github.com/flypigJ/commshare/blob/main/docs/FAQ.md) · [English](README.en.md)
+<p align="center">
+  <a href="https://github.com/flypigJ/commshare/releases/latest/download/CommShare.exe"><img src="https://raw.githubusercontent.com/flypigJ/commshare/main/docs/images/download.svg" alt="下载 CommShare.exe（Windows x64）" width="202" height="44"></a><br>
+  <sub>Windows x64
+  · <a href="https://github.com/flypigJ/commshare/releases/latest">版本说明</a>
+  · <a href="https://github.com/flypigJ/commshare/blob/main/docs/FAQ.md">常见问题</a>
+  · <a href="README.en.md">English</a></sub>
+</p>
 
-<p>
-  <img src="https://raw.githubusercontent.com/flypigJ/commshare/main/docs/images/wifi.png" width="256" alt="通信共享面板，当前使用 Wi-Fi">
-  <img src="https://raw.githubusercontent.com/flypigJ/commshare/main/docs/images/mobile-data.png" width="256" alt="勾选移动数据，信号格旁显示上行和下行活动">
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/flypigJ/commshare/main/docs/images/panel-dark.png">
+    <img src="https://raw.githubusercontent.com/flypigJ/commshare/main/docs/images/panel-light.png" width="268" hspace="8" vspace="4" alt="托盘面板已选中移动数据，电脑正通过手机上网">
+  </picture>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/flypigJ/commshare/main/docs/images/quick-settings-dark.png">
+    <img src="https://raw.githubusercontent.com/flypigJ/commshare/main/docs/images/quick-settings-light.png" width="246" hspace="8" vspace="4" alt="Win+A 移动数据设置">
+  </picture>
 </p>
 
 ## 第一次连接
 
-手机要支持「通信共享」。电脑需运行 x64 版 Windows 10（2004 及以上）或 Windows 11，并支持蓝牙和 Wi-Fi 直连（Wi-Fi Direct）。
+手机需运行鸿蒙 5 或更高版本。电脑需支持蓝牙和 Wi-Fi 直连，并运行 x64 版 Windows 10（2004 及以上）或 Windows 11。
 
-1. 打开电脑和手机的蓝牙。在手机上开启 Wi-Fi、移动数据和「通信共享」，然后打开蓝牙设置页。搜索或连接时，CommShare 会尝试自动打开电脑的 Wi-Fi。
-2. 双击 `CommShare.exe`，用当前 Windows 账户确认管理员授权。授权通过后才会显示面板。
-3. 在电脑上选中手机，点 **开始配对**。在手机上确认后，将六位配对码输入电脑，点 **确认配对**。
-4. 点 **开始共享**。如果缺少 Npcap，系统会弹出安装确认框。选择 **下载并安装**，按向导完成安装后会自动继续连接。选择 **取消** 可返回面板。
+1. 解锁手机，保持蓝牙、Wi-Fi、移动数据和通信共享开启，停留在蓝牙设置页。
+2. 打开电脑蓝牙，双击 `CommShare.exe`，确认管理员授权。
+3. 在电脑上选中手机，点 **开始配对**。在手机上确认后，在电脑上输入六位授权码，点 **确认配对**。
+4. 点 **开始共享**。如果提示缺少 Npcap，选 **下载并安装**，安装完成后会自动继续连接。
 
-下载 [Npcap](https://npcap.com/#download) 需要联网，建议出门前装好。建立连接和检查网络时也可能消耗手机流量。
-
-## 开盖后自动连接
-
-配对后，右键单击托盘里的蓝色通信共享图标，打开 **无网时连接已配对手机** 开关。想让 CommShare 在重启后也能待命，再打开 **登录后自动启动**。Windows 如果请求管理员权限，请用当前账户确认。
-
-保持 CommShare 在托盘运行。开盖、唤醒或断网时，它会先等 Windows 重连 Wi-Fi。仍然没网时，它会在后台连接手机，无需登录华为账号。这个选项和 **同账号自动连接** 二选一。
-
-点 **停止共享** 或 **取消连接** 后，本次运行会暂停自动连接。点 **开始共享** 可恢复。
+> 下载 [Npcap](https://npcap.com/#download) 需要联网，建议在 Wi-Fi 环境下完成首次连接。
 
 ## 切换网络
 
-默认情况下，电脑优先用 Wi-Fi 上网。连上手机后仍显示 **电脑使用 Wi-Fi**，说明手机正在待命。Wi-Fi 已连接但无法上网时，CommShare 也会尝试切到手机。自动连接成功和实际切到手机时，Windows 通知中心会收到提示。
+手机名称下方显示电脑当前使用的网络，勾号表示你选择的模式。看到 **电脑使用 Wi-Fi** 时，手机已连接，正在待命。
 
-想马上用手机流量，点 **移动数据**。请保持 Wi-Fi 开启，电脑还要用它和手机直连。
+| 面板选项 | 什么时候用 |
+| --- | --- |
+| **自动切换**（默认） | 优先用 Wi-Fi。Wi-Fi 无法上网时尝试切到手机，恢复后自动切回。 |
+| **Wi-Fi** | 继续用已连接的 Wi-Fi。 |
+| **移动数据** | 立即通过手机上网。状态会变为[电脑使用移动数据](https://raw.githubusercontent.com/flypigJ/commshare/main/docs/images/mobile-data.png)。 |
 
-勾号表示选择的策略，手机名称下方显示电脑实际使用的网络。点 **自动切换**，即可恢复 Wi-Fi 优先。手机自己的默认网络可能与电脑不同。
+用手机流量时，需保持两端的 Wi-Fi 开启。
 
-电脑通过手机上网时，信号格显示在任务栏原来的 Wi-Fi 图标位置。左下角的箭头每秒更新一次，分别表示这一秒内的上传和下载。手机回报 4G 时显示 **4G**，回报 5G 时显示 **5A**。使用手机网络但蓝牙未回报制式时，图标默认显示 **5A**。这个标记不能用来判断是否接入了 5G 或 5G-Advanced。切回 Wi-Fi 后，Windows 恢复原来的网络图标。
+要断开连接，右键单击托盘图标，选择 **打开通信共享**，再点 **停止共享**。
 
-点击面板外部即可收起，通信共享会继续运行。点系统托盘里的蓝色通信共享图标，或再次双击 `CommShare.exe`，就能打开面板。要断开连接，点 **停止共享**。
+## 电脑重启后自动连接
 
-鼠标悬停在托盘图标上，会显示 **通信共享已连接** 或 **通信共享未连接**。已连接时，电脑仍可能在使用 Wi-Fi，可打开面板确认当前网络。
+配对后，右键单击托盘图标，开启 **登录后自动连接**。重启电脑并登录 Windows 后，确认管理员授权，CommShare 会尝试连接上次配对的手机。
 
-右键点击托盘图标，即可查看本次共享的总流量、上传量和下载量。只统计经过手机的有效数据，实际计费以运营商为准。停止共享后可以查看上次用量，开始新连接或退出应用后清零。
+- 如果只想在无网时连接手机，开启 **无网时连接已配对手机**。此时，登录开关显示为 **登录后自动启动**。开盖、唤醒或断网时，CommShare 会先等 Windows 重连 Wi-Fi。
+- 无网模式和 **同账号自动连接** 只能选一个。两种模式的触发条件见[自动连接说明](https://github.com/flypigJ/commshare/blob/main/docs/FAQ.md#需要登录华为账号吗)。
+- 手动点 **停止共享** 或 **取消连接** 会暂停本次运行中的自动连接。点 **开始共享** 可恢复。
 
-## 在 Win+A 里用移动数据
+自动连接成功或自动切到手机上网时，Windows 会发出通知。
 
-带快速设置组件的版本会把 **移动数据** 放在 Wi-Fi、蓝牙所在的网格中，默认在第一排第三格。长按拖动可更改位置。蓝色表示电脑正在走手机网络，**待命** 表示共享已连接、电脑正在使用其他网络。
+## 在 Win+A 控制中心内管理 CommShare
 
-- 点左边的图标可使用手机流量。再次点击时，如果可用就切回 Wi-Fi 并保持共享待命。没有可用的 Wi-Fi 时会停止共享。
-- 点右箭头可在原面板内查看手机、上行和下行流量，选择自动切换、Wi-Fi 或移动数据。要彻底断开，点 **停止共享**。
-- 首次配对和驱动安装仍在 CommShare 中完成。
+首次配对和驱动安装需在 CommShare 中完成。按 <kbd>Win</kbd> + <kbd>A</kbd> 打开快速设置。在支持的系统上，**移动数据** 磁贴默认排在第一行第三格，长按即可拖动。磁贴变蓝时，电脑正在用手机流量。
 
-该功能使用随包附带的 Windhawk 1.7.3 扩展，依赖 Windows 内部的快速设置界面。目前只在系统文件匹配的 Windows 11 x64 26320.10022、26320.10137 和 26320.10270 上尝试启用。初次加载可能需要下载微软的界面符号。若系统更新、已有 Windhawk 运行或扩展无法加载，请继续使用托盘。退出 CommShare 后会卸载磁贴。启动前把环境变量 `COMMSHARE_NO_TILE` 设为 `1` 可以只用托盘。
+- 点左侧图标使用手机流量。再点一次会切回可用的 Wi-Fi，手机转为待命。若 Wi-Fi 不可用，共享会停止。
+- 点右侧箭头查看手机和本次流量，或切换上网方式。要断开连接，点 **停止共享**。
+
+<details>
+<summary>哪些系统支持磁贴？如何只用托盘？</summary>
+
+磁贴使用随包附带的 Windhawk 1.7.3 扩展。目前仅在系统文件匹配的 Windows 11 x64 版本 `26320.10022`、`26320.10137` 和 `26320.10270` 上尝试启用。首次加载可能需要下载微软的调试符号。
+
+系统版本不匹配、其他 Windhawk 实例正在运行或扩展加载失败时，仍可使用托盘。退出 CommShare 会卸载磁贴。若只想用托盘，启动前将环境变量 `COMMSHARE_NO_TILE` 设为 `1`。
+
+</details>
 
 ---
 
-[反馈问题](https://github.com/flypigJ/commshare/issues) · [从源码构建](https://github.com/flypigJ/commshare/blob/main/docs/BUILD.md) · [第三方许可与图标来源](notices/)
+[反馈问题](https://github.com/flypigJ/commshare/issues) · [从源码构建](https://github.com/flypigJ/commshare/blob/main/docs/BUILD.md)
 
 CommShare 是独立开发的实验性项目，与华为公司无隶属关系。
