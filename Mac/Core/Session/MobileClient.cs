@@ -1,0 +1,206 @@
+using System.Net;
+using System.Security.Cryptography;
+using System.Text.Json;
+using HwCommShare.Independent;
+
+namespace CommShare.Mac;
+
+internal interface ITrustProtocol
+{
+    Task<IndependentBinding> PairAsync(IRfcommTransport transport, LocalIdentity identity, IFeedback ui, CancellationToken token);
+    Task VerifyAsync(IRfcommTransport transport, PairProfile profile,
+        Func<AuthenticatedSessionContext, CancellationToken, Task>? next, CancellationToken token);
+}
+internal sealed class PairedProtocol : ITrustProtocol
+{
+    public async Task<IndependentBinding> PairAsync(IRfcommTransport transport, LocalIdentity identity, IFeedback ui, CancellationToken token)
+    {
+        void Stage(string stage)
+        {
+            Phase? phase = stage switch
+            {
+                "ProxyHandshakePending" or "PinNegotiationPending" or "PhoneConfirmationPending" or "RenewalConfirmationPending" => Phase.ConfirmPhone,
+                "WaitingForPin" => Phase.EnterPin,
+                "GroupChannelHandshakePending" or "PakeServerResponsePending" or "PakeServerProofPending" or
+                "BindingSignaturePending" or "PhoneTrustPending" => Phase.PairProof,
+                _ => null
+            };
+            if (phase.HasValue)
+                ui.Report(new(phase.Value));
+        }
+        async Task<byte[]> Ask(CancellationToken ct)
+        {
+            using var pinDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            pinDeadline.CancelAfter(TimeSpan.FromSeconds(100));
+            byte[] pin = await ui.EnterPinAsync(pinDeadline.Token);
+            if (pin.Length == 6 && pin.All(x => x is >= 48 and <= 57))
+                return pin;
+            CryptographicOperations.ZeroMemory(pin);
+            throw new ShareException(Fault.PairValidation);
+        }
+        try
+        {
+            return await DeviceManagerPairing.RunAsync(transport, identity, Ask, Stage, token);
+        }
+        catch (PairingDeclinedException e)
+        {
+            throw new ShareException(e.Stage switch
+            {
+                "PhoneConfirmationRejectedOrMismatched" or "ProxyRejected" => Fault.PairRefused,
+                "UnsupportedAuthenticationVersion" or "UnsupportedPinNegotiationResponse" => Fault.AdditionalProof,
+                _ => Fault.PairValidation
+            }, e.PeerCode);
+        }
+        catch (TimeoutException) { throw new ShareException(Fault.PairExpired); }
+        catch (Exception e) when (e is CryptographicException or InvalidDataException or JsonException or KeyNotFoundException or FormatException)
+        {
+            throw new ShareException(Fault.PairValidation);
+        }
+    }
+
+    public async Task VerifyAsync(IRfcommTransport transport, PairProfile profile,
+        Func<AuthenticatedSessionContext, CancellationToken, Task>? next, CancellationToken token)
+    {
+        bool continued = false;
+        async Task Continue(AuthenticatedSessionContext context, CancellationToken ct)
+        {
+            continued = true;
+            await next!(context, ct);
+        }
+        try
+        {
+            var result = await IndependentAuthentication.RunAsync(transport, profile.Identity, profile.Binding, token,
+                next == null ? null : Continue);
+            token.ThrowIfCancellationRequested();
+            if (result.Outcome != AuthenticationOutcome.Verified || next != null && !continued)
+                throw new ShareException(result.Outcome switch
+                {
+                    AuthenticationOutcome.IdentityMismatch => Fault.PeerIdentity,
+                    AuthenticationOutcome.Unsupported => Fault.AdditionalProof,
+                    _ => Fault.Authentication
+                }, result.PeerCode);
+        }
+        catch (TimeoutException) when (!continued) { throw new ShareException(Fault.AuthenticationTimeout); }
+        catch (NotSupportedException) when (!continued) { throw new ShareException(Fault.AdditionalProof); }
+        catch (Exception e) when (!continued && e is InvalidDataException or CryptographicException or JsonException or KeyNotFoundException or FormatException)
+        {
+            throw new ShareException(Fault.Authentication);
+        }
+    }
+}
+internal sealed record SavedPhone(Phone Device, bool Automatic);
+internal interface IMobileClient
+{
+    Task RecoverAsync(CancellationToken token);
+    SavedPhone? Saved();
+    Task<IReadOnlyList<Phone>> SearchAsync(Action<Phone> found, CancellationToken token);
+    Task PairAsync(Phone device, IFeedback ui, CancellationToken token);
+    Task ConnectAsync(bool automatic, IFeedback ui, CancellationToken token);
+    Task<bool> OfflineAsync(CancellationToken token);
+    void SetAutomatic(bool enabled);
+    void Forget();
+    void Recheck(bool phoneDns = false);
+}
+internal sealed class MobileClient(Registry registry, IRadio radio, ITrustProtocol protocol,
+    IStationPlatform platform, InternetCheck check, int uid, int settleMs = 1300) : IMobileClient
+{
+    private readonly StationManager stations = new(platform, registry);
+    private CellularSession? live;
+    internal static MobileClient Create() => new(new(new Keychain()), new Bluetooth(), new PairedProtocol(),
+        new MacStation(), new(new DirectInternet()), checked((int)Darwin.geteuid()));
+    public Task RecoverAsync(CancellationToken token) => stations.RecoverAsync(token);
+    public SavedPhone? Saved()
+    {
+        using var profile = registry.ReadProfile();
+        return profile == null ? null : new(profile.Device, profile.Automatic);
+    }
+    public void SetAutomatic(bool enabled)
+    {
+        using var profile = registry.ReadProfile() ?? throw new ShareException(Fault.BadProfile);
+        registry.SaveProfile(profile with
+        {
+            Automatic = enabled
+        });
+    }
+    public void Forget() => registry.Forget();
+    public Task<IReadOnlyList<Phone>> SearchAsync(Action<Phone> found, CancellationToken token) => radio.DiscoverAsync(found, token);
+    public void Recheck(bool phoneDns = false) => Volatile.Read(ref live)?.Recheck(phoneDns);
+    public async Task PairAsync(Phone device, IFeedback ui, CancellationToken token)
+    {
+        if (Phone.Normalize(device.Address) != device.Address)
+            throw new ShareException(Fault.BadProfile);
+        var identity = new LocalIdentity(1, Convert.ToHexString(RandomNumberGenerator.GetBytes(32)), Guid.NewGuid().ToString("D"), DateTimeOffset.UtcNow);
+        ui.Report(new(Phase.OpeningRadio));
+        IndependentBinding bound;
+        using (var pairing = await radio.ConnectAsync(device, token))
+            bound = await protocol.PairAsync(pairing, identity, ui, token);
+        using var candidate = new PairProfile(device, identity, bound);
+        candidate.Validate();
+        ui.Report(new(Phase.VerifyPairing));
+        await Task.Delay(settleMs, token);
+        // A PIN exchange alone never promotes a candidate to saved credentials.
+        using var verification = await radio.ConnectAsync(device, token);
+        await protocol.VerifyAsync(verification, candidate, null, token);
+        token.ThrowIfCancellationRequested();
+        registry.SaveProfile(candidate);
+    }
+    private async Task RequireIdle(CancellationToken token)
+    {
+        if (platform.Snapshot().Associated || await platform.RouteAsync(null, token) != null ||
+            platform.SourceTo(IPAddress.Parse("1.1.1.1")) != null)
+            throw new ShareException(Fault.AutomaticSuspended);
+    }
+    public async Task<bool> OfflineAsync(CancellationToken token)
+    {
+        try
+        {
+            await RequireIdle(token);
+            await platform.WaitAsync(2000, token);
+            await RequireIdle(token);
+            return true;
+        }
+        catch (Exception e) when (e is not OperationCanceledException) { return false; }
+    }
+    public async Task ConnectAsync(bool automatic, IFeedback ui, CancellationToken token)
+    {
+        using var profile = registry.ReadProfile() ?? throw new ShareException(Fault.BadProfile);
+        ui.Report(new(Phase.Preflight));
+        if (automatic && !profile.Automatic)
+            throw new ShareException(Fault.AutomaticSuspended);
+        if (automatic)
+            await RequireIdle(token);
+        await stations.RecoverAsync(token);
+        var station = await stations.PrepareAsync(automatic, token);
+        ui.Report(new(Phase.OpeningRadio));
+        using var connection = await radio.ConnectAsync(profile.Device, token);
+        ui.Report(new(Phase.Authenticate));
+        var cell = new CellularSession(check, ui);
+        Volatile.Write(ref live, cell);
+        ShareException? cleanup = null;
+        try
+        {
+            await protocol.VerifyAsync(connection, profile, async (context, ct) =>
+            {
+                var group = new PhoneGroup(context, ui);
+                int frequency = station.Frequency > 5885 ? 0 : station.Frequency;
+                await group.RunAsync(station.Mac, frequency, async (offer, inbox, life) =>
+                {
+                    if (automatic)
+                        await RequireIdle(life);
+                    try
+                    {
+                        await stations.UseAsync(station, offer, automatic, ui, (link, active) =>
+                            new LinkSession(uid, cell, ui).RunAsync(profile, context, inbox, link, active), life);
+                    }
+                    catch (ShareException error) when (error.Fault == Fault.Restore) { cleanup = error; throw; }
+                }, ct);
+            }, token);
+        }
+        finally
+        {
+            Interlocked.Exchange(ref live, null);
+            if (cleanup != null)
+                throw cleanup;
+        }
+    }
+}

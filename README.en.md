@@ -3,9 +3,15 @@
   CommShare
 </h1>
 
-<p align="center">
-  Use your Huawei phone’s mobile data on Windows without turning on its hotspot.
-</p>
+<p align="center">Use your Huawei phone’s mobile data on macOS or Windows without turning on its hotspot.</p>
+
+## Huapple Connect for Mac
+
+**Apple Silicon · macOS 15 or later**　[Install and build](Mac/README.md) · [First connection](Mac/GUIDE.txt) · [Offline validation](Mac/VALIDATION.md) (Chinese)
+
+The Mac client targets the Mate 90 Pro Max running HarmonyOS 7. It supports Bluetooth pairing, joining a temporary phone-hosted Wi-Fi group, mobile data authorization, connectivity checks, Wi-Fi restoration and menu bar controls. The arm64 build and offline tests ran on Linux. Compatibility with the actual devices still needs verification.
+
+## Windows version
 
 <p align="center">
   <a href="https://github.com/flypigJ/commshare/releases/latest/download/CommShare.exe"><img src="https://raw.githubusercontent.com/flypigJ/commshare/main/docs/images/download.svg" alt="Download CommShare.exe for Windows x64" width="202" height="44"></a><br>

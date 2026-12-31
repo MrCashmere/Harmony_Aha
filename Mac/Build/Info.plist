@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>org.commshare.mac.HuappleConnect</string>
+  <key>CFBundleExecutable</key><string>CommShareMac</string>
+  <key>CFBundleName</key><string>CommShare</string>
+  <key>CFBundleDisplayName</key><string>CommShare</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>CFBundleShortVersionString</key><string>1.0.0</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+  <key>LSMinimumSystemVersion</key><string>15.0</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>NSBluetoothAlwaysUsageDescription</key><string>搜索手机、确认配对并保持通信共享连接。</string>
+  <key>NSBluetoothPeripheralUsageDescription</key><string>连接已选择的手机并协商通信共享。</string>
+  <key>NSLocationUsageDescription</key><string>macOS 需要定位权限才能读取 Wi-Fi 名称与接入点，供连接前核对及结束后恢复网络。应用不会请求地理坐标。</string>
+  <key>NSLocationWhenInUseUsageDescription</key><string>核对手机创建的 Wi-Fi 接入点，并在停止共享时恢复之前的 Wi-Fi。</string>
+  <key>NSLocalNetworkUsageDescription</key><string>与已配对手机在直连网络中双向通信，确认共享授权并使用移动数据。</string>
+</dict>
+</plist>

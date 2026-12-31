@@ -1,0 +1,14 @@
+<Solution>
+  <Folder Name="/App/">
+    <Project Path="App/CommShareMac.csproj" />
+  </Folder>
+  <Folder Name="/Core/">
+    <Project Path="Core/CommShare.Core.csproj" />
+  </Folder>
+  <Folder Name="/Tests/">
+    <Project Path="Tests/CommShare.Tests.csproj" />
+  </Folder>
+  <Folder Name="/UiTests/">
+    <Project Path="UiTests/CommShare.UiTests.csproj" />
+  </Folder>
+</Solution>

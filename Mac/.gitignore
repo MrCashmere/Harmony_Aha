@@ -1,0 +1,9 @@
+bin/
+obj/
+out/
+.DS_Store
+*.nupkg
+*.user
+.avalonia-build-tasks/
+__pycache__/
+*.pyc

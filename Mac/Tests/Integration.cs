@@ -1,0 +1,315 @@
+using System.Buffers.Binary;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using static GroupTests;
+using static TestStation;
+
+internal static class Integration
+{
+    // The TCP-direct codec requires two distinct real non-loopback addresses.
+    // Use only addresses owned by this host. No traffic goes to an external peer.
+    internal static void Add()
+    {
+        Case("Integration / paired BR, P2P, TCP Direct, RIL, phone route, Internet status and deactivation", Run);
+    }
+    internal static void AddIsolated()
+    {
+        Case("Isolated / UDP DNS transaction, echoed name, source and OS resolution", IsolatedInternet.Dns);
+        Case("Isolated / TLS identity and HTTPS status over actual TCP sockets", IsolatedInternet.Https);
+        Case("Isolated / MobileClient through negotiated addresses and ports to modem shutdown", RunIsolated);
+    }
+    private sealed class LocalRadio(TestRadio radio) : IRadio
+    {
+        internal int Opens;
+        public Task<IReadOnlyList<Phone>> DiscoverAsync(Action<Phone> found, CancellationToken token)
+            => throw new InvalidOperationException("An existing pairing should not require discovery.");
+        public Task<IRfcommTransport> ConnectAsync(Phone phone, CancellationToken token)
+        {
+            That(phone == Fixture.Phone && ++Opens == 1);
+            return Task.FromResult<IRfcommTransport>(radio);
+        }
+    }
+    private static async Task RunIsolated()
+    {
+        // This case must not bind its test listeners to an external adapter.
+        IsolatedInternet.RequireLocalOnly();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
+        using var paired = new SyntheticPeer();
+        using var p2p = new SyntheticPeer(paired);
+        using var radio = new TestRadio();
+        var adapter = new LocalRadio(radio);
+        var wifi = new TestStation();
+        var vault = new MemoryVault();
+        var registry = new Registry(vault);
+        registry.SaveProfile(paired.Client);
+        byte[] original = vault.Data[Slot.Profile].ToArray();
+        var log = new Observer();
+        var net = new SyntheticInternet();
+        using var listener = new TcpListener(Sample.OwnerIp, 0);
+        listener.Start(1);
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        List<int> controls = [];
+        radio.Sent = frame =>
+        {
+            if (!paired.Confirmed)
+            {
+                foreach (var reply in paired.Reply(frame))
+                    That(radio.Incoming.Writer.TryWrite(reply));
+                return;
+            }
+            var auth = SoftBusFrames.DecodeAuthentication(frame.Payload);
+            var request = SyntheticPeer.Read(SoftBusSessionCipher.Decrypt(paired.Key, paired.Sequence, auth.Payload));
+            int command = request.GetProperty("KEY_COMMAND_TYPE").GetInt32();
+            controls.Add(command);
+            if (command == 5)
+                return;
+            That(command is 30 or 8);
+            var offer = Make();
+            offer["KEY_GO_PORT"] = port;
+            byte[] json = command == 30
+                ? JsonSerializer.SerializeToUtf8Bytes(new
+                {
+                    KEY_COMMAND_TYPE = 31,
+                    KEY_MAC = Peer,
+                    KEY_GC_IP = ""
+                })
+                : JsonSerializer.SerializeToUtf8Bytes(offer);
+            That(radio.Incoming.Writer.TryWrite(paired.ServerFrame(WifiDirectNegotiation.ConnectionDataType, 15,
+                SoftBusSessionCipher.Encrypt(paired.Key, paired.Sequence, json), controls.Count * 2 + 1)));
+        };
+        var phone = PhoneAsync(p2p, listener, Sample.ClientIp, Sample.OwnerIp, log, stop, timeout.Token);
+        var client = new MobileClient(registry, adapter, new PairedProtocol(), wifi, new(net), 501);
+        var app = client.ConnectAsync(false, log, stop.Token);
+        try
+        {
+            var first = await Task.WhenAny(phone, app);
+            if (first == app && !stop.IsCancellationRequested)
+                await app;
+            await phone;
+            await RejectAsync<OperationCanceledException>(() => app);
+            That(controls.SequenceEqual(new[] { 30, 8, 5 }) && radio.Disposed && radio.Pending == 0 && adapter.Opens == 1);
+            That(wifi.Now == Previous && vault.Data.Count == 1 && vault.Data[Slot.Profile].SequenceEqual(original));
+            That(net.Sites.Count == 2 && net.ObservedSource!.Equals(Sample.ClientIp));
+            var steps = log.Events.Select(e => e.Phase).Distinct();
+            That(steps.SequenceEqual(new[]{Phase.Preflight,Phase.OpeningRadio,Phase.Authenticate,
+                Phase.QueryGroup,Phase.AskGroup,Phase.Joining,Phase.Addressing,Phase.LinkAuthentication,
+                Phase.OpenChannel,Phase.RequestMobile,Phase.AuthorizeRoute,Phase.ConfigureRoute,
+                Phase.VerifyInternet,Phase.Online,Phase.Restoring}));
+        }
+        catch
+        {
+            lock (log.Events)
+                Console.WriteLine("Stages " + string.Join(", ", log.Events.Select(x => x.Phase)));
+            throw;
+        }
+        finally
+        {
+            stop.Cancel();
+            timeout.Cancel();
+            try
+            {
+                await Task.WhenAll(app, phone);
+            }
+            catch { }
+            CryptographicOperations.ZeroMemory(original);
+        }
+    }
+    private static void Write(byte[] packet, int offset, int value) => BinaryPrimitives.WriteInt32LittleEndian(packet.AsSpan(offset), value);
+    private static byte[] Message(ushort code, int size)
+    {
+        var p = new byte[size];
+        Write(p, 12, 3);
+        Write(p, 16, size - 20);
+        BinaryPrimitives.WriteUInt16LittleEndian(p.AsSpan(22), code);
+        return p;
+    }
+    private static byte[] DataCall(byte[] setup, SyntheticPeer phone)
+    {
+        byte[] reply = Message(12001, 816);
+        reply[20] = 2;
+        Encoding.ASCII.GetBytes(phone.Client.Identity.DeviceId, reply.AsSpan(32, 64));
+        Encoding.ASCII.GetBytes(phone.Own.DeviceId, reply.AsSpan(160, 64));
+        Write(reply, 292, 520);
+        Write(reply, 312, 1);
+        Write(reply, 316, 2);
+        Encoding.ASCII.GetBytes("IP", reply.AsSpan(320));
+        Encoding.ASCII.GetBytes("test0", reply.AsSpan(400));
+        Encoding.ASCII.GetBytes("10.1.1.9/24", reply.AsSpan(480));
+        Encoding.ASCII.GetBytes(Resolver.ToString(), reply.AsSpan(560));
+        setup.AsSpan(288, 4).CopyTo(reply.AsSpan(808, 4));
+        return reply;
+    }
+    private static async Task<DirectByteSession> Open(TcpClient sender, IPAddress phoneAddress,
+        TcpDirectProtocol.EndpointReply endpoint, SyntheticPeer phone, string session, CancellationToken token)
+    {
+        sender.Client.Bind(new IPEndPoint(phoneAddress, 0));
+        await sender.ConnectAsync(endpoint.Address, endpoint.Port, token);
+        sender.NoDelay = true;
+        long sequence = P2pAuthSequence.New(P2pAuthRole.Server);
+        var key = RandomNumberGenerator.GetBytes(32);
+        var request = TcpDirectProtocol.CreateOpenRequest(phone.Own.SoftBusUuid, session, session, key, 100, 100);
+        var frame = TcpDirectProtocol.CreateOpenFrame(phone.Key, phone.Sequence, P2pAuthRole.Server, sequence, request);
+        await P2pTcpAuthenticationServer.WriteAsync(sender.GetStream(), frame, token);
+        var response = await P2pTcpAuthenticationServer.ReadAsync(sender.GetStream(), token);
+        int mtu = TcpDirectProtocol.ValidateOpenReply(response, phone.Key, phone.Sequence, P2pAuthRole.Server, sequence, phone.Client.Identity.SoftBusUuid);
+        return new DirectByteSession(sender.GetStream(), new(session, key, mtu, 100, 100));
+    }
+    private static async Task PhoneAsync(SyntheticPeer p, TcpListener auth, IPAddress host, IPAddress peer,
+        Observer log, CancellationTokenSource stop, CancellationToken token)
+    {
+        using var control = await auth.AcceptTcpClientAsync(token);
+        control.NoDelay = true;
+        var stream = control.GetStream();
+        await p.CompleteAsync(stream, token);
+        var incoming = await P2pTcpAuthenticationServer.ReadAsync(stream, token);
+        var inner = SoftBusFrames.DecodeAuthentication(incoming.Payload);
+        That(inner.Module == 16 && inner.Flag == 0);
+        var endpoint = TcpDirectProtocol.ParseEndpointRequest(SoftBusSessionCipher.Decrypt(p.Key, p.Sequence, inner.Payload), host, peer);
+        using var service = new TcpListener(peer, 0);
+        service.Start(1);
+        var bytes = TcpDirectProtocol.CreateEndpointReply(peer, ((IPEndPoint)service.LocalEndpoint).Port, 100);
+        await P2pTcpAuthenticationServer.WriteAsync(stream, p.ServerFrame(WifiDirectNegotiation.ConnectionDataType, 16,
+            SoftBusSessionCipher.Encrypt(p.Key, p.Sequence, bytes), inner.Sequence, 1), token);
+        using var first = await service.AcceptTcpClientAsync(token);
+        var opening = await P2pTcpAuthenticationServer.ReadAsync(first.GetStream(), token);
+        var opened = TcpDirectProtocol.ParseIncomingOpen(opening, p.Key, p.Sequence, P2pAuthRole.Server,
+            p.Client.Identity.SoftBusUuid, new HashSet<string> { SessionProbe.AutoSession });
+        using var initial = new DirectByteSession(first.GetStream(), opened);
+        await P2pTcpAuthenticationServer.WriteAsync(first.GetStream(), TcpDirectProtocol.CreateOpenReply(p.Key,
+            p.Sequence, P2pAuthRole.Server, opening.Sequence, p.Own.SoftBusUuid, 100, 100, opened.Mtu), token);
+        using var sender = new TcpClient(AddressFamily.InterNetwork);
+        using var signal = await Open(sender, peer, endpoint, p, SessionProbe.SignalSession, token);
+        // Synthetic capability packet with modem zero, followed by RIL v201.
+        byte[] cap = Convert.FromHexString("0000000000000000000000000100000040000000" +
+            "003E013C000000000E0000000000000000000000010000000100000000000000" +
+            "0100000000000000000000000000000000000000030000000100000003000000");
+        await signal.SendAsync(cap, token);
+        That((await signal.ReceiveAsync(token)).SequenceEqual(CapabilityNegotiation.CreateResponse(cap)));
+        byte[] Ril(short code, byte[] payload) => RilEnvelope.CreateInitialization(code, payload, p.Own.DeviceId, p.Client.Identity.DeviceId, 0);
+        await signal.SendAsync(Ril(14023, [0]), token);
+        That(RilEnvelope.ReadMessageId(await signal.ReceiveAsync(token)) == 14023);
+        var init = new byte[72];
+        init[66] = 201;
+        init[67] = 101;
+        init[68] = 201;
+        await signal.SendAsync(Ril(4, init), token);
+        That(RilEnvelope.ReadMessageId(await signal.ReceiveAsync(token)) == 4);
+        init[65] = 1;
+        await signal.SendAsync(Ril(4, init), token);
+        byte[] status = Message(14005, 324);
+        Write(status, 288, 32);
+        Write(status, 316, 1);
+        Write(status, 292, 1);
+        Write(status, 296, 1);
+        await signal.SendAsync(status, token);
+        That((await signal.ReceiveAsync(token)).SequenceEqual(NetworkActivation.CreateRequest(true)));
+        byte[] activation = Message(14026, 300);
+        Write(activation, 288, 12);
+        Write(activation, 292, 1);
+        await signal.SendAsync(activation, token);
+        var setup = await signal.ReceiveAsync(token);
+        That(BinaryPrimitives.ReadUInt16LittleEndian(setup.AsSpan(22)) == 5501);
+        await signal.SendAsync(DataCall(setup, p), token);
+        using var secondary = new TcpClient(AddressFamily.InterNetwork);
+        using var user = await Open(secondary, peer, endpoint, p, SessionProbe.UserSession, token);
+        var route = await signal.ReceiveAsync(token);
+        That(route.SequenceEqual(PeerRouteConfiguration.CreateRequest(Sample.ClientIp)));
+        var response = Message(0, 94);
+        response[20] = 1;
+        var localLedger = BrNodeInfoCodec.CreateOwnNodeInfo(p.Client.Identity.DeviceId).NetworkId;
+        Encoding.ASCII.GetBytes(localLedger.AsSpan(0, 63), response.AsSpan(22, 63));
+        await user.SendAsync(response, token);
+        while (true)
+        {
+            lock (log.Events)
+                if (log.Events.Any(x => x.Phase == Phase.Online))
+                    break;
+            await Task.Delay(10, token);
+        }
+        stop.Cancel();
+        var off = await signal.ReceiveAsync(token);
+        That(off.SequenceEqual(NetworkActivation.CreateRequest(false)));
+    }
+    private static async Task Run()
+    {
+        var ips = NetworkInterface.GetAllNetworkInterfaces().Where(x => x.OperationalStatus == OperationalStatus.Up)
+            .SelectMany(x => x.GetIPProperties().UnicastAddresses.Select(i => i.Address))
+            .Where(x => x.AddressFamily == AddressFamily.InterNetwork && WifiFacts.PrivateHost(x))
+            .Distinct().Take(2).ToArray();
+        if (ips.Length < 2)
+            throw new Exception("Integration requires two private IPv4 addresses on this machine.");
+        IPAddress host = ips[0], peer = ips[1];
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
+        using var paired = new SyntheticPeer();
+        using var p2p = new SyntheticPeer(paired);
+        using var radio = paired.Attach();
+        var platform = new TestStation();
+        var vault = new MemoryVault();
+        var log = new Observer();
+        var net = new SyntheticInternet();
+        var cell = new CellularSession(new(net), log);
+        using var listener = new TcpListener(peer, 0);
+        listener.Start(1);
+        var remote = PhoneAsync(p2p, listener, host, peer, log, stop, timeout.Token);
+        var run = new PairedProtocol().VerifyAsync(radio, paired.Client, async (br, ct) =>
+        {
+            radio.Sent = frame =>
+            {
+                var auth = SoftBusFrames.DecodeAuthentication(frame.Payload);
+                var cmd = SyntheticPeer.Read(SoftBusSessionCipher.Decrypt(paired.Key, paired.Sequence, auth.Payload)).GetProperty("KEY_COMMAND_TYPE").GetInt32();
+                if (cmd == 5)
+                    return;
+                byte[] json = cmd == 30 ? JsonSerializer.SerializeToUtf8Bytes(new
+                {
+                    KEY_COMMAND_TYPE = 31,
+                    KEY_MAC = Peer,
+                    KEY_GC_IP = ""
+                }) :
+                    JsonSerializer.SerializeToUtf8Bytes(Make());
+                radio.Incoming.Writer.TryWrite(paired.ServerFrame(WifiDirectNegotiation.ConnectionDataType, 15, SoftBusSessionCipher.Encrypt(paired.Key, paired.Sequence, json), 1));
+            };
+            await new PhoneGroup(br, log).RunAsync(Local, Previous.Frequency, (offer, inbox, life) =>
+                new StationManager(platform, new(vault)).UseAsync(Previous, offer, false, log, async (link, active) =>
+                {
+                    using var client = new TcpClient(AddressFamily.InterNetwork);
+                    client.Client.Bind(new IPEndPoint(host, 0));
+                    await client.ConnectAsync((IPEndPoint)listener.LocalEndpoint, active);
+                    using var business = new TcpListener(host, 0);
+                    business.Start(4);
+                    var services = LocalP2pServiceProfile.FromClientConnection(client, business, link.Mac);
+                    var info = BrNodeInfoCodec.CreateOwnNodeInfo(br.Own.DeviceId, ownBluetoothAddress: radio.LocalBluetoothAddress, p2pServices: services);
+                    await P2pTcpAuthenticationClient.RunAsync(client.GetStream(), br.Own, paired.Client.Binding, br.PeerUuid, info.Payload,
+                        host, peer, link.Mac, Peer, active, async (authenticated, t) =>
+                        await new LinkSession(501, cell, log).RunBusinessAsync(br, inbox, business, authenticated, link, t));
+                }, life), ct);
+        }, stop.Token);
+        try
+        {
+            var first = await Task.WhenAny(remote, run);
+            if (first == run && !stop.IsCancellationRequested)
+                await run;
+            await remote;
+            await RejectAsync<OperationCanceledException>(() => run);
+            That(log.Events.Any(x => x.Phase == Phase.Online) && log.Events[^1].Phase == Phase.Restoring);
+            That(net.Sites.Count == 2 && platform.Now == Previous && vault.Data.Count == 0);
+        }
+        catch
+        {
+            lock (log.Events)
+                Console.WriteLine("Stages " + string.Join(", ", log.Events.Select(x => x.Phase)));
+            throw;
+        }
+        finally
+        {
+            stop.Cancel();
+            timeout.Cancel();
+            try
+            {
+                await Task.WhenAll(run, remote);
+            }
+            catch { }
+        }
+    }
+}

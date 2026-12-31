@@ -3,9 +3,22 @@
   CommShare
 </h1>
 
-<p align="center">
-  在 Windows 上使用华为手机的移动数据，无需开启个人热点。
-</p>
+<p align="center">在 Mac 或 Windows 电脑上使用华为手机的移动数据，无需开启个人热点。</p>
+
+## Huapple Connect · Mac 版
+
+**Apple Silicon · macOS 15 及以上**　[安装与构建](Mac/README.md) · [首次使用](Mac/GUIDE.txt) · [离线验证记录](Mac/VALIDATION.md)
+
+目标设备为 Mate 90 Pro Max 和 HarmonyOS 7。Mac 版包含蓝牙配对、临时 Wi-Fi 直连、移动数据授权、上网验证、停止后恢复网络和菜单栏控制。已完成 ARM64 交叉构建与离线联调，真机兼容性待验证。
+
+<details>
+<summary>查看 Mac 版主界面</summary>
+
+<img src="Mac/Images/home.png" width="520" alt="通信共享 Mac 版首次配对界面">
+
+</details>
+
+## Windows 版
 
 <p align="center">
   <a href="https://github.com/flypigJ/commshare/releases/latest/download/CommShare.exe"><img src="https://raw.githubusercontent.com/flypigJ/commshare/main/docs/images/download.svg" alt="下载 CommShare.exe（Windows x64）" width="202" height="44"></a><br>

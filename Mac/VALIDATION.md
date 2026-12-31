@@ -1,0 +1,77 @@
+# 测试记录与移植边界
+
+[安装与构建](README.md) · [真机测试指南](GUIDE.txt)
+
+## 已完成的验证
+
+本轮在 Linux x86-64 上构建并测试，输出目标为 `osx-arm64`。还原仅使用空源和已缓存的锁定包。完整构建在独立网络命名空间内执行，仅有回环接口，无外网路由。
+
+| 检查 | 结果 | 覆盖范围 |
+| --- | --- | --- |
+| Release 构建 | 4 个项目通过，0 警告、0 错误 | 核心、桌面、协议测试、界面测试 |
+| 核心 | 54 / 54 | 帧边界、MTU 分包、并发、取消、超时、手机确认、授权码清理、已配对设备认证、组协商、网络切换、恢复及诊断前置逻辑 |
+| 双端会话 | 1 / 1 | 两个本机 IPv4 地址上的 TCP 通信、加密通道、业务流、移动数据请求及撤销 |
+| 完全隔离的联调 | 3 / 3 | 正式连接入口、真实 UDP DNS 收发与系统解析、真实 TCP 和 TLS 域名及状态码检查 |
+| 界面 | 13 / 13 | Avalonia Headless 配合 Skia 渲染主窗口，驱动按钮和输入控件，覆盖浅色、深色、小窗口、配对、拒绝、停止、重试、DNS、诊断脱敏及忘记设备 |
+| 包结构与完整性 | 通过 | 单文件清单 195 项、5 个 ARM64 Mach-O、系统框架依赖、签名页哈希、权限、资源、ZIP 完整性和执行权限 |
+
+**重复性**　完整连接入口的隔离会话额外连续运行了 40 次。每次模拟手机都收到了移动数据停用指令和直连组释放指令，测试结束后恢复原网络状态并保留原配对记录。
+
+### 哪些部分由测试替身提供
+
+- 蓝牙设备、手机、钥匙串、无线网卡状态和管理员权限均由本地测试替身提供。签名校验和已配对身份交换使用原协议实现和测试进程临时生成的身份。测试没有读取真实手机或用户的密钥。
+- 首次配对测试使用一次性六位码，在内存中完成手机确认、双方证明、签名绑定和新连接上的身份复验。也覆盖拒绝、身份变化、输入校验、取消和群组通道失败。另一项完整共享联调从已配对的测试身份开始。实际手机弹窗、授权持久化及硬件重连仍需真机验证。
+- 隔离会话通过 `MobileClient.ConnectAsync` 进入，使用手机模拟器返回的地址与动态端口。P2P、TCP Direct、信令和用户通道通过 TCP 实际收发。移动网络状态检查由测试替身提供，不代表已经取得运营商出口。
+- 另两项隔离测试分别启动本地 DNS 和 HTTPS 服务。HTTPS 使用一次性的 localhost 测试证书，只在隔离测试进程中信任测试 CA。验证正确域名通过、错误域名被拒绝、503 不能作为联网成功。系统信任库保持原样。
+- 回滚测试在 POSIX shell 执行实际控制流程，使用测试函数替代系统网络命令，覆盖正常结束、终止信号、执行失败和外部网络更改。没有调用真实 Mac 的路由、定位或 Wi-Fi 服务。
+
+## 复现
+
+默认的 `bash Mac/Build/build.sh` 会跑核心与界面测试。核心和界面测试都不依赖手机。第一次访问软件源后，可用 `--offline` 禁止远端还原。可在 Release 编译后单独运行。
+
+```bash
+dotnet Mac/Tests/bin/Release/net10.0/CommShare.Tests.dll
+dotnet Mac/UiTests/bin/Release/net10.0/CommShare.UiTests.dll Mac/out/screens
+python3 -I Mac/Build/verify.py Mac/out/CommShare.app
+```
+
+在允许非特权用户创建独立网络命名空间且安装了 util-linux、iproute2 的 Linux 上，可运行 `bash Mac/Build/test-isolated.sh` 复现三项隔离测试。脚本只在新命名空间的回环接口配置临时地址，退出时一并释放。若要复现包含全部 71 项测试的断网构建，先在当前用户目录准备好锁定依赖、.NET 10 SDK、Zig 0.14.1 以及 apple-codesign 0.29.0 的 `rcodesign`。可通过 `ZIG` 和 `RCODESIGN` 指定可执行文件路径。
+
+```bash
+export CS_LOCAL_PAIR_TEST=1 CS_ISOLATED_TEST=1
+unshare --user --map-root-user --net /bin/sh -ec '
+  ip link set dev lo up
+  ip address add 192.168.49.2/24 dev lo
+  ip address add 192.168.49.1/24 dev lo
+  exec bash Mac/Build/build.sh --offline
+'
+```
+
+`CS_LOCAL_PAIR_TEST=1` 需要同机两个不同的私有 IPv4 地址。上面的命令把它们限制在独立回环网络。`CS_ISOLATED_TEST=1` 会额外运行隔离测试。不要把上述地址直接配置到日常使用的主机网卡上。
+
+### 交叉构建与签名
+
+- [native.py](Build/native.py) 在 macOS 使用 Apple SDK 和 Clang，在 Linux 使用 Zig 的 Darwin libc、[公开接口声明](Native/DarwinABI.h) 和仅含导入符号的链接描述。生成物运行时调用 macOS 的实际系统框架。本轮还用 PyObjC 的 ARM64 SDK 元数据核对了跨平台声明里的 85 个 Objective-C 方法签名和相关必需委托回调，属于静态核对。
+- [package.py](Build/package.py) 将运行时和托管组件发布为自包含 ARM64 程序，裁取各依赖的 ARM64 架构并进行本地临时签名。无测试组件、.NET SDK、开发者证书或私钥随包发布。
+- [verify.py](Build/verify.py) 独立检查 Mach-O、签名代码页和资源封印。rcodesign 0.29.0 的 CMS 校验不适用此临时签名。原生构建额外执行 `codesign --verify --deep --strict` 和 `--self-check`。本轮未运行 Apple 的系统签名验证或公证服务。
+
+## 真机需确认的环节
+
+| 阶段或错误码 | 应核对的行为 |
+| --- | --- |
+| 首次启动、系统权限 | macOS 是否允许打开应用、授予蓝牙、定位和本地网络权限，钥匙串是否能正常保存及读取。 |
+| Service、PairRefused、AdditionalProof | 手机可被发现，通信服务可用。确认独立配对授权。如手机要求额外证书或同账号认证，客户端会停止。 |
+| GroupRejected、GroupTimeout、GroupInvalid | 手机是否愿意作为组主机返回可用配置。关闭其他直连、投屏和个人热点任务后重试。 |
+| NetworkMissing、NetworkMismatch、Associate | 手机临时网是否对普通 Wi-Fi 客户端可见，接入点、频段、WPA2 及关联是否符合邀请。 |
+| LocalNetwork、LinkAuthentication、DataChannel | Mac 入站和本地网络许可、实际无线网卡地址、手机二次认证和反向业务连接。 |
+| MobileDeclined、RouteDenied、OtherRoute | 手机能否使用移动数据并接受当前源地址。VPN 或有线出口冲突时会停止，不会抢占其他网卡的默认路由。 |
+| Dns、Https | 链路已建立但联网验证仍失败时，核对手机流量、DNS 和系统时间。新开网页复核，必要时重新验证。 |
+| Restore | 停止、拔掉手机网络或意外退出后，检查原 Wi-Fi、地址、网关及 DNS 恢复情况。手动选择新网络后确认它被保留。 |
+
+## 代码结构与依据
+
+- [Core/Protocol](Core/Protocol) 适配独立配对、已配对认证与双向业务会话，沿用上游 [协议](../src/Protocol)、[密码组件](../src/Crypto) 和 [传输层](../src/Transport) 的可移植部分。
+- [PhoneGroup.cs](Core/Session/PhoneGroup.cs) 参考上游 [PeerGoProbe](../src/Engine/PeerGoProbe.cs) 的组角色与字段。收到已认证的手机邀请后，核对双方地址、网络名称、BSSID、端口和频段，再进入系统关联。
+- [Native](Native) 对接 [IOBluetooth](https://developer.apple.com/documentation/iobluetooth)、[CoreWLAN](https://developer.apple.com/documentation/corewlan)、[Core Location](https://developer.apple.com/documentation/corelocation)、[Keychain Services](https://developer.apple.com/documentation/security/keychain-services) 和 [SMAppService](https://developer.apple.com/documentation/servicemanagement/smappservice)。
+- [Station.cs](Core/Network/Station.cs) 区分协商的控制地址与实际数据源地址，网络变更按会话记录并逆序撤销。[InternetCheck.cs](Core/Network/InternetCheck.cs) 对未绑定出口的连接检查系统选择的源地址、DNS、证书和 HTTP 响应。
+- [App](App) 为中文桌面和菜单栏。[Tests](Tests) 与 [UiTests](UiTests) 包含所有离线测试替身，发行包不含模拟手机或模拟联网模式。

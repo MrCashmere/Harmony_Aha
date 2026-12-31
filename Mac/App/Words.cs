@@ -1,0 +1,113 @@
+namespace CommShare.Mac.App;
+
+internal static class Words
+{
+    internal static string Step(Phase p) => p switch
+    {
+        Phase.Loading => "正在读取本机设置",
+        Phase.Ready => "准备就绪",
+        Phase.Searching => "正在搜索附近的手机",
+        Phase.OpeningRadio => "正在打开蓝牙通道",
+        Phase.ConfirmPhone => "请在手机上确认配对",
+        Phase.EnterPin => "输入手机上的配对码",
+        Phase.PairProof => "正在验证配对码",
+        Phase.VerifyPairing => "正在重新连接并确认身份",
+        Phase.Preflight => "正在检查无线网络",
+        Phase.Authenticate => "正在验证已配对手机",
+        Phase.QueryGroup => "正在检查手机的直连状态",
+        Phase.AskGroup => "正在等待手机创建网络",
+        Phase.Joining => "正在加入手机网络",
+        Phase.Addressing => "正在确认本机地址",
+        Phase.LinkAuthentication => "正在验证无线连接",
+        Phase.OpenChannel => "正在打开共享通道",
+        Phase.RequestMobile => "正在请求移动数据",
+        Phase.AuthorizeRoute => "正在等待手机授权",
+        Phase.ConfigureRoute => "正在检查网关和 DNS",
+        Phase.VerifyInternet => "正在验证上网连接",
+        Phase.Online => "正在使用手机网络",
+        Phase.LinkOnly => "已连接，上网尚未验证",
+        Phase.Restoring => "正在恢复原网络",
+        Phase.Stopped => "已停止",
+        Phase.Failed => "操作未完成",
+        _ => "通信共享"
+    };
+    internal static string Error(Fault fault) => fault switch
+    {
+        Fault.NativeUnavailable => "无法载入系统组件。请将完整应用移到“应用程序”文件夹后重新打开。",
+        Fault.Keychain => "无法读写登录钥匙串。请解锁钥匙串并允许 CommShare 访问自己的配对记录。",
+        Fault.BadProfile => "本机配对记录不完整。请在设置中忘记手机，然后重新配对。",
+        Fault.RadioPermission => "需要蓝牙权限。请在“隐私与安全性”中的“蓝牙”里允许 CommShare。",
+        Fault.RadioOff => "请打开 Mac 的蓝牙，解锁手机并打开手机的蓝牙设置。",
+        Fault.Discovery => "蓝牙搜索未完成。请确认蓝牙权限，稍等片刻再重新搜索。",
+        Fault.Service => "找不到手机的通信服务。请解锁手机，打开“通信共享”并停留在蓝牙设置页。",
+        Fault.RadioOpen => "无法打开蓝牙通道。请将手机靠近 Mac，确认蓝牙可用并退出其他正在连接的共享客户端。",
+        Fault.RadioLost => "与手机的蓝牙连接已中断。请检查手机距离与蓝牙开关，然后重新连接。",
+        Fault.RadioBusy => "蓝牙通道正忙。请等待其他连接结束后再试。",
+        Fault.PairRefused => "手机没有确认本次请求。请重新发起配对，并核对手机上显示的电脑名称。",
+        Fault.PairExpired => "配对码已超时。请重新发起配对，输入手机最新显示的六位数字。",
+        Fault.PairValidation => "配对验证未通过。请确认手机上的六位配对码与本次请求相符，再重新配对。",
+        Fault.PeerIdentity => "当前手机与配对记录不符。请核对所选设备，必要时忘记手机后重新配对。",
+        Fault.AdditionalProof => "手机要求此版本不支持的认证方式或证书。已停止连接，原有授权保持不变。",
+        Fault.Authentication => "手机未通过已配对身份验证。请确认另一端仍保留配对记录，必要时重新配对。",
+        Fault.AuthenticationTimeout => "身份验证超时。请保持手机解锁并靠近 Mac。",
+        Fault.Location => "读取 Wi‑Fi 身份需要定位权限。请在“隐私与安全性”中的“定位服务”里允许 CommShare。",
+        Fault.LocalNetwork => "无法访问手机的局域网地址。请允许 CommShare 使用本地网络，并检查 Mac 防火墙的入站许可。",
+        Fault.WifiOff => "请打开 Mac 和手机的 Wi‑Fi。手机无需连接路由器。",
+        Fault.WifiIdentity => "无法读取无线网卡的有效地址。请检查 Mac 的 Wi‑Fi 状态和定位权限。",
+        Fault.WrongNetwork => "连接前的 Wi‑Fi 已变化。程序已暂停切换，请确认当前网络后重试。",
+        Fault.GroupTimeout => "手机未及时回复直连请求。请确认 WLAN 和通信共享已开启，同时关闭个人热点和投屏。",
+        Fault.GroupRejected => "手机拒绝创建直连网络。请关闭个人热点与投屏，确认通信共享已开启。系统版本也可能限制该连接方式。",
+        Fault.GroupInvalid => "手机返回的直连信息与本次连接不符，或使用了尚未支持的格式。已停止加入网络。",
+        Fault.GroupBusy => "手机已有其他直连任务。请结束投屏、文件传输或其他设备的共享连接后重试。",
+        Fault.Scan => "无法扫描无线网络。请检查定位权限，并确认无线网卡可用。",
+        Fault.NetworkMissing => "没有找到手机发出的直连网络。请将设备靠近，并确认手机未退出本次共享。",
+        Fault.NetworkMismatch => "无线网络与手机邀请中的接入点或加密方式不符。已停止连接。",
+        Fault.Associate => "Mac 未能加入手机的直连网络。请检查手机是否仍在共享，以及系统是否允许普通 Wi‑Fi 客户端加入。",
+        Fault.LinkLost => "手机网络已断开，或 Mac 切换了网络。需要时可以重新连接。",
+        Fault.AddressConflict => "手机分配的地址与当前网络冲突。请检查 VPN、其他网卡和手动 IP 设置。",
+        Fault.AdminDenied => "未获得临时网络配置的管理员授权。没有继续使用该连接。",
+        Fault.AddressSetup => "无法把手机协商的地址配置到当前 Wi‑Fi。请检查管理员授权和已有的 IP 设置。",
+        Fault.TcpUnreachable => "手机的共享服务无法访问。请检查本地网络权限，并确认手机支持此连接方式。",
+        Fault.LinkAuthentication => "无线链路的二次认证未完成。请保持蓝牙开启，确认手机仍允许本机连接。",
+        Fault.DataChannel => "无法建立共享业务通道。请检查 Mac 防火墙的入站许可和手机的通信共享开关。",
+        Fault.MobileDeclined => "手机未允许共享移动数据。请确认手机能通过移动数据上网，再检查通信共享授权。",
+        Fault.MobileTimeout => "手机没有及时完成移动数据协商。请解锁手机，确认通信共享和移动数据已开启。",
+        Fault.MobileConfiguration => "手机未返回可用的 IPv4 蜂窝配置。请检查移动数据与 SIM 卡状态。",
+        Fault.RouteDenied => "手机没有为 Mac 的实际地址开通上网权限。请重新连接并留意手机上的授权提示。",
+        Fault.OtherRoute => "系统流量从其他网络送出。请检查 VPN 或有线网卡，确认需要切换后重试。",
+        Fault.RouteSetup => "无法确认临时网关。请检查系统路由和管理员授权。",
+        Fault.Dns => "手机已连接，但域名解析尚未通过。请检查移动数据与自定义 DNS，或稍后重新验证。",
+        Fault.Https => "手机已连接，但未能通过两个站点的 HTTPS 检查。请确认移动数据和系统时间正常。",
+        Fault.Restore => "原网络或临时配置未能完全恢复。请打开 Mac 的 Wi‑Fi，核对当前网络后重试恢复。",
+        Fault.AutomaticSuspended => "自动连接已暂停。请在面板中手动连接，以确认网络切换或所需的权限。",
+        _ => "本次操作没有完成。请查看诊断中的最后一步，再重新尝试。"
+    };
+    internal static string Summary(Phase stage) => stage switch
+    {
+        Phase.Loading => "配对记录保存在这台 Mac 的登录钥匙串中。",
+        Phase.OpeningRadio or Phase.Authenticate => "请保持两台设备的蓝牙开启，并将手机放在 Mac 附近。",
+        Phase.ConfirmPhone => "解锁手机，核对电脑名称，然后允许本次配对。",
+        Phase.EnterPin => "只使用手机当前显示的六位数字。配对码不会保存。",
+        Phase.PairProof or Phase.VerifyPairing => "手机身份验证成功后，配对记录会保存到本机钥匙串。",
+        Phase.QueryGroup or Phase.AskGroup => "手机将创建临时直连网络。个人热点请保持关闭。",
+        Phase.Joining or Phase.Addressing => "保持 Wi‑Fi 开启。系统可能需要确认临时网络配置。",
+        Phase.LinkAuthentication or Phase.OpenChannel => "如系统询问，请允许本地网络访问和入站连接。",
+        Phase.RequestMobile or Phase.AuthorizeRoute => "请留意手机上的授权提示，并保持移动数据开启。",
+        Phase.ConfigureRoute or Phase.VerifyInternet => "正在检查 IPv4 出口、域名解析和两个站点的 HTTPS 连接。",
+        Phase.Online => "已验证 IPv4 经手机上网。使用期间会消耗手机流量。",
+        Phase.Restoring => "正在释放共享并检查此前的 Wi‑Fi，请稍候。",
+        _ => "连接期间会临时切换 Wi‑Fi，停止后尝试恢复原网络。"
+    };
+    internal static string Rate(long bytes) => bytes switch
+    {
+        < 0 => "—",
+        < 1024 => $"{bytes} B/s",
+        < 1048576 => $"{bytes / 1024d:0.#} KB/s",
+        _ => $"{bytes / 1048576d:0.0} MB/s"
+    };
+    internal static string Duration(long since)
+    {
+        var time = TimeSpan.FromMilliseconds(Math.Max(0, Environment.TickCount64 - since));
+        return $"{(int)time.TotalHours:00}:{time.Minutes:00}:{time.Seconds:00}";
+    }
+}

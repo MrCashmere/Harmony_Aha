@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="CommShareMac" />
+    <InternalsVisibleTo Include="CommShare.Tests" />
+    <InternalsVisibleTo Include="CommShare.UiTests" />
+    <PackageReference Include="BouncyCastle.Cryptography" Version="[2.6.2]" />
+    <Compile Include="../../src/Crypto/*.cs;../../src/Protocol/*.cs" />
+    <Compile Include="../../src/Transport/AuthConversation.cs;../../src/Transport/Br*.cs" />
+    <Compile Include="../../src/Transport/CapabilityNegotiation.cs;../../src/Transport/DataCallSetup.cs;../../src/Transport/IApplicationByteSession.cs" />
+    <Compile Include="../../src/Transport/LocalP2pServiceProfile.cs;../../src/Transport/MobileHandshake.cs;../../src/Transport/ModemControlState.cs;../../src/Transport/Network*.cs" />
+    <Compile Include="../../src/Transport/OwnedP2pLinkLease.cs;../../src/Transport/P2pAuth*.cs;../../src/Transport/PairedSharingSession.cs" />
+    <Compile Include="../../src/Transport/Ril*.cs;../../src/Transport/SharedModemRuntime.cs;../../src/Transport/SoftBus*.cs" />
+    <Compile Include="../../src/Transport/TcpDirectBusinessService.cs;../../src/Transport/TcpDirectDataCodec.cs;../../src/Transport/TcpDirectProtocol.cs" />
+    <Compile Include="../../src/Transport/WifiDirectGoCodec.cs;../../src/Transport/WifiDirectNegotiation.cs" />
+    <Compile Include="../../src/Desktop/OfflineCheck.cs;../../src/Desktop/AutoConnectPolicy.cs" />
+  </ItemGroup>
+</Project>

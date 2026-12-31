@@ -1,0 +1,259 @@
+using System.Security.Cryptography;
+using System.Text;
+using Avalonia;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Headless;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Styling;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+using CommShare.Mac;
+using CommShare.Mac.App;
+
+internal sealed class OfflineClient : IMobileClient
+{
+    internal static readonly Phone Phone = new("02:22:88:99:AB:CD", "HUAWEI Mate 90 Pro Max", true);
+    internal SavedPhone? Profile;
+    internal int Shares, Restores;
+    internal bool Refuse, Idle, Drop, SuggestDns, ChangedDns;
+    private TaskCompletionSource? check;
+    public Task RecoverAsync(CancellationToken token) => Task.CompletedTask;
+    public SavedPhone? Saved() => Profile;
+    public async Task<IReadOnlyList<Phone>> SearchAsync(Action<Phone> found, CancellationToken token)
+    {
+        var other = new Phone("02:00:11:22:33:44", "附近的设备");
+        found(other);
+        found(Phone);
+        await Task.Delay(75, token);
+        return [other, Phone];
+    }
+    public async Task PairAsync(Phone phone, IFeedback ui, CancellationToken token)
+    {
+        Program.Expect(phone == Phone);
+        ui.Report(new(Phase.ConfirmPhone));
+        var pin = await ui.EnterPinAsync(token);
+        try
+        {
+            Program.Expect(pin.SequenceEqual("012345"u8.ToArray()));
+        }
+        finally { CryptographicOperations.ZeroMemory(pin); }
+        ui.Report(new(Phase.VerifyPairing));
+        await Task.Delay(40, token);
+        Profile = new(phone, false);
+    }
+    public async Task ConnectAsync(bool automatic, IFeedback ui, CancellationToken token)
+    {
+        Shares++;
+        ui.Report(new(Phase.Authenticate));
+        await Task.Delay(50, token);
+        ui.Report(new(Phase.AskGroup));
+        if (Refuse)
+            throw new ShareException(Fault.GroupRejected, -11);
+        try
+        {
+            check = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            ui.Report(new(Phase.Joining));
+            ui.Report(new(Phase.RequestMobile));
+            if (Drop)
+                throw new ShareException(Fault.LinkLost);
+            ui.Report(new(Phase.LinkOnly, Fault.Dns, CanUsePhoneDns: SuggestDns));
+            await check.Task.WaitAsync(token);
+            ui.Report(new(Phase.Online));
+            ui.Traffic(new(10000, 2300));
+            await Task.Delay(50, token);
+            ui.Traffic(new(14780, 2900));
+            await Task.Delay(-1, token);
+        }
+        finally { ui.Report(new(Phase.Restoring)); Restores++; }
+    }
+    public Task<bool> OfflineAsync(CancellationToken token) => Task.FromResult(Idle);
+    public void SetAutomatic(bool enabled) => Profile = Profile! with { Automatic = enabled };
+    public void Forget() => Profile = null;
+    public void Recheck(bool phoneDns = false)
+    {
+        ChangedDns = phoneDns;
+        check?.TrySetResult();
+    }
+}
+
+internal static class Program
+{
+    private static string directory = "";
+    private static MainWindow window = null!;
+    private static PanelModel model = null!;
+    private static int passes;
+    internal static void Expect(bool ok, [System.Runtime.CompilerServices.CallerArgumentExpression(nameof(ok))] string? expr = null)
+    {
+        if (!ok)
+            throw new Exception("UI check failed: " + expr);
+    }
+    private static T Find<T>(string id) where T : Control => window.GetVisualDescendants().OfType<T>()
+        .FirstOrDefault(c => AutomationProperties.GetAutomationId(c) == id) ?? throw new Exception("No control " + id + " at " + model.State);
+    private static async Task Click(string id)
+    {
+        await Task.Delay(40);
+        var b = Find<Button>(id);
+        Expect(b.IsEffectivelyEnabled && b.IsVisible && b.Bounds.Width > 1);
+        b.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await Task.Delay(40);
+    }
+    private static async Task Until(Func<bool> condition)
+    {
+        long deadline = Environment.TickCount64 + 8000;
+        while (!condition() && Environment.TickCount64 < deadline)
+            await Task.Delay(20);
+        if (!condition())
+            throw new Exception($"Timed out at {model.State}, rate {model.Rate}");
+    }
+    private static async Task Capture(string name)
+    {
+        await Task.Delay(130);
+        var frame = window.CaptureRenderedFrame() ?? throw new InvalidOperationException("Skia headless rendering unavailable.");
+        using (frame)
+            frame.Save(Path.Combine(directory, name + ".png"));
+        foreach (var label in window.GetVisualDescendants().OfType<TextBlock>().Where(t => t.IsVisible && !string.IsNullOrEmpty(t.Text)))
+        {
+            if (label.Bounds.Width < 1 && label.Text!.Trim().Length > 0)
+                throw new Exception("Invisible label " + label.Text);
+        }
+        Console.WriteLine("PASS  UI / " + name);
+        passes++;
+    }
+    private static async Task Exercise()
+    {
+        Application.Current!.RequestedThemeVariant = ThemeVariant.Light;
+        var client = new OfflineClient();
+        model = new(client);
+        window = new(model, () => { });
+        window.Show();
+        model.Load();
+        await model.Current;
+        await Capture("01-home");
+        await Click("help");
+        await Capture("02-help");
+        await Click("home");
+        await Click("search");
+        await model.Current;
+        await Click("device-0");
+        await Capture("03-device");
+        await Click("pair");
+        await Until(() => model.PinAllowed);
+        await Capture("04-pin");
+        var entry = Find<TextBox>("pin");
+        entry.Text = "0123x4";
+        await Task.Delay(50);
+        Expect(!Find<Button>("submit-pin").IsEnabled);
+        entry.Text = "012345";
+        await Task.Delay(50);
+        await Click("submit-pin");
+        await model.Current;
+        Expect(entry.Text == "" && model.Saved != null);
+        await Capture("05-saved");
+        await Click("connect");
+        await Capture("06-confirm");
+        await Click("back");
+        Expect(client.Shares == 0);
+        await Click("connect");
+        await Click("confirm-connect");
+        await Until(() => model.State.Phase == Phase.LinkOnly);
+        await Capture("07-no-dns");
+        await Click("check");
+        await Until(() => model.State.Phase == Phase.Online && model.Rate.Received >= 0);
+        await Capture("08-online");
+        await Click("disconnect");
+        await model.Current;
+        Expect(model.State.Phase == Phase.Stopped && client.Restores == 1);
+        client.Refuse = true;
+        await Click("connect");
+        await Click("confirm-connect");
+        await model.Current;
+        Expect(model.State.Fault == Fault.GroupRejected && model.State.PeerCode == -11);
+        await Capture("09-refused");
+        await Click("journal");
+        await Capture("10-journal");
+        string diagnostic = model.Diagnostics();
+        Expect(!diagnostic.Contains("012345") && !diagnostic.Contains("AB:CD") && !diagnostic.Contains("Mate") &&
+            !diagnostic.Contains("HUAWEI") && !diagnostic.Contains("02:22:88") && diagnostic.Contains("GroupRejected"));
+        await Click("home");
+        await Click("settings");
+        await Capture("11-settings");
+        await Click("forget");
+        await Click("cancel-forget");
+        Expect(model.Saved != null);
+        await Click("forget");
+        await Click("confirm-forget");
+        await model.Current;
+        Expect(model.Saved == null);
+        await Click("search");
+        await model.Current;
+        await Click("device-0");
+        await Click("pair");
+        await Until(() => model.PinAllowed);
+        await Click("cancel");
+        await model.Current;
+        Expect(!model.Busy && !model.PinAllowed && model.Saved == null);
+        client.Profile = new(OfflineClient.Phone, true);
+        client.Idle = true;
+        client.Refuse = false;
+        client.Drop = true;
+        model.Load();
+        await model.Current;
+        await Click("connect");
+        await Click("confirm-connect");
+        await model.Current;
+        Expect(model.State.Fault == Fault.LinkLost && client.Restores == 2);
+        client.Drop = false;
+        await Click("retry");
+        await Click("confirm-connect");
+        await Until(() => model.Live);
+        await Click("disconnect");
+        await model.Current;
+        Expect(model.AutoPaused);
+        model.SetAutomatic(false);
+        await model.Current;
+        Expect(client.Profile?.Automatic == false);
+        window.Width = 580;
+        window.Height = 620;
+        Application.Current.RequestedThemeVariant = ThemeVariant.Dark;
+        await Capture("12-compact-dark");
+        Expect(!client.ChangedDns);
+        client.SuggestDns = true;
+        await Click("connect");
+        await Click("confirm-connect");
+        await Until(() => model.Live);
+        await Capture("13-dns-option");
+        Expect(!client.ChangedDns);
+        await Click("phone-dns");
+        await Until(() => model.State.Phase == Phase.Online);
+        Expect(client.ChangedDns);
+        await Click("disconnect");
+        await model.Current;
+        Expect(client.Restores == 4 && !model.Busy);
+        window.Close();
+    }
+    [STAThread]
+    public static int Main(string[] args)
+    {
+        directory = Path.GetFullPath(args.FirstOrDefault() ?? "out/screens");
+        Directory.CreateDirectory(directory);
+        AppBuilder.Configure<DesktopApp>().UseSkia()
+            .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false }).SetupWithoutStarting();
+        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(100));
+        int code = 1;
+        Dispatcher.UIThread.Post(async () =>
+        {
+            try
+            {
+                await Exercise();
+                Console.WriteLine($"UI  {passes} rendered states and interactions passed");
+                code = 0;
+            }
+            catch (Exception e) { Console.Error.WriteLine(e); }
+            finally { lifetime.Cancel(); }
+        });
+        Dispatcher.UIThread.MainLoop(lifetime.Token);
+        return code;
+    }
+}
