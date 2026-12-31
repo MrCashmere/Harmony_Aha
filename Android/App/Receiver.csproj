@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-android36.0</TargetFramework>
+    <SupportedOSPlatformVersion>29</SupportedOSPlatformVersion>
+    <RuntimeIdentifiers>android-arm64;android-x64</RuntimeIdentifiers>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>CommShare.Receiver</RootNamespace>
+    <ApplicationId>dev.commshare.receiver</ApplicationId>
+    <ApplicationVersion>1</ApplicationVersion>
+    <ApplicationDisplayVersion>0.1.0-lab</ApplicationDisplayVersion>
+    <AndroidPackageFormats>apk</AndroidPackageFormats>
+    <AndroidUseAssemblyStore>true</AndroidUseAssemblyStore>
+    <EmbedAssembliesIntoApk>true</EmbedAssembliesIntoApk>
+    <RunAOTCompilation>false</RunAOTCompilation>
+    <!-- Use explicit JNI registration. An incremental build with marshal
+         methods in Android 36.1.2 emitted a stub with no n_onCreate target. -->
+    <AndroidEnableMarshalMethods>false</AndroidEnableMarshalMethods>
+    <!-- The upstream serializers use reflection. Keep metadata intact. -->
+    <PublishTrimmed>false</PublishTrimmed>
+    <AndroidEnableProfiledAot>false</AndroidEnableProfiledAot>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <DebugType>none</DebugType>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Core/Core.csproj" />
+    <AndroidAsset Include="../.work/notices.txt" Link="Assets/notices.txt" />
+    <AndroidNativeLibrary Include="../.work/native/arm64-v8a/libcommroute.so" Abi="arm64-v8a" />
+    <AndroidNativeLibrary Include="../.work/native/x86_64/libcommroute.so" Abi="x86_64" />
+  </ItemGroup>
+</Project>

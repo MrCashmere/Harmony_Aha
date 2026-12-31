@@ -3,7 +3,7 @@
   Aha
 </h1>
 
-<p align="center">Use your Huawei phone’s mobile data on macOS or Windows without turning on its hotspot.</p>
+<p align="center">Use your Huawei phone’s mobile data on macOS, Windows or Android (experimental) without turning on its hotspot.</p>
 
 ## Aha for Mac · 「Harmony」
 
@@ -12,6 +12,12 @@
 Aha connects a Mac to a compatible Huawei phone’s mobile data. Enable WLAN, Bluetooth, mobile data and communication sharing on the phone. Leave the personal hotspot off. After pairing, select **开始共享**, keep **用蓝牙发起共享** enabled and choose **先授权再连接**. Stopping a session releases its network changes and attempts to restore the previous Wi-Fi connection.
 
 **1.0.12** starts manual requests over the authenticated Bluetooth link. The phone can grant access and negotiate a data group. Aha verifies the Wi-Fi peer and the system’s IPv4 path. If name resolution fails, Aha can request separate approval to use a verified phone DNS server temporarily. Existing CommShare for Mac pairings are retained.
+
+## Aha for Android · Experimental
+
+**Android 10 or later · arm64-v8a / x86_64**　[Receiver and module](Android/README.md) · [Porting notes](Android/docs/PORTING.md) · [Build and validation](Android/docs/TESTING.md) (Chinese)
+
+The Android receiver uses an APK and a Magisk or KernelSU companion module. Pairing requires a one-time code from the Huawei phone. Sharing uses the Android VPN slot. This source prototype still needs end-to-end testing with a Huawei phone and installation checks on real devices with each root manager. Do not install the repository ZIP as a module.
 
 See the [scope of the new code license](LICENSING.md) and [MIT + No Capture 1.1](LICENSE). The original Windows instructions and download link follow.
 

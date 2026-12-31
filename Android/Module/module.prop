@@ -1,0 +1,6 @@
+id=commshare_receiver
+name=CommShare Receiver · Android
+version=0.1.0-lab
+versionCode=1
+author=CommShare Android port contributors
+description=配合接收端 APK 使用。会话期间仅为接收器的 Wi-Fi Direct 源地址和 UID 设置路由。无开机服务。

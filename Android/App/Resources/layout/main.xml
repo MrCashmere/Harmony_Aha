@@ -1,0 +1,99 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:fitsSystemWindows="true" android:fillViewport="true" android:scrollbars="none">
+  <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+      android:orientation="vertical" android:gravity="center_horizontal"
+      android:paddingHorizontal="20dp" android:paddingTop="18dp" android:paddingBottom="26dp">
+    <LinearLayout android:id="@+id/panel" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:orientation="vertical">
+      <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+          android:gravity="center_vertical" android:layout_marginBottom="20dp">
+        <ImageView android:src="@drawable/ic_app" android:layout_width="42dp" android:layout_height="42dp"
+            android:importantForAccessibility="no" />
+        <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+            android:orientation="vertical" android:layout_marginStart="12dp">
+          <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+              android:text="通信共享" android:textSize="23sp" android:textColor="#142B27" android:textStyle="bold"/>
+          <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+              android:text="CommShare  ·  Android 接收端" android:textSize="12sp" android:textColor="#536966"/>
+        </LinearLayout>
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:text="实验版" android:textSize="12sp" android:textColor="#235F53"
+            android:background="@drawable/tag_bg" android:paddingVertical="5dp" android:paddingHorizontal="10dp"/>
+      </LinearLayout>
+
+      <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+          android:background="@drawable/status_bg" android:padding="21dp" android:orientation="vertical">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical">
+          <TextView android:id="@+id/phase" android:layout_width="0dp" android:layout_weight="1"
+              android:layout_height="wrap_content" android:text="连接状态" android:textSize="13sp" android:textColor="#A6E8D2"/>
+          <ProgressBar android:id="@+id/busy" android:visibility="gone" style="?android:attr/progressBarStyleSmall"
+              android:indeterminateTint="#A6E8D2" android:layout_width="18dp" android:layout_height="18dp"/>
+        </LinearLayout>
+        <TextView android:id="@+id/headline" android:layout_marginTop="8dp"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:textSize="24sp" android:textStyle="bold" android:textColor="#FFFFFF" android:accessibilityLiveRegion="polite"/>
+        <TextView android:id="@+id/detail" android:layout_marginTop="9dp"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:lineSpacingExtra="3dp" android:textSize="14sp" android:textColor="#DCFAF2"/>
+        <TextView android:id="@+id/code" android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:fontFamily="monospace" android:layout_marginTop="10dp"
+            android:textSize="12sp" android:textColor="#FADBA2" android:visibility="gone"/>
+        <Button android:id="@+id/stop" android:visibility="gone" style="@style/Control"
+            android:layout_marginTop="16dp" android:text="停止" android:background="@drawable/stop" android:textColor="#962E28"/>
+      </LinearLayout>
+
+      <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="15dp"
+          android:background="@drawable/card_bg" android:padding="18dp" android:orientation="vertical">
+        <TextView android:text="共享手机" style="@style/Section"/>
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:gravity="center_vertical" android:layout_marginTop="10dp">
+          <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+              android:orientation="vertical" android:layout_marginEnd="8dp">
+            <TextView android:id="@+id/device" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:textSize="16sp" android:textColor="#142B27" android:maxLines="2" android:ellipsize="end"/>
+            <TextView android:id="@+id/binding" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:layout_marginTop="3dp" android:textSize="13sp" android:textColor="#59716C"/>
+          </LinearLayout>
+          <Button android:id="@+id/choose" style="@style/Control" android:layout_width="wrap_content"
+              android:paddingHorizontal="15dp" android:background="@drawable/secondary" android:textColor="#005848" android:text="选择手机"/>
+        </LinearLayout>
+        <View android:layout_width="match_parent" android:layout_height="1dp" android:background="#E7EFEC" android:layout_marginVertical="12dp"/>
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical">
+          <TextView android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+              android:text="直连频段" android:textSize="15sp" android:textColor="#243D39"/>
+          <RadioGroup android:id="@+id/band" android:layout_width="wrap_content" android:layout_height="wrap_content" android:orientation="horizontal">
+            <RadioButton android:id="@+id/low" android:layout_width="wrap_content" android:layout_height="48dp" android:text="2.4 GHz"
+                android:checked="true" android:textSize="14sp" android:textColor="#243D39"/>
+            <RadioButton android:id="@+id/high" android:layout_width="wrap_content" android:layout_height="48dp" android:text="5 GHz"
+                android:layout_marginStart="10dp" android:textSize="14sp" android:textColor="#243D39"/>
+          </RadioGroup>
+        </LinearLayout>
+        <Button android:id="@+id/connect" style="@style/Control" android:text="开始配对"
+            android:background="@drawable/primary" android:textColor="#FFFFFF" android:layout_marginTop="10dp"/>
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="10dp">
+          <Button android:id="@+id/inspect" style="@style/Control" android:layout_width="0dp" android:layout_weight="1"
+              android:text="本机检查" android:background="@drawable/secondary" android:textColor="#005848"/>
+          <Button android:id="@+id/verify" style="@style/Control" android:layout_width="0dp" android:layout_weight="1"
+              android:layout_marginStart="10dp" android:text="验证通路" android:background="@drawable/secondary" android:textColor="#005848"/>
+        </LinearLayout>
+        <Button android:id="@+id/forget" android:layout_width="match_parent" android:layout_height="48dp" android:text="删除本机配对记录"
+            style="?android:attr/borderlessButtonStyle" android:textColor="#8C4541" android:visibility="gone" android:textSize="14sp"/>
+      </LinearLayout>
+      <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+          android:text="使用前请先安装配套模块。共享使用本地 VPN 接收 IPv4 流量，会消耗手机移动数据。"
+          android:lineSpacingExtra="3dp" android:textSize="13sp" android:textColor="#546963"
+          android:layout_marginTop="16dp" android:layout_marginHorizontal="4dp"/>
+      <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+          android:gravity="center" android:orientation="horizontal">
+        <Button android:id="@+id/offline" android:layout_width="wrap_content" android:layout_height="48dp"
+            style="?android:attr/borderlessButtonStyle" android:textColor="#006958"
+            android:text="离线自检" android:textSize="14sp"/>
+        <Button android:id="@+id/help" android:layout_width="wrap_content" android:layout_height="48dp"
+            style="?android:attr/borderlessButtonStyle" android:textColor="#006958"
+            android:text="使用说明与权限" android:textSize="14sp"/>
+      </LinearLayout>
+    </LinearLayout>
+  </LinearLayout>
+</ScrollView>

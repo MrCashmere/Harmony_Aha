@@ -3,7 +3,7 @@
   Aha
 </h1>
 
-<p align="center">在 Mac 或 Windows 电脑上使用华为手机的移动数据，无需开启个人热点。</p>
+<p align="center">在 Mac、Windows 或 Android（实验版）上使用华为手机的移动数据，无需开启个人热点。</p>
 
 ## Aha for Mac · 「Harmony」
 
@@ -12,6 +12,12 @@
 Aha 让 Mac 通过支持通信共享的华为手机使用移动数据。手机开启 WLAN、蓝牙、移动数据和通信共享，个人热点保持关闭。已配对时，点击“开始共享”，保留“用蓝牙发起共享”，选择“先授权再连接”。停止共享后，应用撤销本次网络改动并尝试恢复原 Wi-Fi。
 
 **1.0.12** 默认先通过蓝牙与手机协商授权，由手机发起数据通道的建组协商。Aha 核对 Wi-Fi 身份与实际 IPv4 出口。系统域名解析失败时，可经单独授权临时使用手机提供的 DNS。旧版 CommShare for Mac 用户可以继续使用原配对。
+
+## Aha for Android · 实验版
+
+**Android 10 及以上 · arm64-v8a / x86_64**　[接收端与模块](Android/README.md) · [移植分析](Android/docs/PORTING.md) · [构建与验收](Android/docs/TESTING.md)
+
+华为手机提供移动数据，Android 手机或平板运行接收端 APK 和 Magisk 或 KernelSU 辅助模块。首次配对需手动确认授权码，共享期间占用本地 VPN。当前提供实验源码，尚未完成华为真机端到端互通或两种管理器的真机安装验证。请勿将仓库源码 ZIP 当作模块安装。
 
 [新增代码许可范围](LICENSING.md) · [MIT + No Capture 1.1](LICENSE)。下方保留原始 Windows 版的使用说明与下载链接。
 

@@ -1,0 +1,8 @@
+*.sh text eol=lf
+*.py text eol=lf
+*.go text eol=lf
+*.cs text eol=lf
+*.csproj text eol=lf
+*.java text eol=lf
+Module/module.prop text eol=lf
+Module/skip_mount text eol=lf
