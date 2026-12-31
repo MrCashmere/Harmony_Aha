@@ -23,7 +23,9 @@ internal sealed class OfflineClient : IMobileClient
     internal TaskCompletionSource? ChannelGate;
     internal Fault? RadioFailure, AuthFailure;
     internal TaskCompletionSource? ProofGate;
-    internal bool Refuse, Idle, Drop, SuggestDns, ChangedDns;
+    internal bool Refuse, Idle, Drop, SuggestDns, ChangedDns, GroupEnds;
+    internal TaskCompletionSource? ApprovalGate;
+    internal int EarlyRequests;
     private TaskCompletionSource? check;
     public Task RecoverAsync(CancellationToken token) => Task.CompletedTask;
     public SavedPhone? Saved() => Profile;
@@ -82,9 +84,18 @@ internal sealed class OfflineClient : IMobileClient
         await Task.Delay(40, token);
         Profile = new(phone, false);
     }
-    public async Task ConnectAsync(bool automatic, IFeedback ui, CancellationToken token)
+    public async Task ConnectAsync(bool automatic, IFeedback ui, CancellationToken token, bool authorizeAhead = false)
     {
         Shares++;
+        if (authorizeAhead)
+        {
+            if (automatic)
+                throw new InvalidOperationException("Unexpected automatic prompt");
+            EarlyRequests++;
+            ui.Report(new(Phase.AuthorizeAhead));
+            if (ApprovalGate != null)
+                await ApprovalGate.Task.WaitAsync(token);
+        }
         ui.Report(new(Phase.Authenticate));
         await Task.Delay(50, token);
         ui.Report(new(Phase.AskGroup));
@@ -94,6 +105,17 @@ internal sealed class OfflineClient : IMobileClient
         {
             check = new(TaskCreationOptions.RunContinuationsAsynchronously);
             ui.Report(new(Phase.Joining));
+            var address = new AddressDetails(false, true, authorizeAhead, 30);
+            ui.Report(new(Phase.Addressing, Address: address));
+            if (GroupEnds)
+            {
+                ui.Report(new(Phase.AuthorizeAddress, Address: address));
+                await Task.Delay(65, token);
+                throw new ShareException(Fault.GroupClosed);
+            }
+            if (authorizeAhead)
+                ui.Report(new(Phase.ApplyAddress, Address: address));
+            ui.Report(new(Phase.ConfirmAddress, Address: address with { Source = authorizeAhead ? AddressSource.Temporary : AddressSource.Proposed }));
             ui.Report(new(Phase.RequestMobile));
             if (Drop)
                 throw new ShareException(Fault.LinkLost);
@@ -239,7 +261,7 @@ internal static class Program
         using (var report = System.Text.Json.JsonDocument.Parse(model.Diagnostics()))
         {
             var root = report.RootElement;
-            Expect(root.GetProperty("format").GetInt32() == 3 && root.GetProperty("selectedSystemPaired").GetBoolean() &&
+            Expect(root.GetProperty("format").GetInt32() == 4 && root.GetProperty("selectedSystemPaired").GetBoolean() &&
                 !root.GetProperty("paired").GetBoolean());
             Expect(root.GetProperty("events").EnumerateArray().Last().GetProperty("NativeCode").GetString() == "0xE00002BC");
         }
@@ -398,7 +420,46 @@ internal static class Program
         Expect(client.ChangedDns);
         await Click("disconnect");
         await model.Current;
-        Expect(client.Restores == 4 && !model.Busy);
+        Expect(client.Restores == 4 && !model.Busy && client.EarlyRequests == 0);
+        await Click("connect");
+        await Capture("25-confirm-compact");
+        foreach (string id in new[] { "confirm-early", "confirm-connect", "back" })
+            ExpectInWindow(id);
+        client.GroupEnds = true;
+        await Click("confirm-connect");
+        await model.Current;
+        Expect(model.LastStep == Phase.AuthorizeAddress && model.State.Fault == Fault.GroupClosed && model.Saved != null);
+        await Capture("26-phone-closed");
+        client.GroupEnds = false;
+        await Click("retry");
+        client.ApprovalGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        await Click("confirm-early");
+        await Until(() => model.State.Phase == Phase.AuthorizeAhead);
+        await Capture("27-authorize-ahead");
+        ExpectInWindow("cancel");
+        Expect(client.EarlyRequests == 1 && model.Busy);
+        await Click("cancel");
+        await model.Current;
+        Expect(model.State.Phase == Phase.Stopped && !model.Busy && client.Restores == 5);
+        Application.Current.RequestedThemeVariant = ThemeVariant.Light;
+        await Click("connect");
+        await Click("confirm-early");
+        await Until(() => model.State.Phase == Phase.AuthorizeAhead);
+        client.ApprovalGate.SetResult();
+        await Until(() => model.Live);
+        Expect(client.EarlyRequests == 2);
+        await Click("disconnect");
+        await model.Current;
+        Expect(client.Restores == 6 && !model.Busy);
+        using (var log = System.Text.Json.JsonDocument.Parse(model.Diagnostics()))
+        {
+            var events = log.RootElement.GetProperty("events").EnumerateArray().ToArray();
+            var labels = events.Select(e => e.GetProperty("Phase").GetString()).ToList();
+            Expect(labels.Contains("AuthorizeAddress") && labels.LastIndexOf("AuthorizeAhead") < labels.LastIndexOf("Authenticate"));
+            var details = events.Last(e => e.GetProperty("Phase").GetString() == "ConfirmAddress").GetProperty("Address");
+            Expect(details.GetProperty("Preauthorized").GetBoolean() && details.GetProperty("Source").GetString() == "Temporary");
+            Expect(details.EnumerateObject().Count() == 5 && !model.Diagnostics().Contains("192.168.") && !model.Diagnostics().Contains("HUAWEI"));
+        }
         window.Close();
     }
     [STAThread]

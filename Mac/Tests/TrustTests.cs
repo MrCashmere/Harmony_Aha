@@ -291,7 +291,7 @@ internal static class TrustTests
             byte[] node = BrNodeInfoCodec.CreateOwnNodeInfo(peer.Client.Identity.DeviceId).Payload;
             bool reached = false;
             var res = await P2pTcpAuthenticationClient.RunAsync(station.GetStream(), peer.Client.Identity, peer.Client.Binding, peer.Own.SoftBusUuid,
-                node, GroupTests.Sample.ClientIp, GroupTests.Sample.OwnerIp, GroupTests.Local, GroupTests.Peer, time.Token, (ctx, _) =>
+                node, GroupTests.Client, GroupTests.Sample.OwnerIp, GroupTests.Local, GroupTests.Peer, time.Token, (ctx, _) =>
                 {
                     That(ctx.LocalRole == P2pAuthRole.Client && ctx.Key.ToArray().SequenceEqual(peer.Key));
                     reached = true;

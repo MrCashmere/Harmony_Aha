@@ -58,7 +58,8 @@ internal sealed class TestRadio : IRfcommTransport
 internal static class GroupTests
 {
     internal const string Local = "02:aa:aa:aa:aa:01", Peer = "02:aa:aa:aa:aa:02", Base = "02:aa:aa:aa:aa:03";
-    internal static readonly Offer Sample = new("DIRECT-示例", Peer, Base, "sample-only", 5220, IPAddress.Parse("192.168.49.1"), IPAddress.Parse("192.168.49.2"), 32123);
+    internal static readonly Offer Sample = new("DIRECT-示例", Peer, Base, "sample-only", 5220, IPAddress.Parse("192.168.49.1"), IPAddress.Parse("192.168.49.2"), 32123, true);
+    internal static IPAddress Client => Sample.ClientIp!;
     internal static JsonObject Make() => new()
     {
         ["KEY_COMMAND_TYPE"] = 9,
@@ -68,7 +69,7 @@ internal static class GroupTests
         ["KEY_GC_MAC"] = Local,
         ["KEY_GROUP_CONFIG"] = $"{Sample.Ssid}\n{Base}\n{Sample.Password}\n5220\n1",
         ["KEY_GO_IP"] = Sample.OwnerIp.ToString(),
-        ["KEY_GC_IP"] = Sample.ClientIp.ToString(),
+        ["KEY_GC_IP"] = Client.ToString(),
         ["KEY_GO_PORT"] = Sample.AuthPort
     };
     internal static Offer Parse(JsonObject packet)
@@ -76,12 +77,20 @@ internal static class GroupTests
         using var json = GroupCodec.Parse(JsonSerializer.SerializeToUtf8Bytes(packet));
         return GroupCodec.ReadOffer(json.RootElement, Peer, Local);
     }
-    private static (PhoneGroup, TestRadio, List<int>) Setup(Observer observer, Func<int, object?> answer)
+    private static (PhoneGroup, TestRadio, List<int>) Setup(Observer observer, Func<int, object?> answer, Action<Action<object>>? receive = null)
     {
         var radio = new TestRadio();
         var key = RandomNumberGenerator.GetBytes(32);
         var br = new AuthenticatedSessionContext(radio, Fixture.Identity(), new('B', 64), new('F', 64), new('C', 64), 8, key, [], new(), null);
         List<int> requests = [];
+        int replySequence = 0;
+        void Deliver(object value)
+        {
+            var payload = SoftBusSessionCipher.Encrypt(key, 8, JsonSerializer.SerializeToUtf8Bytes(value));
+            radio.Incoming.Writer.TryWrite(new(14, ++replySequence * 2 + 1, 3, SoftBusFrames.EncodeAuthentication(new(
+                WifiDirectNegotiation.ConnectionDataType, 15, replySequence, 0, payload))));
+        }
+        receive?.Invoke(Deliver);
         radio.Sent = frame =>
         {
             if (frame.Module != 14)
@@ -99,9 +108,7 @@ internal static class GroupTests
                 radio.Incoming.Writer.TryWrite(new(11, 3, 0, "{\"KEY_METHOD\":4,\"KEY_WINDOWS\":4,\"KEY_ACK_SEQ_NUM\":2}"u8.ToArray()));
                 radio.Incoming.Writer.TryWrite(new(13, 5, 0, [9, 7]));
             }
-            var payload = SoftBusSessionCipher.Encrypt(key, 8, JsonSerializer.SerializeToUtf8Bytes(value));
-            radio.Incoming.Writer.TryWrite(new(14, requests.Count * 2 + 1, 3, SoftBusFrames.EncodeAuthentication(new(
-                WifiDirectNegotiation.ConnectionDataType, 15, requests.Count, 0, payload))));
+            Deliver(value);
         };
         return (new(br, observer), radio, requests);
     }
@@ -120,7 +127,7 @@ internal static class GroupTests
             var o = Make();
             That(Parse(o) == Sample);
             o["KEY_GROUP_CONFIG"] = o["KEY_GROUP_CONFIG"]!.ToString()[..^2];
-            That(Parse(o) == Sample && !Sample.ToString().Contains(Sample.Password));
+            That(Parse(o) == Sample with { Dhcp = false } && !Sample.ToString().Contains(Sample.Password));
             Reject<ShareException>(() => GroupCodec.Request("01:00:00:00:00:00", 0));
             Reject<ShareException>(() => GroupCodec.Request(Local, 2413));
         });
@@ -153,6 +160,39 @@ internal static class GroupTests
             }, default);
             That(commands.SequenceEqual(new[] { 30, 8, 5 }) && radio.Pending == 0);
             That(radio.Written.Count(x => x.Module == 11) == 1 && log.Events[^1].Phase == Phase.AskGroup);
+        });
+        Case("Group / phone closes during admin approval, cancel without writing or misreporting an AP switch", async () =>
+        {
+            Action<object>? deliver = null;
+            var log = new Observer();
+            var (group, radio, commands) = Setup(log, c => c switch { 30 => Info(), 8 => Make(), _ => null }, send => deliver = send);
+            var wifi = new TestStation { Addresses = [] };
+            var vault = new MemoryVault();
+            bool dismissed = false;
+            wifi.OnAuthorize = async ct =>
+            {
+                That(log.Events[^1].Phase == Phase.AuthorizeAddress);
+                deliver!(new { KEY_COMMAND_TYPE = 5, KEY_MAC = Peer });
+                try { await Task.Delay(-1, ct); }
+                finally { dismissed = true; }
+            };
+            var ex = await RejectAsync<ShareException>(() => group.RunAsync(Local, 0, (offer, _, ct) =>
+                new StationManager(wifi, new(vault)).UseAsync(wifi.Now, offer, false, log,
+                    (_, _) => throw new Exception("Unexpected TCP"), ct), default));
+            That(ex.Fault == Fault.GroupClosed && dismissed && radio.Pending == 0);
+            That(commands.SequenceEqual(new[] { 30, 8, 5 }) && wifi.Now == TestStation.Previous);
+            That(wifi.Activations == 0 && wifi.Actions.SequenceEqual(new[] { "join", "leave", "rejoin" }) && vault.Data.Count == 0);
+        });
+        Case("Group / ignore disconnects for other peers during address authorization", async () =>
+        {
+            Action<object>? deliver = null;
+            var (group, radio, commands) = Setup(new(), c => c switch { 30 => Info(), 8 => Make(), _ => null }, send => deliver = send);
+            await group.RunAsync(Local, 0, async (_, _, ct) =>
+            {
+                deliver!(new { KEY_COMMAND_TYPE = 5, KEY_MAC = Base });
+                await Task.Delay(20, ct);
+            }, default);
+            That(commands.SequenceEqual(new[] { 30, 8, 5 }) && radio.Pending == 0);
         });
         Case("Group / phone refusal never switches Wi-Fi", async () =>
         {

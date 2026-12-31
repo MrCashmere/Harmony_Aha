@@ -237,7 +237,7 @@ internal static class AuthenticationTests
             var log = new List<AuthDetails>();
             var local = BrNodeInfoCodec.CreateOwnNodeInfo(peer.Client.Identity.DeviceId, supportInfoCompression: true);
             var res = await P2pTcpAuthenticationClient.RunAsync(mac.GetStream(), peer.Client.Identity, peer.Client.Binding,
-                peer.Own.SoftBusUuid, local.Payload, GroupTests.Sample.ClientIp, GroupTests.Sample.OwnerIp, GroupTests.Local,
+                peer.Own.SoftBusUuid, local.Payload, GroupTests.Client, GroupTests.Sample.OwnerIp, GroupTests.Local,
                 GroupTests.Peer, time.Token, continuation: null, observed: log.Add);
             await responder;
             That(res.Authenticated && res.LinkHandshakeWritten && peer.SentCompressed && peer.ReceivedCompressed);

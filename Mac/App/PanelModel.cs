@@ -14,7 +14,9 @@ internal enum Operation
 }
 internal readonly record struct EventStamp(DateTimeOffset Utc, string Phase, string? Fault, int? Result, string? NativeCode,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    AuthDetails? Auth);
+    AuthDetails? Auth,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    AddressDetails? Address);
 
 internal sealed class PanelModel(IMobileClient client)
 {
@@ -74,7 +76,7 @@ internal sealed class PanelModel(IMobileClient client)
     internal bool Live => Running == Operation.Share && State.Phase is Phase.Online or Phase.LinkOnly;
     internal string Diagnostics() => JsonSerializer.Serialize(new
     {
-        format = 3,
+        format = 4,
         client = ClientName,
         system = Environment.OSVersion.Version.ToString(),
         cpu = RuntimeInformation.ProcessArchitecture.ToString(),
@@ -101,7 +103,7 @@ internal sealed class PanelModel(IMobileClient client)
             if (journal.Count == 96)
                 journal.RemoveAt(0);
             journal.Add(new(DateTimeOffset.UtcNow, info.Phase.ToString(), info.Fault == Fault.None ? null : info.Fault.ToString(),
-                info.PeerCode, info.NativeCode, info.Auth));
+                info.PeerCode, info.NativeCode, info.Auth, info.Address));
         }
         Changed?.Invoke();
     }
@@ -208,7 +210,7 @@ internal sealed class PanelModel(IMobileClient client)
             return;
         Start(Operation.Pair, Phase.OpeningRadio, (ui, ct) => client.PairAsync(target, ui, ct));
     }
-    internal void Share(bool automatic = false)
+    internal void Share(bool automatic = false, bool authorizeAhead = false)
     {
         if (Busy || Saved == null)
             return;
@@ -219,7 +221,7 @@ internal sealed class PanelModel(IMobileClient client)
         lastTraffic = null;
         Rate = new(-1, -1);
         ConnectedAt = 0;
-        Start(Operation.Share, Phase.Preflight, (ui, ct) => client.ConnectAsync(automatic, ui, ct));
+        Start(Operation.Share, Phase.Preflight, (ui, ct) => client.ConnectAsync(automatic, ui, ct, authorizeAhead));
     }
     internal void SetAutomatic(bool enabled)
     {
@@ -273,7 +275,8 @@ internal sealed class PanelModel(IMobileClient client)
         Phase.VerifyPairing or Phase.Authenticate => Fault.Authentication,
         Phase.QueryGroup or Phase.AskGroup => Fault.GroupInvalid,
         Phase.Joining => Fault.Associate,
-        Phase.Addressing => Fault.AddressSetup,
+        Phase.AuthorizeAhead or Phase.AuthorizeAddress or Phase.Addressing or Phase.WaitingAddress or
+            Phase.ApplyAddress or Phase.ConfirmAddress => Fault.AddressSetup,
         Phase.LinkAuthentication => Fault.LinkAuthentication,
         Phase.OpenChannel => Fault.DataChannel,
         Phase.RequestMobile => Fault.MobileConfiguration,
@@ -342,7 +345,7 @@ internal sealed class PanelModel(IMobileClient client)
                 Fault.RadioOpen or Fault.RadioLink or Fault.RadioLinkTimeout or Fault.Service or
                     Fault.ServiceTimeout or Fault.ChannelTimeout or Fault.RadioBusy => "bluetooth",
                 Fault.RadioLost => "bluetooth-lost",
-                Fault.LinkLost => "wifi-direct-lost",
+                Fault.LinkLost or Fault.GroupClosed or Fault.WifiDetached or Fault.AddressLost => "wifi-direct-lost",
                 Fault.GroupTimeout => "interface-timeout",
                 Fault.NetworkMissing => "phone-join",
                 Fault.MobileTimeout => "mobile-timeout",

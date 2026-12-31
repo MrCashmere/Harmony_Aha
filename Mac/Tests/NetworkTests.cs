@@ -28,7 +28,7 @@ internal static class NetworkTests
         Case("Station / DHCP with distinct control and data sources; two verified HTTPS sites", async () =>
         {
             IPAddress data = IPAddress.Parse("192.168.49.128");
-            var wifi = new TestStation { Addresses = [Sample.ClientIp, data], Source = data };
+            var wifi = new TestStation { Addresses = [Client, data], Source = data };
             var net = new Modem();
             var probe = new SyntheticInternet();
             var log = new Observer();
@@ -102,7 +102,7 @@ internal static class NetworkTests
                 }
                 finally { released = true; }
             }));
-            That(released && error.Fault == Fault.LinkLost && wifi.Now == Previous && wifi.Addresses.Count == 0);
+            That(released && error.Fault == Fault.HelperExited && wifi.Now == Previous && wifi.Addresses.Count == 0);
         });
         Case("Station / automatic reconnect needs an idle Wi-Fi interface and no other route", async () =>
         {
@@ -286,7 +286,7 @@ internal static class NetworkTests
         {
             foreach (var kind in Enum.GetValues<Adjustment>())
             {
-                var change = new Change(kind, "en0", Sample.ClientIp, Sample.OwnerIp, [Resolver]);
+                var change = new Change(kind, "en0", Client, Sample.OwnerIp, [Resolver]);
                 var id = Guid.NewGuid();
                 string shell = TemporaryChange.Shell(change, 321, id);
                 That(!shell.Contains(Sample.Password) && !shell.Contains(Sample.Ssid) && shell.Contains("trap cleanup EXIT"));

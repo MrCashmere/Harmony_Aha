@@ -3,13 +3,12 @@ using static TestStation;
 
 internal static class TemporaryChangeTests
 {
-    // Execute the same POSIX-shell control flow with shell functions in place
-    // of every network utility. No marker, privilege prompt or network changes.
-    private static async Task<CommandResult> Run(Adjustment kind, string mode = "normal")
+    private static string TempRoot => OperatingSystem.IsMacOS() ? "/private/tmp" : Path.GetTempPath();
+    // Run the production POSIX program unprivileged in a disposable directory
+    // with every network tool replaced. Never touch the real interface.
+    private static string Sandbox(string dir, string shell, string mode)
     {
-        var change = new Change(kind, "en0", Sample.ClientIp, Sample.OwnerIp, [Resolver]);
-        string shell = TemporaryChange.Shell(change, 321, Guid.NewGuid());
-        string alive = shell.Split('\n').Single(x => x.StartsWith("alive()", StringComparison.Ordinal));
+        That(!dir.Contains("'"));
         const string prefix = """
             exec 3>&1
             permit=1
@@ -19,6 +18,7 @@ internal static class TemporaryChangeTests
             }
             fake_ifconfig() {
               if [ "$1" = -a ]; then
+                if [ "$mode" = unreadable ]; then return 1; fi
                 if [ "$mode" = existing ]; then echo 'inet 192.168.49.2 netmask 0xffffff00'; fi
               elif [ "$#" = 1 ]; then
                 if [ "$mode" != replaced ]; then echo 'inet 192.168.49.2 netmask 0xffffff00'; fi
@@ -44,14 +44,111 @@ internal static class TemporaryChangeTests
               if [ "$mode" = failure ]; then return 1; fi
             }
             """;
-        shell = shell.Replace(alive, "alive() { test \"$permit\" = 1; }")
+        shell = shell.Replace("/private/tmp/" + Path.GetFileName(dir), dir)
             .Replace("/sbin/route", "fake_route").Replace("/sbin/ifconfig", "fake_ifconfig")
-            .Replace("/usr/sbin/scutil", "fake_scutil").Replace("/bin/sleep 1", "tick");
-        That(!shell.Contains("/sbin/") && !shell.Contains("kill -0") && !shell.Contains("sleep"));
-        return await MacTool.RunAsync("/bin/sh", ["-s"], default, prefix + "\nmode=" + mode + "\n" + shell, 3);
+            .Replace("/usr/sbin/scutil", "fake_scutil");
+        if (mode == "interactive" || mode == "existing-race")
+            shell = shell.Replace("/bin/sleep 1", "/bin/sleep 0.02");
+        else
+            shell = shell.Replace("test -d ./live", "test \"$permit\" = 1 && test -d ./live")
+                .Replace("/bin/sleep 1", "tick");
+        That(!shell.Contains("/sbin/") && shell.Contains(dir));
+        return prefix + "\nmode=" + (mode == "existing-race" ? "existing" : mode) + "\n" + shell;
+    }
+    private static async Task<CommandResult> Run(Adjustment kind, string mode = "normal", string? early = null)
+    {
+        var id = Guid.NewGuid();
+        string dir = Path.Combine(TempRoot, $"org.commshare.mac.{id:N}");
+        var change = new Change(kind, "en0", Client, Sample.OwnerIp, [Resolver]);
+        string shell = TemporaryChange.Shell("en0", early == null ? change : null, Environment.ProcessId, id);
+        try
+        {
+            foreach (var part in new[] { "live", "pending", "starting", early == null ? "go" : "go-" + early })
+                Directory.CreateDirectory(Path.Combine(dir, part));
+            return await MacTool.RunAsync("/bin/sh", ["-s"], default, Sandbox(dir, shell, mode), 3);
+        }
+        finally { Directory.Delete(dir, true); }
     }
     internal static void Add()
     {
+        Case("Approval / restricted early helper accepts only canonical private unicast IPv4", async () =>
+        {
+            foreach (string address in new[] { "192.168.49.2", "172.16.0.1", "172.31.255.254", "10.0.0.2" })
+            {
+                var result = await Run(Adjustment.Address, early: address);
+                That(result.ExitCode == 0 && result.Output.Contains("inet " + address + " netmask"));
+            }
+            foreach (string address in new[] { "192.168.0.0", "10.2.1.255", "10.2.3.4.", ".10.2.3.4", "192.168.00.2",
+                "10.2.999.1", "172.32.1.2", "172.15.1.2", "1.1.1.1", "127.0.0.1", "10.1.2", "10.1.2.3 extra", "::1" })
+            {
+                var result = await Run(Adjustment.Address, early: address);
+                That(result.ExitCode == 28 && result.Output == "");
+            }
+        });
+        Case("Approval / real helper waits, commits once, rolls back or respects a late lease", async () =>
+        {
+            foreach (string mode in new[] { "unused", "fixed", "early", "existing-race" })
+            {
+                var wifi = new TestStation();
+                var change = new Change(Adjustment.Address, "en0", Client, Sample.OwnerIp, []);
+                string? marker = null, trace = null;
+                async Task<CommandResult> Launch(string dir, string shell, CancellationToken token)
+                {
+                    marker = dir;
+                    await Task.Delay(80, token);
+                    var result = await MacTool.RunAsync("/bin/sh", ["-s"], token,
+                        Sandbox(dir, shell, mode == "existing-race" ? mode : "interactive"), 5);
+                    trace = result.Output;
+                    return new(0, result.ExitCode switch { 0 => "released", 22 => "existing", _ => "failed" });
+                }
+                var pending = TemporaryChange.BeginAsync(wifi, "en0", mode == "fixed" ? change : null,
+                    TempRoot, Launch, default);
+                That(!pending.IsCompleted && marker != null && Directory.Exists(Path.Combine(marker, "pending")));
+                await using (var lease = await pending)
+                {
+                    await Task.Delay(140);
+                    That(lease.Alive && trace == null && Directory.Exists(Path.Combine(marker!, "starting")));
+                    foreach (var other in new[] { change with { Name = "en1" }, change with { Kind = Adjustment.Gateway },
+                        change with { Kind = Adjustment.Dns, Dns = [Resolver] }, change with { Address = Resolver } })
+                        await RejectAsync<ShareException>(() => lease.ActivateAsync(other, default));
+                    if (mode != "unused")
+                    {
+                        That(await lease.ActivateAsync(change, default) == (mode != "existing-race"));
+                        await RejectAsync<ShareException>(() => lease.ActivateAsync(change, default));
+                    }
+                }
+                That(!Directory.Exists(marker) && trace != null);
+                if (mode is "unused" or "existing-race")
+                    That(trace == "");
+                else
+                    That(trace!.Split('\n', StringSplitOptions.RemoveEmptyEntries).SequenceEqual(new[] {
+                        "interface en0 inet 192.168.49.2 netmask 255.255.255.0 alias", "interface en0 -alias 192.168.49.2" }));
+            }
+        });
+        Case("Approval / cancel or refuse during password prompt leaves no signal or marker", async () =>
+        {
+            foreach (bool cancel in new[] { true, false })
+            {
+                using var stop = new CancellationTokenSource();
+                string? marker = null;
+                async Task<CommandResult> Launch(string dir, string shell, CancellationToken token)
+                {
+                    marker = dir;
+                    if (cancel)
+                    {
+                        stop.Cancel();
+                        await Task.Delay(-1, token);
+                    }
+                    return new(0, "cancelled");
+                }
+                var pending = TemporaryChange.BeginAsync(new TestStation(), "en0", null, TempRoot, Launch, stop.Token);
+                if (cancel)
+                    await RejectAsync<OperationCanceledException>(() => pending);
+                else
+                    That((await RejectAsync<ShareException>(() => pending)).Fault == Fault.AdminDenied);
+                That(marker != null && !Directory.Exists(marker));
+            }
+        });
         Case("Rollback / marker removal and termination signal each undo only the owned change", async () =>
         {
             foreach (string mode in new[] { "normal", "signal" })
@@ -77,6 +174,8 @@ internal static class TemporaryChangeTests
                 var replaced = await Run(kind, "replaced");
                 That(replaced.ExitCode == 0 && !replaced.Output.Contains("-alias") && !replaced.Output.Contains("delete"));
             }
+            var unreadable = await Run(Adjustment.Address, "unreadable");
+            That(unreadable.ExitCode == 23 && unreadable.Output == "");
             var elsewhere = await Run(Adjustment.Gateway, "elsewhere");
             That(elsewhere.ExitCode == 25 && elsewhere.Output.Length == 0);
             foreach (var kind in Enum.GetValues<Adjustment>())

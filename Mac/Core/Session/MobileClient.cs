@@ -91,7 +91,7 @@ internal interface IMobileClient
     SavedPhone? Saved();
     Task<IReadOnlyList<Phone>> SearchAsync(DiscoveryMode mode, Action<Phone> found, CancellationToken token);
     Task PairAsync(Phone device, IFeedback ui, CancellationToken token);
-    Task ConnectAsync(bool automatic, IFeedback ui, CancellationToken token);
+    Task ConnectAsync(bool automatic, IFeedback ui, CancellationToken token, bool authorizeAhead = false);
     Task<bool> OfflineAsync(CancellationToken token);
     void SetAutomatic(bool enabled);
     void Forget();
@@ -158,16 +158,24 @@ internal sealed class MobileClient(Registry registry, IRadio radio, ITrustProtoc
         }
         catch (Exception e) when (e is not OperationCanceledException) { return false; }
     }
-    public async Task ConnectAsync(bool automatic, IFeedback ui, CancellationToken token)
+    public async Task ConnectAsync(bool automatic, IFeedback ui, CancellationToken token, bool authorizeAhead = false)
     {
         using var profile = registry.ReadProfile() ?? throw new ShareException(Fault.BadProfile);
         ui.Report(new(Phase.Preflight));
-        if (automatic && !profile.Automatic)
+        if (automatic && (!profile.Automatic || authorizeAhead))
             throw new ShareException(Fault.AutomaticSuspended);
         if (automatic)
             await RequireIdle(token);
         await stations.RecoverAsync(token);
         var station = await stations.PrepareAsync(automatic, token);
+        // Manual opt-in only. Ask before even opening Bluetooth, so entering
+        // the administrator password cannot consume the phone's join window.
+        if (authorizeAhead)
+            ui.Report(new(Phase.AuthorizeAhead));
+        await using var early = authorizeAhead ? await platform.RequestChangeAsync(station.Name, null, token) : null;
+        token.ThrowIfCancellationRequested();
+        if (early != null)
+            await stations.ConfirmOriginalAsync(station, token);
         ui.Report(new(Phase.OpeningRadio));
         using var connection = await radio.ConnectAsync(profile.Device, token, ui);
         ui.Report(new(Phase.Authenticate));
@@ -187,7 +195,7 @@ internal sealed class MobileClient(Registry registry, IRadio radio, ITrustProtoc
                     try
                     {
                         await stations.UseAsync(station, offer, automatic, ui, (link, active) =>
-                            new LinkSession(uid, cell, ui).RunAsync(profile, context, inbox, link, active), life);
+                            new LinkSession(uid, cell, ui).RunAsync(profile, context, inbox, link, active), life, early);
                     }
                     catch (ShareException error) when (error.Fault == Fault.Restore) { cleanup = error; throw; }
                 }, ct);

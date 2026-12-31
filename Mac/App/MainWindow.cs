@@ -419,6 +419,12 @@ internal sealed partial class MainWindow : Window
                 Columns("*,Auto", field, submit), Text("请在配对码过期前确认。超时后需要重新发起配对。", 13, Muted))));
             Dispatcher.UIThread.Post(() => { if (pin == field) field.Focus(); }, DispatcherPriority.Input);
         }
+        else if (phase == Phase.AuthorizeAhead)
+        {
+            content.Children.Add(Card(Stack(12, Text("正在等待 macOS 确认", 16, Ink, true),
+                Text("请只在系统授权窗口输入管理员密码。手机尚未开始等待连接。", 14, Muted),
+                Text("如果 Mac 自动取得了地址，本次授权会直接释放。网关和 DNS 如需调整，将单独请求授权。", 14, Muted))));
+        }
         else if (model.Running == Operation.Share)
         {
             int current = (int)phase switch
@@ -446,15 +452,18 @@ internal sealed partial class MainWindow : Window
     private void ConfirmPage()
     {
         content.Children.Add(Hero("切换到手机网络？", "将连接到 " + (model.Saved?.Device.Name ?? "已配对手机") + " 创建的临时 Wi‑Fi。"));
-        content.Children.Add(Card(Stack(13,
-            Description("1", "当前 Wi‑Fi 会暂时断开", "请先保存依赖当前网络的工作。停止共享后会尝试恢复原网络。"),
-            Description("2", "允许必要的系统权限", "定位权限用于核对 Wi‑Fi。本地网络权限用于与手机通信。临时配置可能需要管理员确认。"),
-            Description("3", "会消耗手机流量", "连接后会访问少量站点验证上网。使用 VPN 或代理时，部分应用可能走其他网络。"))));
-        ShowActions(Button("取消", "back", () => Navigate(Panel.Home)), Primary("连接手机", "confirm-connect", () =>
+        content.Children.Add(Card(Stack(12,
+            Description("1", "当前 Wi‑Fi 会暂时断开", "请先保存工作。停止共享后会尝试恢复原网络。"),
+            Description("2", "授权后曾断开？选“先授权再连接”", "先确认临时地址权限，再联系手机。普通连接按需授权。"),
+            Description("3", "会消耗手机流量", "需允许定位和本地网络。连接后会访问少量站点验证上网。"))));
+        void Start(bool early)
         {
             Navigate(Panel.Home);
-            model.Share();
-        }));
+            model.Share(authorizeAhead: early);
+        }
+        ShowActions(Flat("取消", "back", () => Navigate(Panel.Home)),
+            Button("先授权再连接", "confirm-early", () => Start(true)),
+            Primary("连接手机", "confirm-connect", () => Start(false)));
     }
     private void LivePage()
     {
@@ -493,7 +502,11 @@ internal sealed partial class MainWindow : Window
             Operation.Share => "连接已停止",
             _ => "需要处理"
         };
-        content.Children.Add(Hero(title, Words.Error(state.Fault, state.PeerCode), false, true));
+        var message = Words.Error(state.Fault, state.PeerCode);
+        if (model.LastStep == Phase.AuthorizeAddress && state.Fault is Fault.GroupClosed or Fault.WifiDetached)
+            message = (state.Fault == Fault.GroupClosed ? "手机在等待授权时结束了直连。" : "等待授权时，Mac 与手机的 Wi‑Fi 连接中断。") +
+                "请点“重新连接”，再选“先授权再连接”。";
+        content.Children.Add(Hero(title, message, false, true));
         content.Children.Add(Card(Stack(10, Text("最后一步", 12, Muted), Text(state.Auth is AuthDetails auth ?
                 Words.AuthTitle(auth) : Words.Step(model.LastStep), 16, Ink, true),
             Rule(), Text(state.Fault + (state.PeerCode == null ? "" : "  ·  " + state.PeerCode) +

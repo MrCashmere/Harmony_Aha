@@ -1,49 +1,82 @@
 using System.Globalization;
-using System.Net;
 
 namespace CommShare.Mac;
 
-// Each administrator-authorized command owns a single, temporary change. The
-// shell can only observe a random directory's existence and its parent's PID.
-// It never executes a file supplied by the app or reads commands from disk.
+// A one-shot, two-phase macOS change. The administrator authorizes a fixed
+// program, which stays idle until the client rechecks the phone association.
+// The shell never reads a file, runs a user program or receives a password.
 internal sealed class TemporaryChange : IAdjustment
 {
-    private readonly string marker;
+    private readonly IStationPlatform platform;
+    private readonly string name, marker;
+    private readonly Change? plan;
     private readonly Task<CommandResult> process;
     private readonly CancellationTokenSource stop;
-    private int disposed;
-    private TemporaryChange(string marker, Task<CommandResult> process, CancellationTokenSource stop)
-        => (this.marker, this.process, this.stop) = (marker, process, stop);
+    private int activated, disposed;
+    private bool applied;
+    private string? signal;
+    private TemporaryChange(IStationPlatform platform, string name, Change? plan, string marker,
+        Task<CommandResult> process, CancellationTokenSource stop)
+        => (this.platform, this.name, this.plan, this.marker, this.process, this.stop) = (platform, name, plan, marker, process, stop);
     public bool Alive => !process.IsCompleted && Volatile.Read(ref disposed) == 0;
-    private static string Marker(Guid id) => "/private/tmp/org.commshare.mac." + id.ToString("N");
-    internal static string Shell(Change change, int pid, Guid id)
+
+    private static void Validate(string name, Change? change)
     {
-        var name = change.Name;
-        var source = change.Address;
-        var gw = change.Gateway;
-        if (id == Guid.Empty || pid <= 1 || !WifiFacts.ValidInterface(name) || !WifiFacts.SameSubnet(source, gw) ||
-            source.Equals(gw) || change.Dns.Length > 3 || change.Dns.Any(a => !InternetCheck.UsableResolver(a)))
+        if (!WifiFacts.ValidInterface(name) || change != null &&
+            (change.Name != name || !WifiFacts.SameSubnet(change.Address, change.Gateway) ||
+             change.Address.Equals(change.Gateway) || change.Dns.Length > 3 || change.Dns.Any(a => !InternetCheck.UsableResolver(a))))
+            throw new ShareException(Fault.AddressConflict);
+    }
+    internal static string Shell(Change change, int pid, Guid id) => Shell(change.Name, change, pid, id);
+    internal static string Shell(string name, Change? plan, int pid, Guid id)
+    {
+        Validate(name, plan);
+        if (id == Guid.Empty || pid <= 1)
             throw new ShareException(Fault.AddressConflict);
         string held = $"/private/tmp/org.commshare.mac.{id:N}";
         string key = $"State:/Network/Service/CommShare-{id:N}/DNS";
         string setup, undo;
-        switch (change.Kind)
+        string ready = "test -d ./go";
+        switch (plan?.Kind ?? Adjustment.Address)
         {
             case Adjustment.Address:
+                // The early option knows only the Wi-Fi interface. Its entire
+                // input is a directory name containing a canonical RFC1918
+                // host address. Revalidate it independently in the helper.
+                if (plan == null)
+                    ready = "set -- ./go-*; test \"$#\" = 1 && test -d \"$1\"";
+                string source = plan != null ? $"addr={plan.Address}" : """
+                    addr=${1#./go-}
+                    case "$addr" in ''|*[!0-9.]*) exit 28;; esac
+                    /usr/bin/awk -v ip="$addr" 'BEGIN {
+                      if (split(ip, a, "[.]") != 4) exit 1
+                      for (i=1;i<=4;i++) if (a[i] !~ /^(0|[1-9][0-9]?[0-9]?)$/ || a[i]+0 > 255) exit 1
+                      if (a[4]+0 == 0 || a[4]+0 == 255) exit 1
+                      exit !(a[1]+0 == 10 || (a[1]+0 == 192 && a[2]+0 == 168) ||
+                             (a[1]+0 == 172 && a[2]+0 >= 16 && a[2]+0 <= 31))
+                    }' || exit 28
+                    """;
                 setup = $$"""
-                    if /sbin/ifconfig -a | /usr/bin/awk '$1=="inet" && $2=="{{source}}" {seen=1} END {exit !seen}'; then exit 22; fi
-                    /sbin/ifconfig {{name}} inet {{source}} netmask 255.255.255.0 alias || exit 23
+                    {{source}}
+                    current=$(/sbin/ifconfig -a) || exit 23
+                    if printf '%s\n' "$current" | /usr/bin/awk -v ip="$addr" '$1=="inet" && $2==ip {seen=1} END {exit !seen}'; then exit 22; fi
+                    unset current
+                    alive || exit 21
+                    /sbin/ifconfig {{name}} inet "$addr" netmask 255.255.255.0 alias || exit 23
                     """;
                 undo = $$"""
-                    if /sbin/ifconfig {{name}} | /usr/bin/awk '$1=="inet" && $2=="{{source}}" {seen=1} END {exit !seen}'; then
-                      /sbin/ifconfig {{name}} -alias {{source}} || exit 32
+                    current=$(/sbin/ifconfig {{name}}) || exit 32
+                    if printf '%s\n' "$current" | /usr/bin/awk -v ip="$addr" '$1=="inet" && $2==ip {seen=1} END {exit !seen}'; then
+                      /sbin/ifconfig {{name}} -alias "$addr" || exit 32
                     fi
                     """;
                 break;
-            case Adjustment.Gateway:
+            case Adjustment.Gateway when plan != null:
+                var gw = plan.Gateway;
                 setup = $$"""
                     if /sbin/route -n get default >/dev/null 2>&1; then exit 24; fi
                     /sbin/route -n get {{gw}} | /usr/bin/awk '$1=="interface:" && $2=="{{name}}" {ok=1} END {exit !ok}' || exit 25
+                    alive || exit 21
                     /sbin/route -n add default {{gw}} || exit 26
                     """;
                 undo = $$"""
@@ -52,8 +85,8 @@ internal sealed class TemporaryChange : IAdjustment
                     fi
                     """;
                 break;
-            case Adjustment.Dns when change.Dns.Length != 0:
-                string addresses = string.Join(' ', change.Dns.Select(x => x.ToString()));
+            case Adjustment.Dns when plan != null && plan.Dns.Length != 0:
+                string addresses = string.Join(' ', plan.Dns.Select(x => x.ToString()));
                 setup = $$"""
                     /usr/sbin/scutil <<'CSSET' || exit 27
                     d.init
@@ -80,8 +113,11 @@ internal sealed class TemporaryChange : IAdjustment
             export PATH=/usr/bin:/bin:/usr/sbin:/sbin
             export LC_ALL=C
             umask 077
+            cd -P '{{held}}' || exit 21
+            [ "$(/bin/pwd -P)" = '{{held}}' ] || exit 21
             active=0
-            alive() { test -d '{{held}}' && kill -0 {{processId}} 2>/dev/null; }
+            interrupted=0
+            alive() { test "$interrupted" = 0 && test -d ./live && kill -0 {{processId}} 2>/dev/null; }
             cleanup() {
               trap - EXIT HUP INT TERM
               if [ "$active" = 1 ]; then
@@ -89,80 +125,148 @@ internal sealed class TemporaryChange : IAdjustment
               fi
             }
             trap cleanup EXIT
-            trap 'exit 0' HUP INT TERM
+            trap 'interrupted=1' HUP INT TERM
             alive || exit 21
+            /bin/rmdir ./pending || exit 21
+            ticks=0
+            while alive; do
+              if {{ready}}; then break; fi
+              ticks=$((ticks+1))
+              [ "$ticks" -lt 2400 ] || exit 29
+              /bin/sleep 0.1
+            done
+            alive || exit 0
             {{setup}}
             active=1
+            /bin/rmdir ./starting || exit 21
             while alive; do /bin/sleep 1; done
             exit 0
             """;
     }
     internal static string AppleScript(string shell)
     {
-        string text = shell.Replace("\\", "\\\\").Replace("\"", "\\\"");
+        string text = shell.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\n", "\\n");
         return "try\nwith timeout of 604800 seconds\ndo shell script \"" + text +
             "\" with administrator privileges\nend timeout\nreturn \"released\"\non error number n\n" +
-            "if n is -128 then return \"cancelled\"\nreturn \"failed\"\nend try\n";
+            "if n is -128 then return \"cancelled\"\nif n is 22 then return \"existing\"\n" +
+            "if n is 29 then return \"expired\"\nif n is 32 or n is 33 or n is 34 then return \"restore\"\nreturn \"failed\"\nend try\n";
     }
-    private static Fault Reason(Change change) => change.Kind switch
+    private static Fault Reason(Change? change) => change?.Kind switch
     {
-        Adjustment.Address => Fault.AddressSetup,
         Adjustment.Dns => Fault.Dns,
-        _ => Fault.RouteSetup
+        Adjustment.Gateway => Fault.RouteSetup,
+        _ => Fault.AddressSetup
     };
-    internal static async Task<IAdjustment> StartAsync(IStationPlatform platform, Change change, Func<bool> ownsLink, CancellationToken token)
+    internal static Task<IAdjustment> RequestAsync(IStationPlatform platform, string name, Change? plan, CancellationToken token)
     {
         if (!OperatingSystem.IsMacOS())
             throw new PlatformNotSupportedException();
+        return BeginAsync(platform, name, plan, "/private/tmp", (_, shell, stop) =>
+            MacTool.RunAsync("/usr/bin/osascript", ["-"], stop, AppleScript(shell), 0), token);
+    }
+
+    // Tests substitute a local temporary directory and a shell with *all*
+    // network utilities replaced. Production always uses the fixed paths above.
+    internal static async Task<IAdjustment> BeginAsync(IStationPlatform platform, string name, Change? plan,
+        string parent, Func<string, string, CancellationToken, Task<CommandResult>> launch, CancellationToken token)
+    {
+        if (OperatingSystem.IsWindows())
+            throw new PlatformNotSupportedException();
         token.ThrowIfCancellationRequested();
         var id = Guid.NewGuid();
-        string dir = Marker(id);
-        string script = AppleScript(Shell(change, Environment.ProcessId, id));
-        if (!ownsLink())
-            throw new ShareException(Fault.LinkLost);
-        Directory.CreateDirectory(dir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        string shell = Shell(name, plan, Environment.ProcessId, id);
+        string dir = Path.Combine(parent, $"org.commshare.mac.{id:N}");
+        const UnixFileMode mode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+        Directory.CreateDirectory(dir, mode);
         var stop = new CancellationTokenSource();
-        var running = MacTool.RunAsync("/usr/bin/osascript", ["-"], stop.Token, script, 0);
-        var lease = new TemporaryChange(dir, running, stop);
+        TemporaryChange? lease = null;
         try
         {
-            long until = Environment.TickCount64 + 65000;
-            while (Environment.TickCount64 < until)
-            {
-                token.ThrowIfCancellationRequested();
-                if (running.IsCompleted)
-                {
-                    var output = await running;
-                    throw new ShareException(output.Output.Trim() == "cancelled" ? Fault.AdminDenied : Reason(change));
-                }
-                if (!ownsLink())
-                    throw new ShareException(Fault.LinkLost);
-                bool ready = change.Kind switch
-                {
-                    Adjustment.Address => platform.Assigned(change.Name).Contains(change.Address),
-                    Adjustment.Gateway => (await platform.RouteAsync(null, token))?.Matches(change.Name, change.Gateway) == true,
-                    Adjustment.Dns => change.Dns.All((await platform.DnsAsync(token)).Contains),
-                    _ => false
-                };
-                if (ready)
-                {
-                    await Task.Delay(150, token);
-                    if (!running.IsCompleted)
-                        return lease;
-                }
-                await Task.Delay(350, token);
-            }
-            throw new ShareException(Reason(change));
+            foreach (string part in new[] { "live", "pending", "starting" })
+                Directory.CreateDirectory(Path.Combine(dir, part), mode);
+            lease = new(platform, name, plan, dir, launch(dir, shell, stop.Token), stop);
+            await lease.WaitAsync("pending", 65000, token);
+            return lease;
         }
         catch
         {
-            try
-            {
+            if (lease != null)
                 await lease.DisposeAsync();
+            else
+            {
+                stop.Dispose();
+                RemoveMarkers(dir, null);
             }
-            catch { }
             throw;
         }
+    }
+    private async Task<bool> WaitAsync(string part, int milliseconds, CancellationToken token)
+    {
+        long deadline = Environment.TickCount64 + milliseconds;
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            if (process.IsCompleted)
+            {
+                var result = await process;
+                var status = result.Output.Trim();
+                if (status == "existing" && part == "starting" && (plan == null || plan.Kind == Adjustment.Address))
+                    return false;
+                throw new ShareException(status switch
+                {
+                    "cancelled" => Fault.AdminDenied,
+                    "expired" => Fault.AdminTimeout,
+                    "restore" => Fault.Restore,
+                    "released" => Fault.HelperExited,
+                    _ => Reason(plan)
+                });
+            }
+            if (!Directory.Exists(Path.Combine(marker, part)))
+                return true;
+            if (Environment.TickCount64 >= deadline)
+                throw new ShareException(part == "pending" ? Fault.AdminTimeout : Reason(plan));
+            await Task.Delay(50, token);
+        }
+    }
+    public async Task<bool> ActivateAsync(Change change, CancellationToken token)
+    {
+        Validate(name, change);
+        if (plan == null ? change.Kind != Adjustment.Address || change.Dns.Length != 0 : plan != change)
+            throw new ShareException(Fault.AddressConflict);
+        token.ThrowIfCancellationRequested();
+        if (Interlocked.Exchange(ref activated, 1) != 0 || !Alive)
+            throw new ShareException(Fault.HelperExited);
+        signal = plan == null ? $"go-{change.Address}" : "go";
+        Directory.CreateDirectory(Path.Combine(marker, signal));
+        applied = await WaitAsync("starting", 5000, token);
+        if (!applied || change.Kind == Adjustment.Address)
+            return applied;
+        // The helper has acknowledged a successful command. Await System
+        // Configuration propagation separately from the administrator prompt.
+        for (int i = 0; i <= 24; i++)
+        {
+            if (i != 0)
+                await Task.Delay(125, token);
+            if (!Alive)
+                throw new ShareException(Fault.HelperExited);
+            if (change.Kind == Adjustment.Gateway
+                ? (await platform.RouteAsync(null, token))?.Matches(name, change.Gateway) == true
+                : change.Dns.All((await platform.DnsAsync(token)).Contains))
+                return true;
+        }
+        throw new ShareException(Reason(change));
+    }
+    private static void Remove(string path)
+    {
+        if (Directory.Exists(path))
+            Directory.Delete(path);
+    }
+    private static void RemoveMarkers(string dir, string? signal)
+    {
+        foreach (var part in new[] { "live", signal, "pending", "starting" })
+            if (part != null)
+                Remove(Path.Combine(dir, part));
+        Remove(dir);
     }
     public async ValueTask DisposeAsync()
     {
@@ -170,21 +274,22 @@ internal sealed class TemporaryChange : IAdjustment
             return;
         try
         {
-            if (Directory.Exists(marker))
-                Directory.Delete(marker);
+            // Revoke first. Even a delayed, successful prompt can no longer
+            // perform a write. Only interrupt osascript after revocation.
+            Remove(Path.Combine(marker, "live"));
+            if (Directory.Exists(Path.Combine(marker, "pending")))
+                return;
             var result = await process.WaitAsync(TimeSpan.FromSeconds(4));
-            if (result.ExitCode != 0 || result.Output.Trim() != "released")
+            if (result.Output.Trim() == "restore" || applied && (result.ExitCode != 0 || result.Output.Trim() != "released"))
                 throw new ShareException(Fault.Restore);
         }
         finally
         {
             stop.Cancel();
-            try
-            {
-                await process;
-            }
+            try { await process; }
             catch { }
             stop.Dispose();
+            RemoveMarkers(marker, signal);
         }
     }
 }

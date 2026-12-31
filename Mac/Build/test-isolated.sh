@@ -10,5 +10,8 @@ SSL_CERT_FILE="$testdir/public-ca.crt" unshare --user --map-root-user --net /bin
     ip link set dev lo up
     ip address add 192.168.49.2/24 dev lo
     ip address add 192.168.49.1/24 dev lo
+    if [ "${CS_SLOW_APPROVAL_TEST:-0}" = 1 ]; then
+        exec dotnet Tests/bin/Release/net10.0/CommShare.Tests.dll Isolated SlowApproval
+    fi
     exec dotnet Tests/bin/Release/net10.0/CommShare.Tests.dll Isolated
 '

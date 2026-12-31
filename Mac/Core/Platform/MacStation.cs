@@ -243,6 +243,6 @@ internal sealed class MacStation : IStationPlatform
             throw new ShareException(Fault.Dns);
         return ParseDns(result.Output);
     }
-    public Task<IAdjustment> ApplyAsync(Change change, Func<bool> ownsLink, CancellationToken token)
-        => TemporaryChange.StartAsync(this, change, ownsLink, token);
+    public Task<IAdjustment> RequestChangeAsync(string name, Change? plan, CancellationToken token)
+        => TemporaryChange.RequestAsync(this, name, plan, token);
 }

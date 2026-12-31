@@ -16,8 +16,14 @@ internal static class Integration
     {
         Case("Isolated / UDP DNS transaction, echoed name, source and OS resolution", IsolatedInternet.Dns);
         Case("Isolated / TLS identity and HTTPS status over actual TCP sockets", IsolatedInternet.Https);
-        Case("Isolated / MobileClient through negotiated addresses and ports to modem shutdown", RunIsolated);
+        Case("Isolated / MobileClient through negotiated addresses and ports to modem shutdown", () => RunIsolated("proposed"));
+        Case("Isolated / MobileClient binds the actual lease when the DHCP proposal differs", () => RunIsolated("dynamic"));
+        Case("Isolated / MobileClient early approval before BR, static alias and teardown", () => RunIsolated("early"));
+        Case("Isolated / MobileClient password prompt completes after DHCP, without an alias", () => RunIsolated("late"));
     }
+    internal static void AddSlowApproval() =>
+        Case("SlowApproval / a twelve-second admin decision precedes any phone timer", () => RunIsolated("early", 12000));
+
     private sealed class LocalRadio(TestRadio radio) : IRadio
     {
         internal int Opens;
@@ -29,17 +35,25 @@ internal static class Integration
             return Task.FromResult<IRfcommTransport>(radio);
         }
     }
-    private static async Task RunIsolated()
+    private static async Task RunIsolated(string mode, int approvalDelayMs = 0)
     {
         // This case must not bind its test listeners to an external adapter.
         IsolatedInternet.RequireLocalOnly();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(10000 + approvalDelayMs));
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
         using var paired = new SyntheticPeer().Modern();
         using var p2p = new SyntheticPeer(paired).Modern();
         using var radio = new TestRadio();
         var adapter = new LocalRadio(radio);
-        var wifi = new TestStation();
+        bool early = mode == "early", late = mode == "late";
+        var wifi = new TestStation { Addresses = early || late ? [] : [Client] };
+        var permission = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var prompt = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        wifi.OnAuthorize = async token =>
+        {
+            prompt.TrySetResult();
+            await permission.Task.WaitAsync(token);
+        };
         var vault = new MemoryVault();
         var registry = new Registry(vault);
         registry.SaveProfile(paired.Client);
@@ -67,6 +81,10 @@ internal static class Integration
             That(command is 30 or 8);
             var offer = Make();
             offer["KEY_GO_PORT"] = port;
+            if (mode == "dynamic")
+                offer["KEY_GC_IP"] = "192.168.49.3"; // not assigned in this namespace
+            if (early)
+                offer["KEY_GROUP_CONFIG"] = offer["KEY_GROUP_CONFIG"]!.ToString()[..^1] + "0";
             byte[] json = command == 30
                 ? JsonSerializer.SerializeToUtf8Bytes(new
                 {
@@ -78,11 +96,34 @@ internal static class Integration
             That(radio.Incoming.Writer.TryWrite(paired.ServerFrame(WifiDirectNegotiation.ConnectionDataType, 15,
                 SoftBusSessionCipher.Encrypt(paired.Key, paired.Sequence, json), controls.Count * 2 + 1)));
         };
-        var phone = PhoneAsync(p2p, listener, Sample.ClientIp, Sample.OwnerIp, log, stop, timeout.Token);
+        var phone = PhoneAsync(p2p, listener, Client, Sample.OwnerIp, log, stop, timeout.Token);
         var client = new MobileClient(registry, adapter, new PairedProtocol(), wifi, new(net), 501);
-        var app = client.ConnectAsync(false, log, stop.Token);
+        var app = client.ConnectAsync(false, log, stop.Token, authorizeAhead: early);
         try
         {
+            if (early || late)
+            {
+                await prompt.Task.WaitAsync(timeout.Token);
+                That(wifi.Activations == 0 && !app.IsCompleted);
+                if (early)
+                {
+                    if (approvalDelayMs > 0)
+                    {
+                        long start = Environment.TickCount64;
+                        await Task.Delay(approvalDelayMs, timeout.Token);
+                        That(Environment.TickCount64 - start > 10000 && !app.IsCompleted && wifi.Activations == 0);
+                    }
+                    That(wifi.Now == Previous && controls.Count == 0 && adapter.Opens == 0);
+                    That(log.Events[^1].Phase == Phase.AuthorizeAhead && !paired.Confirmed);
+                }
+                else
+                {
+                    That(wifi.Now == Active && controls.SequenceEqual(new[] { 30, 8 }) && adapter.Opens == 1);
+                    That(log.Events[^1].Phase == Phase.AuthorizeAddress);
+                    wifi.Addresses.Add(Client);
+                }
+                permission.TrySetResult();
+            }
             var first = await Task.WhenAny(phone, app);
             if (first == app && !stop.IsCancellationRequested)
                 await app;
@@ -90,16 +131,26 @@ internal static class Integration
             await RejectAsync<OperationCanceledException>(() => app);
             That(controls.SequenceEqual(new[] { 30, 8, 5 }) && radio.Disposed && radio.Pending == 0 && adapter.Opens == 1);
             That(wifi.Now == Previous && vault.Data.Count == 1 && vault.Data[Slot.Profile].SequenceEqual(original));
-            That(net.Sites.Count == 2 && net.ObservedSource!.Equals(Sample.ClientIp));
+            That(net.Sites.Count == 2 && net.ObservedSource!.Equals(Client));
             That(paired.ReceivedCompressed && paired.SentCompressed && p2p.ReceivedCompressed && p2p.SentCompressed);
             foreach (var link in Enum.GetValues<AuthLink>())
                 That(log.Events.Any(e => e.Auth is { Step: AuthStep.Verified, CertificateRequested: true,
                     NodeCompressed: true, PeerVersion: 3 } a && a.Link == link));
-            var steps = log.Events.Select(e => e.Phase).Distinct();
-            That(steps.SequenceEqual(new[]{Phase.Preflight,Phase.OpeningRadio,Phase.Authenticate,
-                Phase.QueryGroup,Phase.AskGroup,Phase.Joining,Phase.Addressing,Phase.LinkAuthentication,
-                Phase.OpenChannel,Phase.RequestMobile,Phase.AuthorizeRoute,Phase.ConfigureRoute,
-                Phase.VerifyInternet,Phase.Online,Phase.Restoring}));
+            List<Phase> steps = [Phase.Preflight];
+            if (early)
+                steps.Add(Phase.AuthorizeAhead);
+            steps.AddRange([Phase.OpeningRadio, Phase.Authenticate, Phase.QueryGroup, Phase.AskGroup, Phase.Joining, Phase.Addressing]);
+            if (early)
+                steps.Add(Phase.ApplyAddress);
+            if (late)
+                steps.AddRange([Phase.WaitingAddress, Phase.AuthorizeAddress]);
+            steps.AddRange([Phase.ConfirmAddress, Phase.LinkAuthentication, Phase.OpenChannel, Phase.RequestMobile, Phase.AuthorizeRoute,
+                Phase.ConfigureRoute, Phase.VerifyInternet, Phase.Online, Phase.Restoring]);
+            That(log.Events.Select(e => e.Phase).Distinct().SequenceEqual(steps));
+            That(wifi.ApplyCount == (early || late ? 1 : 0) && wifi.Activations == (early ? 1 : 0));
+            That(wifi.Disposals == wifi.ApplyCount && (early ? wifi.Addresses.Count == 0 : wifi.Addresses.SequenceEqual(new[] { Client })));
+            That(log.Events.Single(e => e.Phase == Phase.ConfirmAddress).Address?.Source ==
+                (early ? AddressSource.Temporary : mode == "dynamic" ? AddressSource.Dhcp : AddressSource.Proposed));
         }
         catch
         {
@@ -218,7 +269,7 @@ internal static class Integration
         using var secondary = new TcpClient(AddressFamily.InterNetwork);
         using var user = await Open(secondary, peer, endpoint, p, SessionProbe.UserSession, token);
         var route = await signal.ReceiveAsync(token);
-        That(route.SequenceEqual(PeerRouteConfiguration.CreateRequest(Sample.ClientIp)));
+        That(route.SequenceEqual(PeerRouteConfiguration.CreateRequest(Client)));
         var response = Message(0, 94);
         response[20] = 1;
         var localLedger = BrNodeInfoCodec.CreateOwnNodeInfo(p.Client.Identity.DeviceId).NetworkId;

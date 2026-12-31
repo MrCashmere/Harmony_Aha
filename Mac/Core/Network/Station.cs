@@ -35,10 +35,10 @@ internal sealed record Change(Adjustment Kind, string Name, IPAddress Address, I
 }
 internal interface IAdjustment : IAsyncDisposable
 {
-    bool Alive
-    {
-        get;
-    }
+    bool Alive { get; }
+    // Authorization alone cannot change network state. Activate at most once
+    // after rechecking the target. False means macOS won an address race.
+    Task<bool> ActivateAsync(Change change, CancellationToken token);
 }
 internal interface IStationPlatform
 {
@@ -52,7 +52,9 @@ internal interface IStationPlatform
     IPAddress? SourceTo(IPAddress destination);
     Task<PathInfo?> RouteAsync(IPAddress? destination, CancellationToken token);
     Task<IReadOnlyList<IPAddress>> DnsAsync(CancellationToken token);
-    Task<IAdjustment> ApplyAsync(Change change, Func<bool> ownsLink, CancellationToken token);
+    // A null plan allows a single temporary private IPv4 alias on this
+    // interface only. Gateway and DNS always require their own exact plan.
+    Task<IAdjustment> RequestChangeAsync(string name, Change? plan, CancellationToken token);
     Traffic Counters(string name);
     Task WaitAsync(int milliseconds, CancellationToken token) => Task.Delay(milliseconds, token);
 }
@@ -79,6 +81,36 @@ internal sealed class StationManager(IStationPlatform platform, Registry registr
         await CheckRoutesAsync(station.Name, token);
         return station;
     }
+    // CoreWLAN may redact one or more identifiers while the system sheet
+    // dismisses. Wait for a complete observation, never infer ownership.
+    private async Task<Station> ReadAssociationAsync(CancellationToken token)
+    {
+        for (int i = 0; ; i++)
+        {
+            if (i > 0)
+                await platform.WaitAsync(150, token);
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                var now = platform.Snapshot();
+                now.Validate();
+                return now;
+            }
+            catch (ShareException ex) when (i < 8 && ex.Fault is Fault.WifiIdentity or Fault.Location) { }
+        }
+    }
+    internal async Task ConfirmOriginalAsync(Station original, CancellationToken token)
+    {
+        var current = await ReadAssociationAsync(token);
+        for (int i = 0; original.Associated && !current.Associated && i < 5; i++)
+        {
+            await platform.WaitAsync(150, token);
+            current = await ReadAssociationAsync(token);
+        }
+        if (!current.Unchanged(original))
+            throw new ShareException(Fault.WrongNetwork);
+        await CheckRoutesAsync(original.Name, token);
+    }
     internal async Task RecoverAsync(CancellationToken token)
     {
         var existing = registry.ReadRecovery();
@@ -89,7 +121,7 @@ internal sealed class StationManager(IStationPlatform platform, Registry registr
     }
     private async Task RestoreAsync(StationRecovery record, CancellationToken token)
     {
-        var now = platform.Snapshot();
+        var now = await ReadAssociationAsync(token);
         if (now.Name != record.Iface || !now.Powered)
             throw new ShareException(Fault.Restore);
         if (now.Is(record.Iface, record.Target, record.Bssid))
@@ -98,7 +130,7 @@ internal sealed class StationManager(IStationPlatform platform, Registry registr
             for (int i = 0; i < 24 && now.Is(record.Iface, record.Target, record.Bssid); i++)
             {
                 await platform.WaitAsync(200, token);
-                now = platform.Snapshot();
+                now = await ReadAssociationAsync(token);
             }
             if (now.Is(record.Iface, record.Target, record.Bssid))
                 throw new ShareException(Fault.Restore);
@@ -110,50 +142,69 @@ internal sealed class StationManager(IStationPlatform platform, Registry registr
         if (!now.Associated && record.Original.Length > 0)
         {
             await platform.RejoinAsync(record, token);
-            for (int i = 0; i < 32 && !(now = platform.Snapshot()).Associated; i++)
+            for (int i = 0; i < 32 && !(now = await ReadAssociationAsync(token)).Associated; i++)
                 await platform.WaitAsync(250, token);
             if (!now.Associated || now.Name != record.Iface || now.Is(record.Iface, record.Target, record.Bssid))
                 throw new ShareException(Fault.Restore);
         }
         registry.Restored();
     }
+    private async Task<Station> JoinedAsync(Station original, Offer offer, CancellationToken token)
+    {
+        for (int i = 0; i <= 24; i++)
+        {
+            if (i != 0)
+                await platform.WaitAsync(200, token);
+            token.ThrowIfCancellationRequested();
+            Station now;
+            try { now = platform.Snapshot(); }
+            catch (ShareException ex) when (ex.Fault == Fault.WifiIdentity && i < 24) { continue; }
+            if (!now.Powered)
+                throw new ShareException(Fault.WifiOff);
+            if (now.Name != original.Name || now.Index != original.Index)
+                throw new ShareException(Fault.NetworkChanged);
+            if (now.Is(original.Name, offer.Ssid, offer.Bssid))
+            {
+                if (now.Frequency == offer.Frequency && WifiFacts.ValidMac(now.Mac))
+                    return now;
+                if (now.Frequency != 0 && now.Frequency != offer.Frequency)
+                    throw new ShareException(Fault.NetworkMismatch);
+            }
+            else if (now.Associated && WifiFacts.ValidSsid(now.Ssid) && WifiFacts.ValidMac(now.Bssid) &&
+                !now.Is(original.Name, original.Ssid, original.Bssid))
+                throw new ShareException(Fault.NetworkMismatch);
+        }
+        throw new ShareException(Fault.WifiUnconfirmed);
+    }
     internal async Task UseAsync(Station original, Offer offer, bool automatic, IFeedback feedback,
-        Func<StationLink, CancellationToken, Task> action, CancellationToken token)
+        Func<StationLink, CancellationToken, Task> action, CancellationToken token, IAdjustment? earlyAddress = null)
     {
         token.ThrowIfCancellationRequested();
+        if (automatic && earlyAddress != null)
+            throw new ShareException(Fault.AutomaticSuspended);
         original.Validate();
         await CheckRoutesAsync(original.Name, token);
         if (platform.SubnetInUseElsewhere(original.Name, offer.OwnerIp) ||
             await platform.RouteAsync(offer.OwnerIp, token) is { } path && path.Interface != original.Name)
             throw new ShareException(Fault.AddressConflict);
         token.ThrowIfCancellationRequested();
-        if (!platform.Snapshot().Unchanged(original) || original.Is(original.Name, offer.Ssid, offer.Bssid))
+        if (!(await ReadAssociationAsync(token)).Unchanged(original) || original.Is(original.Name, offer.Ssid, offer.Bssid))
             throw new ShareException(Fault.WrongNetwork);
         if (registry.ReadRecovery() != null)
             throw new ShareException(Fault.Restore);
         var record = new StationRecovery(original.Name, original.Ssid, original.Bssid, offer.Ssid, offer.Bssid);
+        var previousAddresses = platform.Assigned(original.Name).ToArray();
         registry.SaveRecovery(record);
         bool clean = true;
         try
         {
             feedback.Report(new(Phase.Joining));
             await platform.AssociateAsync(original, offer, token);
-            var station = platform.Snapshot();
-            for (int i = 0; i < 24 && !station.Is(original.Name, offer.Ssid, offer.Bssid); i++)
-            {
-                if (station.Associated && !station.Unchanged(original))
-                    throw new ShareException(Fault.NetworkMismatch);
-                await platform.WaitAsync(250, token);
-                station = platform.Snapshot();
-            }
-            if (!station.Is(original.Name, offer.Ssid, offer.Bssid) || station.Frequency != offer.Frequency || station.Index != original.Index)
-                throw new ShareException(Fault.NetworkMismatch);
-            station.Validate();
+            var station = await JoinedAsync(original, offer, token);
             var link = new StationLink(platform, station, offer, automatic);
             try
             {
-                feedback.Report(new(Phase.Addressing));
-                await link.PrepareAsync(token);
+                await link.PrepareAsync(previousAddresses, earlyAddress, feedback, token);
                 await link.WatchAsync(action, token);
             }
             finally
@@ -190,56 +241,201 @@ internal sealed class StationLink(IStationPlatform platform, Station station, Of
     {
         get; private set;
     }
+    private IPAddress? control;
+    internal IPAddress ControlAddress => control ?? throw new ShareException(Fault.AddressSetup);
+    // Synchronous transport lease validation must fail closed. Never block
+    // its I/O thread or reuse an old observation for a new operation.
     internal bool IsOwned()
     {
-        try
-        {
-            return platform.Snapshot().Unchanged(station);
-        }
+        try { return platform.Snapshot().Unchanged(station); }
         catch { return false; }
     }
-    private void RequireOwned()
+    internal async Task RequireOwnedAsync(CancellationToken token)
     {
-        if (!IsOwned())
-            throw new ShareException(Fault.LinkLost);
+        // CoreWLAN can return incomplete snapshots during a switch or an
+        // authorization sheet. A missing identifier is never permission to
+        // write. A confirmed change of interface or AP stops immediately.
+        Fault unavailable = Fault.WifiUnconfirmed;
+        string? newMac = null;
+        for (int i = 0; i <= 8; i++)
+        {
+            if (i > 0)
+                await platform.WaitAsync(150, token);
+            token.ThrowIfCancellationRequested();
+            Station now;
+            try { now = platform.Snapshot(); }
+            catch (ShareException ex) when (ex.Fault == Fault.WifiIdentity) { continue; }
+            if (!now.Powered)
+                throw new ShareException(Fault.WifiOff);
+            if (now.Name != Name || now.Index != station.Index ||
+                WifiFacts.ValidSsid(now.Ssid) && now.Ssid != offer.Ssid ||
+                WifiFacts.ValidMac(now.Bssid) && !WifiFacts.Same(now.Bssid, offer.Bssid))
+                throw new ShareException(Fault.NetworkChanged);
+            unavailable = now.Associated ? Fault.WifiUnconfirmed : Fault.WifiDetached;
+            if (!now.Is(Name, offer.Ssid, offer.Bssid) || !WifiFacts.ValidMac(now.Mac))
+                continue;
+            if (now.Unchanged(station))
+                return;
+            // The per-network private MAC may settle after association. Only
+            // adopt it before opening TCP, on two matching target snapshots.
+            if (control != null)
+                throw new ShareException(Fault.WifiIdentity);
+            if (now.Frequency == offer.Frequency && newMac == now.Mac)
+            {
+                station = now;
+                return;
+            }
+            newMac = now.Mac;
+        }
+        throw new ShareException(unavailable);
     }
     private bool Contains(IPAddress address) => platform.Assigned(Name).Contains(address);
     internal Traffic Counters() => platform.Counters(Name);
     private async Task ApplyAsync(Adjustment kind, CancellationToken token, IPAddress[]? dns = null)
     {
-        RequireOwned();
+        await RequireOwnedAsync(token);
         if (automatic)
             throw new ShareException(Fault.AutomaticSuspended);
-        var change = new Change(kind, Name, offer.ClientIp, offer.OwnerIp, dns ?? []);
-        var lease = await platform.ApplyAsync(change, IsOwned, token);
-        lock (leases)
-            leases.Add(lease);
-        token.ThrowIfCancellationRequested();
-        RequireOwned();
-    }
-    internal async Task PrepareAsync(CancellationToken token)
-    {
-        RequireOwned();
-        // Give DHCP a chance, then add only the negotiated GC alias if needed.
-        for (int i = 0; i < 16 && !Contains(offer.ClientIp); i++)
-            await platform.WaitAsync(250, token);
-        RequireOwned();
-        if (Contains(offer.OwnerIp) || platform.SubnetInUseElsewhere(Name, offer.OwnerIp))
-            throw new ShareException(Fault.AddressConflict);
-        if (!Contains(offer.ClientIp))
+        var change = new Change(kind, Name, ControlAddress, offer.OwnerIp, dns ?? []);
+        var lease = await platform.RequestChangeAsync(Name, change, token);
+        bool applied = false;
+        try
         {
-            var prior = await platform.RouteAsync(offer.OwnerIp, token);
-            if (prior != null && prior.Interface != Name && prior.Gateway == null)
-                throw new ShareException(Fault.AddressConflict);
-            await ApplyAsync(Adjustment.Address, token);
+            // A dialog may have been open for a long time. Recheck after
+            // approval, including DHCP installing a route or DNS in the gap.
+            await RequireOwnedAsync(token);
+            if (DataSource == null || !Contains(DataSource) || !Contains(ControlAddress))
+                throw new ShareException(Fault.AddressLost);
+            if (kind == Adjustment.Dns)
+            {
+                await ConfirmPathAsync(Sentinel, token);
+                if (change.Dns.All((await platform.DnsAsync(token)).Contains))
+                    return;
+                foreach (var server in change.Dns)
+                    await ConfirmPathAsync(server, token);
+            }
+            else
+            {
+                var current = await platform.RouteAsync(null, token);
+                var egress = await platform.RouteAsync(Sentinel, token);
+                if (current?.Matches(Name, offer.OwnerIp) == true && egress?.Matches(Name, offer.OwnerIp) == true)
+                    return;
+                if (current != null || egress != null || !await DirectPathAsync(token))
+                    throw new ShareException(Fault.OtherRoute);
+            }
+            await RequireOwnedAsync(token);
+            applied = await lease.ActivateAsync(change, token);
+            if (!applied)
+                throw new ShareException(kind == Adjustment.Dns ? Fault.Dns : Fault.RouteSetup);
+            lock (leases)
+                leases.Add(lease);
+            await RequireOwnedAsync(token);
         }
+        finally
+        {
+            if (!applied)
+                await lease.DisposeAsync();
+        }
+    }
+    private async Task<IPAddress?> FindAddressAsync(IPAddress[] previous, CancellationToken token)
+    {
+        await RequireOwnedAsync(token);
+        var assigned = platform.Assigned(Name);
+        if (assigned.Contains(offer.OwnerIp) || platform.SubnetInUseElsewhere(Name, offer.OwnerIp))
+            throw new ShareException(Fault.AddressConflict);
+        if (offer.ClientIp != null && assigned.Contains(offer.ClientIp))
+            return offer.ClientIp;
+        if (!offer.Dhcp)
+            return null;
+        // Sockets must use the real DHCP allocation, never a guessed host.
+        // Do not reuse an address left over from the previous association.
+        var source = platform.SourceTo(offer.OwnerIp);
+        return source != null && WifiFacts.SameSubnet(source, offer.OwnerIp) &&
+            !previous.Contains(source) && assigned.Contains(source) ? source : null;
+    }
+    private async Task<bool> DirectPathAsync(CancellationToken token)
+    {
         var path = await platform.RouteAsync(offer.OwnerIp, token);
-        if (!Contains(offer.ClientIp) || path == null || path.Interface != Name || path.Gateway != null && !path.Gateway.Equals(offer.OwnerIp))
-            throw new ShareException(Fault.AddressSetup);
+        if (path == null)
+            return false;
+        if (path.Interface != Name)
+            throw new ShareException(Fault.AddressConflict);
+        return path.Gateway == null || path.Gateway.Equals(offer.OwnerIp);
+    }
+    internal async Task PrepareAsync(IPAddress[] previous, IAdjustment? early, IFeedback feedback, CancellationToken token)
+    {
+        long start = Environment.TickCount64;
+        void Report(Phase phase, AddressSource? source = null) =>
+            feedback.Report(new(phase, Address: new(offer.Dhcp, offer.ClientIp != null, early != null,
+                Environment.TickCount64 - start, source)));
+        Report(Phase.Addressing);
+        var address = await FindAddressAsync(previous, token);
+        if (address == null && offer.Dhcp)
+        {
+            Report(Phase.WaitingAddress);
+            // Spend at most 1.8 s waiting for DHCP if a static fallback exists.
+            // The phone can end the entire handshake while a prompt is open.
+            int checks = offer.ClientIp == null || automatic ? 35 : 12;
+            for (int i = 0; i < checks && address == null; i++)
+            {
+                await platform.WaitAsync(150, token);
+                address = await FindAddressAsync(previous, token);
+            }
+        }
+        bool temporary = false;
+        if (address == null)
+        {
+            if (offer.ClientIp == null)
+                throw new ShareException(Fault.DhcpTimeout);
+            if (automatic)
+                throw new ShareException(Fault.AutomaticSuspended);
+            var change = new Change(Adjustment.Address, Name, offer.ClientIp, offer.OwnerIp, []);
+            await DirectPathAsync(token); // refuse a conflicting route before prompting
+            if (early == null)
+                Report(Phase.AuthorizeAddress);
+            var lease = early ?? await platform.RequestChangeAsync(Name, change, token);
+            lock (leases)
+                leases.Add(lease);
+            // DHCP can finish, or the AP can disappear, during authorization.
+            await DirectPathAsync(token);
+            address = await FindAddressAsync(previous, token);
+            if (address == null)
+            {
+                Report(Phase.ApplyAddress);
+                temporary = await lease.ActivateAsync(change, token);
+                address = offer.ClientIp;
+            }
+            if (!temporary)
+            {
+                lock (leases)
+                    leases.Remove(lease);
+                await lease.DisposeAsync();
+            }
+        }
+        else if (early != null)
+            await early.DisposeAsync();
+        Report(Phase.ConfirmAddress, temporary ? AddressSource.Temporary :
+            address.Equals(offer.ClientIp) ? AddressSource.Proposed : AddressSource.Dhcp);
+        // ifconfig and the kernel routing table need not update atomically.
+        for (int i = 0; i <= 12; i++)
+        {
+            if (i > 0)
+                await platform.WaitAsync(100, token);
+            await RequireOwnedAsync(token);
+            if (Contains(offer.OwnerIp) || platform.SubnetInUseElsewhere(Name, offer.OwnerIp))
+                throw new ShareException(Fault.AddressConflict);
+            if (Contains(address) && await DirectPathAsync(token))
+            {
+                await RequireOwnedAsync(token);
+                control = address;
+                return;
+            }
+        }
+        throw new ShareException(Fault.AddressSetup);
     }
     internal async Task<AssignedSharingSource> SelectSourceAsync(CancellationToken token)
     {
-        RequireOwned();
+        await RequireOwnedAsync(token);
         var route = await platform.RouteAsync(null, token);
         var egress = await platform.RouteAsync(Sentinel, token);
         if (route != null && !route.Matches(Name, offer.OwnerIp) || egress != null && !egress.Matches(Name, offer.OwnerIp))
@@ -247,13 +443,13 @@ internal sealed class StationLink(IStationPlatform platform, Station station, Of
         var source = platform.SourceTo(egress == null ? offer.OwnerIp : Sentinel);
         if (source == null || !WifiFacts.SameSubnet(source, offer.OwnerIp) || source.Equals(offer.OwnerIp) || !Contains(source))
             throw new ShareException(Fault.AddressConflict);
-        RequireOwned();
+        await RequireOwnedAsync(token);
         DataSource = source;
         return new(Name, source, station.Index);
     }
     internal async Task ConfigureAsync(DataCallSetup.Response config, CancellationToken token)
     {
-        RequireOwned();
+        await RequireOwnedAsync(token);
         if (DataSource == null || !config.ConfigurationCandidate)
             throw new ShareException(Fault.MobileConfiguration);
         var route = await platform.RouteAsync(null, token);
@@ -291,7 +487,7 @@ internal sealed class StationLink(IStationPlatform platform, Station station, Of
     }
     internal async Task ConfirmPathAsync(IPAddress target, CancellationToken token)
     {
-        RequireOwned();
+        await RequireOwnedAsync(token);
         var path = await platform.RouteAsync(target, token);
         bool direct = WifiFacts.SameSubnet(target, offer.OwnerIp);
         if (DataSource == null || path == null || path.Interface != Name ||
@@ -317,16 +513,16 @@ internal sealed class StationLink(IStationPlatform platform, Station station, Of
                 if (await Task.WhenAny(tick, work) == work)
                     break;
                 token.ThrowIfCancellationRequested();
-                RequireOwned();
+                await RequireOwnedAsync(token);
                 lock (leases)
                 {
                     if (leases.Any(lease => !lease.Alive))
-                        throw new ShareException(Fault.LinkLost);
+                        throw new ShareException(Fault.HelperExited);
                 }
-                if (!Contains(offer.ClientIp))
-                    throw new ShareException(Fault.LinkLost);
+                if (!Contains(ControlAddress))
+                    throw new ShareException(Fault.AddressLost);
                 if (DataSource != null && !Contains(DataSource))
-                    throw new ShareException(Fault.LinkLost);
+                    throw new ShareException(Fault.AddressLost);
             }
             await work;
         }

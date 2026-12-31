@@ -10,7 +10,7 @@ namespace CommShare.Mac;
 // The negotiated password is deliberately short lived and never serialized by
 // our settings, recovery record or diagnostic output.
 internal sealed record Offer(string Ssid, string OwnerMac, string Bssid, string Password,
-    int Frequency, IPAddress OwnerIp, IPAddress ClientIp, int AuthPort)
+    int Frequency, IPAddress OwnerIp, IPAddress? ClientIp, int AuthPort, bool Dhcp)
 {
     public override string ToString() => nameof(Offer);
 }
@@ -73,11 +73,14 @@ internal static class GroupCodec
             return ip;
         }
         var owner = Address("KEY_GO_IP");
-        var client = Address("KEY_GC_IP");
+        // Wi-Fi Direct V1 (IsNeedDhcp): no GC IP or an explicit fifth field
+        // of "1" requests DHCP. Never turn an invalid address into a fallback.
+        IPAddress? client = !e.TryGetProperty("KEY_GC_IP", out var gc) || gc.ValueEquals("") ? null : Address("KEY_GC_IP");
+        bool dhcp = client == null || fields.Length == 5 && fields[4] == "1";
         int port = e.GetProperty("KEY_GO_PORT").GetInt32();
-        if (!WifiFacts.SameSubnet(owner, client) || owner.Equals(client) || port is < 1 or > 65535)
+        if (client != null && (!WifiFacts.SameSubnet(owner, client) || owner.Equals(client)) || port is < 1 or > 65535)
             throw new ShareException(Fault.GroupInvalid);
-        return new(fields[0], peer.ToLowerInvariant(), fields[1].ToLowerInvariant(), fields[2], frequency, owner, client, port);
+        return new(fields[0], peer.ToLowerInvariant(), fields[1].ToLowerInvariant(), fields[2], frequency, owner, client, port, dhcp);
     }
 }
 
@@ -134,7 +137,8 @@ internal sealed class PhoneGroup(AuthenticatedSessionContext context, IFeedback 
                 read ??= radio.ReadFrameAsync(Timeout.InfiniteTimeSpan, life.Token);
                 if (!read.IsCompleted)
                 {
-                    int interval = station == null ? (int)Math.Clamp(expiry - Environment.TickCount64, 1, 250) : retry != null ? 200 : 2000;
+                    long deadline = !requested && !repeated ? Math.Min(expiry, repeat) : expiry;
+                    int interval = station == null ? (int)Math.Clamp(deadline - Environment.TickCount64, 1, 250) : retry != null ? 200 : 2000;
                     using var wake = CancellationTokenSource.CreateLinkedTokenSource(life.Token);
                     var wait = Task.Delay(interval, wake.Token);
                     var next = station == null ? await Task.WhenAny(read, wait) : await Task.WhenAny(read, wait, station);
@@ -191,7 +195,7 @@ internal sealed class PhoneGroup(AuthenticatedSessionContext context, IFeedback 
                     }
                     else if (command == 5 && requested && root.TryGetProperty("KEY_MAC", out var remote) &&
                              string.Equals(remote.GetString(), peer, StringComparison.OrdinalIgnoreCase))
-                        throw new ShareException(Fault.LinkLost);
+                        throw new ShareException(Fault.GroupClosed);
                 }
                 catch (ShareException e) when (e.Fault == Fault.GroupRejected) { explicitlyRejected = true; throw; }
                 catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException or FormatException or InvalidDataException)

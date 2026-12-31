@@ -39,6 +39,7 @@ internal static class Check
         RadioTests.Add();
         GroupTests.Add();
         NetworkTests.Add();
+        AddressTests.Add();
         TemporaryChangeTests.Add();
         TrustTests.Add();
         AuthenticationTests.Add();
@@ -47,6 +48,8 @@ internal static class Check
             Integration.Add();
         if (args.Contains("Isolated"))
             Integration.AddIsolated();
+        if (args.Contains("SlowApproval"))
+            Integration.AddSlowApproval();
         if (args.Contains("NativeRadio"))
             NativeRadioTests.Add();
         var selected = All.Where(x => args.Length == 0 || args.Any(s => x.Label.Contains(s, StringComparison.OrdinalIgnoreCase))).ToList();

@@ -4,20 +4,39 @@
 
 ## 已完成的验证
 
-1.0.3（构建 4）在 Linux x86-64 上构建并测试，输出目标为 `osx-arm64`。还原仅使用空源和已缓存的锁定包。完整构建在独立网络命名空间内执行，仅有回环接口，无外网路由。
+1.0.4（构建 5）在 Linux x86-64 上构建并测试，输出目标为 `osx-arm64`。还原仅使用空源和已缓存的锁定包。完整构建在独立网络命名空间内执行，仅有回环接口，无外网路由。
 
 | 检查 | 结果 | 覆盖范围 |
 | --- | --- | --- |
 | Release 构建 | 4 个项目通过，0 警告、0 错误 | 核心、桌面、协议测试、界面测试 |
 | 原生蓝牙 | 21 / 21 | 真实 Objective-C ARC 代码，覆盖延迟销毁、取消、启动失败、迟到与重复回调、已配对列表、停止确认、状态轮询、分阶段超时、服务查询重试、数据缓冲、立即打开和关闭通道 |
 | 跨语言蓝牙 | 8 / 8 | C# 通过 P/Invoke 调用原生库，验证设备回调、取消与重试、已开通道、系统错误码、各阶段超时、数据帧回传及关闭 |
-| 核心 | 73 / 73 | 帧边界、MTU 分包、并发、取消、超时、手机确认、授权码清理、已配对设备认证、证书请求、压缩、拒绝、配对记录保护、组协商、网络切换、恢复及诊断前置逻辑 |
+| 核心 | 92 / 92 | 帧边界、MTU 分包、并发、取消、超时、手机确认、授权码清理、已配对设备认证、证书请求、压缩、拒绝、配对记录保护、组协商、分阶段授权、地址选择、网络切换、恢复及诊断前置逻辑 |
 | 双端会话 | 1 / 1 | 两个本机 IPv4 地址上的 TCP 通信、加密通道、业务流、移动数据请求及撤销 |
-| 完全隔离的联调 | 3 / 3 | 正式连接入口、真实 UDP DNS 收发与系统解析、真实 TCP 和 TLS 域名及状态码检查 |
-| 界面 | 24 / 24 | Avalonia Headless 配合 Skia 渲染主窗口，覆盖浅色、深色、最小窗口、已配对列表与刷新、搜索失败、取消重试、蓝牙通道超时、直接重试配对、身份复验、协议版本、拒绝、停止、DNS、诊断脱敏及忘记设备 |
+| 完全隔离的联调 | 7 / 7 | 5 种完整共享会话，另有真实 UDP DNS 收发与系统解析、真实 TCP 和 TLS 域名及状态码检查 |
+| 界面 | 27 / 27 | Avalonia Headless 配合 Skia 渲染主窗口，覆盖浅色、深色、最小窗口、已配对列表与刷新、搜索失败、取消重试、蓝牙通道超时、直接重试配对、身份复验、协议版本、提前授权、手机关闭直连、拒绝、停止、DNS、诊断脱敏及忘记设备 |
 | 包结构与完整性 | 通过 | 单文件清单 195 项、5 个 ARM64 Mach-O、系统框架依赖、签名页哈希、权限、资源、ZIP 完整性和执行权限 |
 
-**重复性**　28 项身份与配对测试、8 项跨语言蓝牙测试和 3 项隔离测试分别额外连续运行了 40 轮，共 1,560 项次。每轮模拟手机都收到了移动数据停用指令和直连组释放指令，测试结束后恢复原网络状态并保留原配对记录。
+**重复性**　53 项网络与协商测试、28 项身份与配对测试、8 项跨语言蓝牙测试和 6 项常规隔离测试分别额外运行 40 轮，共 3,800 项次。每轮完整共享会话都检查移动数据停用、直连组释放、原网络恢复和配对记录保留。
+
+### 1.0.3 管理员授权后停止
+
+旧版“正在确认本机地址 / LinkLost”既可能是手机结束直连，也可能是单次 Wi-Fi 读取不完整，或确实切换了接入点。仅凭旧版截图不能确定具体原因。下面的实验在两个版本运行相同的模拟输入和实际 C# 地址配置逻辑，等待时间由测试时钟累计，不包括系统对话框、网络扫描和真实设备用时。
+
+| 离线场景 | 1.0.3（eec6446） | 1.0.4 |
+| --- | --- | --- |
+| 手机指定静态地址，网卡尚未配置 | 等待 4,000 ms 才请求授权 | 立即准备指定地址 |
+| DHCP 实际地址与建议地址不同 | 等待 4,000 ms，申请并添加额外地址 | 使用已分配地址，无管理员请求 |
+| 允许临时地址后有一次读不到 BSSID | `LinkLost` | 150 ms 后重读成功，进入 TCP 阶段 |
+| 授权期间切换至其他接入点 | 已尝试添加地址，显示 `LinkLost` | 不写入地址，显示 `NetworkChanged`，保留新网络 |
+
+[OpenHarmony 7.0 的 IsNeedDhcp](https://github.com/openharmony/communication_dsoftbus/blob/7aa1de055a281d0a1279a6f76f3cf397e1ec9b4a/core/connection/wifi_direct_cpp/processor/p2p_v1_processor.cpp#L1748-L1762) 在客户端地址为空或第五个配置字段为 `1` 时要求 DHCP。[等待客户端和认证的计时器](https://github.com/openharmony/communication_dsoftbus/blob/7aa1de055a281d0a1279a6f76f3cf397e1ec9b4a/core/connection/wifi_direct_cpp/processor/p2p_v1_processor.h#L44-L48)各为 10 秒。此处用作互操作参考，商用 HarmonyOS 7 的时限可能不同。
+
+**隔离联调**　在仅有回环接口的命名空间内配置两个私有 IPv4 地址。测试依次覆盖已有协商地址、DHCP 返回其他地址、提前授权后添加静态地址、等待授权期间 DHCP 完成，以及真实等待 12 秒才批准的提前授权。在最后一项中，放行前蓝牙未打开、手机未收到建组请求、地址写入次数为零。批准后经过完整的模拟手机认证、网络开通和撤销。另有加密控制消息测试让模拟手机在等待授权时主动结束直连，验证返回 `GroupClosed` 并取消未执行的改动。
+
+**权限边界**　[TemporaryChange.cs](Core/Platform/TemporaryChange.cs) 将系统授权与执行分开。应用只通过随机私有目录中的空子目录传递状态。提前授权可在指定 Wi-Fi 网卡上添加一次经两端校验的私有 /24 IPv4 主机地址。辅助进程独立检查地址格式和范围，不执行用户目录中的文件。其他改动只能按预先固定的网关或 DNS 计划执行。应用撤销存活标志或进程消失后，脚本尝试清理本次更改。测试在无特权的 POSIX shell 中运行相同的控制逻辑并替换所有网络命令。未在 Linux 上执行 macOS 授权框、AppleScript、CoreWLAN 或实际改网命令。
+
+**诊断格式 4**　`Address` 只保留 `DhcpRequested`、`HasProposal`、`Preauthorized`、`ElapsedMs` 和 `Source`。耗时从开始确认地址起算。来源为手机建议且已存在的地址（`Proposed`）、系统选中的其他动态地址（`Dhcp`）或程序临时添加的地址（`Temporary`）。未选定时为空。实际 IP、Wi-Fi 名称、硬件地址、授权内容和命令输出均不写入诊断。
 
 ### 1.0.2 身份复验回归
 
@@ -40,7 +59,7 @@
 
 **压缩兼容性**　双方通过 `supportInfoCompress` 协商。接收端先校验加密消息，随后按标志解压 gzip，展开上限为 256 KiB。共享的 Windows 调用默认仍关闭压缩。另以 [OpenHarmony 7.0 的 lnn_compress.c](https://github.com/openharmony/communication_dsoftbus/blob/7aa1de055a281d0a1279a6f76f3cf397e1ec9b4a/core/bus_center/utils/src/lnn_compress.c) 原文件和系统 zlib 进行独立互读，使用本地内存、日志和错误码适配。蓝牙及 Wi-Fi 两种链路各覆盖两个认证版本和十种数据长度，共 40 组，80 个方向检查通过。该实验只验证压缩格式。
 
-**诊断格式 3**　`Auth` 有以下字段。故障事件保留最近一次认证阶段，手机返回码仍放在 `Result`，macOS 码仍放在 `NativeCode`。
+**从格式 3 保留的认证字段**　`Auth` 有以下字段。故障事件保留最近一次认证阶段，手机返回码仍放在 `Result`，macOS 码仍放在 `NativeCode`。
 
 | 字段 | 含义 |
 | --- | --- |
@@ -96,12 +115,12 @@ CS_SANITIZE=1 bash Mac/Build/test-bluetooth.sh "$PWD/Mac/Tests/bin/Release/net10
 python3 -I Mac/Build/verify.py Mac/out/CommShare.app
 ```
 
-在允许非特权用户创建独立网络命名空间且安装了 util-linux、iproute2 的 Linux 上，可运行 `bash Mac/Build/test-isolated.sh` 复现三项隔离测试。脚本只在新命名空间的回环接口配置临时地址，退出时一并释放。若要复现包含全部 130 项测试的断网构建，先准备好锁定依赖、.NET 10 SDK、Zig 0.14.1 以及 apple-codesign 0.29.0 的 `rcodesign`。可通过 `ZIG` 和 `RCODESIGN` 指定可执行文件路径。
+在允许非特权用户创建独立网络命名空间且安装了 util-linux、iproute2 的 Linux 上，可运行 `bash Mac/Build/test-isolated.sh` 复现六项常规隔离测试。加上 `CS_SLOW_APPROVAL_TEST=1` 可同时验证等待 12 秒才批准的场景。脚本只在新命名空间的回环接口配置临时地址，退出时一并释放。若要复现包含全部 156 项测试的断网构建，先准备好锁定依赖、.NET 10 SDK、Zig 0.14.1 以及 apple-codesign 0.29.0 的 `rcodesign`。可通过 `ZIG` 和 `RCODESIGN` 指定可执行文件路径。
 
 Linux 上的蓝牙测试额外使用 Clang 19 和 [libobjc2 v2.3](https://github.com/gnustep/libobjc2/tree/v2.3)。将 `CS_OBJC_ROOT` 指向包含 `include/objc` 与 `lib/libobjc.so` 的安装目录，必要时设置 `CLANG`。未设置该目录的 Linux 构建会跳过 29 个原生及跨语言测试。Apple 平台使用系统 Objective-C 运行时和 Foundation。两种平台都将 [Bluetooth.m](Native/Bluetooth.m) 原样编译到单独的测试目标中，使用测试专用的蓝牙接口和可手动推进的队列。
 
 ```bash
-export CS_LOCAL_PAIR_TEST=1 CS_ISOLATED_TEST=1
+export CS_LOCAL_PAIR_TEST=1 CS_ISOLATED_TEST=1 CS_SLOW_APPROVAL_TEST=1
 export CS_SANITIZE=1 CS_OBJC_ROOT="${CS_OBJC_ROOT:?请先指定 libobjc2 安装目录}"
 unshare --user --map-root-user --net /bin/sh -ec '
   ip link set dev lo up
@@ -131,6 +150,9 @@ unshare --user --map-root-user --net /bin/sh -ec '
 | NodeCompression、NodeValidation、AuthRuntime | 核对设备及诊断中的 Auth 对象。不要提供原始数据包、账号、证书或配对码。 |
 | GroupRejected、GroupTimeout、GroupInvalid | 手机是否愿意作为组主机返回可用配置。关闭其他直连、投屏和个人热点任务后重试。 |
 | NetworkMissing、NetworkMismatch、Associate | 手机临时网是否对普通 Wi-Fi 客户端可见，接入点、频段、WPA2 及关联是否符合邀请。 |
+| AuthorizeAhead、AuthorizeAddress、AdminDenied、AdminTimeout | 先授权模式下，手机应在 Mac 完成授权后才收到连接请求。普通模式无需地址调整时不应弹窗。 |
+| GroupClosed、WifiDetached、WifiUnconfirmed、NetworkChanged | 分别核对手机是否主动关闭、网卡失去关联、定位权限不足或接入点确实变化。 |
+| DhcpTimeout、AddressConflict、AddressSetup、AddressLost、HelperExited | 查看最后一步和诊断中的地址模式、耗时和来源，核对网卡、临时地址和路由。 |
 | LocalNetwork、LinkAuthentication、DataChannel | Mac 入站和本地网络许可、实际无线网卡地址、手机二次认证和反向业务连接。 |
 | MobileDeclined、RouteDenied、OtherRoute | 手机能否使用移动数据并接受当前源地址。VPN 或有线出口冲突时会停止，不会抢占其他网卡的默认路由。 |
 | Dns、Https | 链路已建立但联网验证仍失败时，核对手机流量、DNS 和系统时间。新开网页复核，必要时重新验证。 |
@@ -141,5 +163,5 @@ unshare --user --map-root-user --net /bin/sh -ec '
 - [Core/Protocol](Core/Protocol) 适配独立配对、已配对认证与双向业务会话，沿用上游 [协议](../src/Protocol)、[密码组件](../src/Crypto) 和 [传输层](../src/Transport) 的可移植部分。
 - [PhoneGroup.cs](Core/Session/PhoneGroup.cs) 参考上游 [PeerGoProbe](../src/Engine/PeerGoProbe.cs) 的组角色与字段。收到已认证的手机邀请后，核对双方地址、网络名称、BSSID、端口和频段，再进入系统关联。
 - [Native](Native) 对接 [IOBluetooth](https://developer.apple.com/documentation/iobluetooth)、[CoreWLAN](https://developer.apple.com/documentation/corewlan)、[Core Location](https://developer.apple.com/documentation/corelocation)、[Keychain Services](https://developer.apple.com/documentation/security/keychain-services) 和 [SMAppService](https://developer.apple.com/documentation/servicemanagement/smappservice)。
-- [Station.cs](Core/Network/Station.cs) 区分协商的控制地址与实际数据源地址，网络变更按会话记录并逆序撤销。[InternetCheck.cs](Core/Network/InternetCheck.cs) 对未绑定出口的连接检查系统选择的源地址、DNS、证书和 HTTP 响应。
+- [Station.cs](Core/Network/Station.cs) 选择可用控制地址，单独确认系统实际数据源地址，网络变更按会话记录并逆序撤销。[InternetCheck.cs](Core/Network/InternetCheck.cs) 对未绑定出口的连接检查系统选择的源地址、DNS、证书和 HTTP 响应。
 - [App](App) 为中文桌面和菜单栏。[Tests](Tests)、[NativeTests](NativeTests) 与 [UiTests](UiTests) 包含离线测试替身，发行包不含模拟手机或模拟联网模式。

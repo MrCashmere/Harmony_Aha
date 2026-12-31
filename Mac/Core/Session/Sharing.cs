@@ -116,7 +116,7 @@ internal sealed class LinkSession(int uid, CellularSession cellular, IFeedback u
             connect.CancelAfter(TimeSpan.FromSeconds(18));
             try
             {
-                client.Client.Bind(new IPEndPoint(offer.ClientIp, 0));
+                client.Client.Bind(new IPEndPoint(link.ControlAddress, 0));
                 await client.ConnectAsync(offer.OwnerIp, offer.AuthPort, connect.Token);
             }
             catch (SocketException e) when (e.SocketErrorCode is SocketError.AccessDenied or SocketError.HostUnreachable or SocketError.NetworkUnreachable)
@@ -128,9 +128,9 @@ internal sealed class LinkSession(int uid, CellularSession cellular, IFeedback u
                 throw new ShareException(Fault.TcpUnreachable);
             }
         }
-        if (!link.IsOwned() || client.Client.LocalEndPoint is not IPEndPoint local ||
-            !local.Address.Equals(offer.ClientIp))
-            throw new ShareException(Fault.LinkLost);
+        await link.RequireOwnedAsync(token);
+        if (client.Client.LocalEndPoint is not IPEndPoint local || !local.Address.Equals(link.ControlAddress))
+            throw new ShareException(Fault.AddressLost);
 
         using var business = new TcpListener(local.Address, 0);
         business.Start(4);
@@ -161,6 +161,7 @@ internal sealed class LinkSession(int uid, CellularSession cellular, IFeedback u
     internal async Task<PairedSharingResult> RunBusinessAsync(AuthenticatedSessionContext br, BrSessionInbox inbox,
         TcpListener business, P2pAuthenticatedContext p2p, StationLink link, CancellationToken token)
     {
+        await link.RequireOwnedAsync(token);
         ui.Report(new(Phase.OpenChannel));
         using var life = CancellationTokenSource.CreateLinkedTokenSource(token);
         life.CancelAfter(TimeSpan.FromSeconds(60));

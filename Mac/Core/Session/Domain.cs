@@ -11,7 +11,8 @@ internal enum Phase
 {
     Loading, Ready, Searching, ListingPaired, OpeningRadio, WaitingForInquiry, LinkingRadio, QueryingService,
     TargetingService, OpeningRfcomm, RadioReady, ConfirmPhone, EnterPin, PairProof, VerifyPairing,
-    Preflight, Authenticate, QueryGroup, AskGroup, Joining, Addressing, LinkAuthentication,
+    Preflight, AuthorizeAhead, Authenticate, QueryGroup, AskGroup, Joining, Addressing, WaitingAddress,
+    AuthorizeAddress, ApplyAddress, ConfirmAddress, LinkAuthentication,
     OpenChannel, RequestMobile, AuthorizeRoute, ConfigureRoute, VerifyInternet,
     Online, LinkOnly, Restoring, Stopped, Failed
 }
@@ -24,7 +25,8 @@ internal enum Fault
     PeerIdentity, AdditionalProof, Authentication, AuthenticationTimeout, PeerAuthVersion, Certificate,
     PeerRejected, NodeCompression, NodeValidation, AuthRuntime, Location, LocalNetwork,
     WifiOff, WifiIdentity, WrongNetwork, GroupTimeout, GroupRejected, GroupInvalid, GroupBusy,
-    Scan, NetworkMissing, NetworkMismatch, Associate, LinkLost, AddressConflict,
+    Scan, NetworkMissing, NetworkMismatch, Associate, LinkLost, GroupClosed, NetworkChanged,
+    WifiUnconfirmed, WifiDetached, HelperExited, AddressLost, DhcpTimeout, AdminTimeout, AddressConflict,
     AdminDenied, AddressSetup, TcpUnreachable, LinkAuthentication, DataChannel, MobileDeclined,
     MobileTimeout, MobileConfiguration, RouteDenied, OtherRoute, RouteSetup, Dns, Https,
     Restore, AutomaticSuspended
@@ -50,8 +52,15 @@ internal sealed class ShareException(Fault fault, int? peerCode = null, Exceptio
     internal int? NativeStatus { get; } = nativeStatus;
 }
 
+[JsonConverter(typeof(JsonStringEnumConverter<AddressSource>))]
+internal enum AddressSource { Proposed, Dhcp, Temporary }
+
+// Timing, mode and result only. No interface identifiers, SSIDs, addresses or shell output.
+internal readonly record struct AddressDetails(bool DhcpRequested, bool HasProposal, bool Preauthorized,
+    long ElapsedMs, AddressSource? Source = null);
+
 internal readonly record struct ProgressInfo(Phase Phase, Fault Fault = Fault.None, int? PeerCode = null,
-    bool CanUsePhoneDns = false, int? NativeStatus = null, AuthDetails? Auth = null)
+    bool CanUsePhoneDns = false, int? NativeStatus = null, AuthDetails? Auth = null, AddressDetails? Address = null)
 {
     internal string? NativeCode => NativeStatus is int status ? $"0x{status:X8}" : null;
 }

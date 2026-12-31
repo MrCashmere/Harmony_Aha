@@ -9,23 +9,28 @@ internal sealed class TestStation : IStationPlatform
     internal static readonly Station Other = Previous with { Ssid = "New WiFi", Bssid = "02:22:33:aa:bb:cc" };
     internal static readonly IPAddress Resolver = IPAddress.Parse("223.5.5.5");
     internal Station Now = Previous;
-    internal List<IPAddress> Addresses = [Sample.ClientIp];
+    internal List<IPAddress> Addresses = [Client];
     internal IPAddress[] Servers = [Resolver];
-    internal IPAddress Source = Sample.ClientIp;
+    internal IPAddress Source = Client;
     internal PathInfo? Route = new("en0", Sample.OwnerIp);
     internal IPAddress? Detour;
     internal List<string> Actions = [];
     internal bool RefuseJoin, FailRejoin, RejectAdmin, FailUndo, Conflict, HelperExited;
-    internal Action? OnJoin;
+    internal Action? OnJoin, OnWait, OnActivate;
+    internal Func<CancellationToken, Task>? OnAuthorize;
+    internal Func<Station>? ReadStation;
+    internal Func<PathInfo?>? OwnerPath;
+    internal int Waited, Activations, Disposals;
+    internal IPAddress[] PreviousAddresses = [];
     internal int ApplyCount;
     internal Traffic Totals = new(5678, 1234);
     public Task AuthorizeAsync(bool prompt, CancellationToken token) => Task.CompletedTask;
-    public Station Snapshot() => Now;
+    public Station Snapshot() => ReadStation?.Invoke() ?? Now;
     public Task AssociateAsync(Station original, Offer offer, CancellationToken token)
     {
         That(original == Now && offer == Sample with
         {
-            AuthPort = offer.AuthPort
+            AuthPort = offer.AuthPort, Dhcp = offer.Dhcp, ClientIp = offer.ClientIp
         });
         Actions.Add("join");
         OnJoin?.Invoke();
@@ -39,7 +44,7 @@ internal sealed class TestStation : IStationPlatform
     }
     public void Leave(StationRecovery record)
     {
-        That(Now == Active);
+        That(Now.Is(Active.Name, Active.Ssid, Active.Bssid));
         Actions.Add("leave");
         Now = Empty;
     }
@@ -52,10 +57,12 @@ internal sealed class TestStation : IStationPlatform
         return Task.CompletedTask;
     }
     public bool SubnetInUseElsewhere(string name, IPAddress target) => Conflict;
-    public IReadOnlyList<IPAddress> Assigned(string name) => Addresses;
+    public IReadOnlyList<IPAddress> Assigned(string name) => Now.Is(Active.Name, Active.Ssid, Active.Bssid) ? Addresses : PreviousAddresses;
     public IPAddress? SourceTo(IPAddress ip) => ip.Equals(Sample.OwnerIp) || Route != null ? Source : null;
     public Task<PathInfo?> RouteAsync(IPAddress? ip, CancellationToken token)
     {
+        if (ip?.Equals(Sample.OwnerIp) == true && OwnerPath != null)
+            return Task.FromResult(OwnerPath());
         if (ip != null && ip.Equals(Detour))
             return Task.FromResult<PathInfo?>(new("utun3", null));
         return Task.FromResult(ip?.Equals(Sample.OwnerIp) == true ? new PathInfo("en0", null) : Route);
@@ -64,27 +71,55 @@ internal sealed class TestStation : IStationPlatform
     public Task WaitAsync(int milliseconds, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        if (Now.Is(Active.Name, Active.Ssid, Active.Bssid))
+        {
+            Waited += milliseconds;
+            OnWait?.Invoke();
+        }
         return Task.CompletedTask;
     }
     public Traffic Counters(string name) => Totals;
-    private sealed class Revert(Func<bool> running, Action release) : IAdjustment
+    private sealed class Revert(TestStation wifi, string name, Change? plan) : IAdjustment
     {
-        private bool disposed;
-        public bool Alive => !disposed && running();
+        private bool disposed, started;
+        private Action? release;
+        public bool Alive => !disposed && !wifi.HelperExited;
+        public Task<bool> ActivateAsync(Change change, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            That(Alive && !started && wifi.Now.Is(name, Active.Ssid, Active.Bssid));
+            That(plan == null ? change.Kind == Adjustment.Address && change.Dns.Length == 0 : plan == change);
+            started = true;
+            wifi.Activations++;
+            wifi.OnActivate?.Invoke();
+            if (change.Kind == Adjustment.Address && wifi.Addresses.Contains(change.Address))
+                return Task.FromResult(false);
+            release = wifi.Apply(change);
+            return Task.FromResult(true);
+        }
         public ValueTask DisposeAsync()
         {
-            That(!disposed);
-            disposed = true;
-            release();
+            if (!disposed)
+            {
+                disposed = true;
+                wifi.Disposals++;
+                release?.Invoke();
+            }
             return ValueTask.CompletedTask;
         }
     }
-    public Task<IAdjustment> ApplyAsync(Change change, Func<bool> ownsLink, CancellationToken token)
+    public async Task<IAdjustment> RequestChangeAsync(string name, Change? plan, CancellationToken token)
     {
-        That(ownsLink() && change.Name == Now.Name && change.Address.Equals(Sample.ClientIp));
+        That(name == Now.Name);
         ApplyCount++;
+        if (OnAuthorize != null)
+            await OnAuthorize(token);
         if (RejectAdmin)
             throw new ShareException(Fault.AdminDenied);
+        return new Revert(this, name, plan);
+    }
+    private Action Apply(Change change)
+    {
         Actions.Add("add " + change.Kind);
         var prior = Servers;
         switch (change.Kind)
@@ -102,7 +137,7 @@ internal sealed class TestStation : IStationPlatform
                 Servers = change.Dns;
                 break;
         }
-        return Task.FromResult<IAdjustment>(new Revert(() => !HelperExited, () =>
+        return () =>
         {
             Actions.Add("remove " + change.Kind);
             switch (change.Kind)
@@ -119,7 +154,7 @@ internal sealed class TestStation : IStationPlatform
             }
             if (FailUndo)
                 throw new IOException();
-        }));
+        };
     }
 }
 internal sealed class Modem : ISharedNetworkControl

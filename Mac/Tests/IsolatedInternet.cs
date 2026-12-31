@@ -13,7 +13,7 @@ internal static class IsolatedInternet
         var networks = NetworkInterface.GetAllNetworkInterfaces();
         That(networks.Length == 1 && networks[0].NetworkInterfaceType == NetworkInterfaceType.Loopback);
         var addresses = networks[0].GetIPProperties().UnicastAddresses.Select(x => x.Address).ToArray();
-        That(addresses.Contains(Sample.ClientIp) && addresses.Contains(Sample.OwnerIp));
+        That(addresses.Contains(Client) && addresses.Contains(Sample.OwnerIp));
     }
 
     internal static async Task Dns()
@@ -24,7 +24,7 @@ internal static class IsolatedInternet
         using var server = new UdpClient(new IPEndPoint(Sample.OwnerIp, 53));
         foreach (var mode in new[] { "valid", "transaction", "question", "private", "source" })
         {
-            var source = mode == "source" ? Sample.OwnerIp : Sample.ClientIp;
+            var source = mode == "source" ? Sample.OwnerIp : Client;
             var client = new DirectInternet().LookupAsync("localhost", Sample.OwnerIp, source, token);
             if (mode == "source")
             {
@@ -32,7 +32,7 @@ internal static class IsolatedInternet
                 continue;
             }
             var received = await server.ReceiveAsync(token);
-            That(received.RemoteEndPoint.Address.Equals(Sample.ClientIp));
+            That(received.RemoteEndPoint.Address.Equals(Client));
             var req = received.Buffer;
             That(req.SequenceEqual(DnsWire.CreateDnsQuery("localhost", BinaryPrimitives.ReadUInt16BigEndian(req))));
             byte[] reply = [.. req, 0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 8, 8, 8, 8];
@@ -89,9 +89,9 @@ internal static class IsolatedInternet
             foreach (var mode in new[] { "valid", "bad-status", "wrong-name" })
             {
                 var host = mode == "wrong-name" ? "unrelated.invalid" : "localhost";
-                var probe = new DirectInternet().HttpsAsync(host, Sample.OwnerIp, Sample.ClientIp, token);
+                var probe = new DirectInternet().HttpsAsync(host, Sample.OwnerIp, Client, token);
                 using var socket = await server.AcceptTcpClientAsync(token);
-                That(((IPEndPoint)socket.Client.RemoteEndPoint!).Address.Equals(Sample.ClientIp));
+                That(((IPEndPoint)socket.Client.RemoteEndPoint!).Address.Equals(Client));
                 using var tls = new SslStream(socket.GetStream());
                 await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
                 {
