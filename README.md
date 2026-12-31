@@ -11,7 +11,6 @@
   <a href="https://github.com/flypigJ/commshare/releases/latest/download/CommShare.exe"><img src="https://raw.githubusercontent.com/flypigJ/commshare/main/docs/images/download.svg" alt="下载 CommShare.exe（Windows x64）" width="202" height="44"></a><br>
   <sub>Windows x64
   · <a href="https://github.com/flypigJ/commshare/releases/latest">版本说明</a>
-  · <a href="https://github.com/flypigJ/commshare/blob/main/docs/FAQ.md">常见问题</a>
   · <a href="README.en.md">English</a></sub>
 </p>
 
@@ -56,7 +55,7 @@
 配对后，右键单击托盘图标，开启 **登录后自动连接**。重启电脑并登录 Windows 后，确认管理员授权，CommShare 会尝试连接上次配对的手机。
 
 - 如果只想在无网时连接手机，开启 **无网时连接已配对手机**。此时，登录开关显示为 **登录后自动启动**。开盖、唤醒或断网时，CommShare 会先等 Windows 重连 Wi-Fi。
-- 无网模式和 **同账号自动连接** 只能选一个。两种模式的触发条件见[自动连接说明](https://github.com/flypigJ/commshare/blob/main/docs/FAQ.md#需要登录华为账号吗)。
+- 无网模式和 **同账号自动连接** 只能选一个。
 - 手动点 **停止共享** 或 **取消连接** 会暂停本次运行中的自动连接。点 **开始共享** 可恢复。
 
 自动连接成功或自动切到手机上网时，Windows 会发出通知。

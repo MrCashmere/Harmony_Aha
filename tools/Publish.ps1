@@ -3,10 +3,11 @@ param(
     [string]$Dotnet = 'dotnet',
     [string]$QuickSettingsDirectory,
     [switch]$NoSymbols,
-    [string]$OutputDirectory = (Join-Path $PSScriptRoot 'out/CommShare-win-x64')
+    [string]$OutputDirectory = (Join-Path $PSScriptRoot '../out/CommShare-win-x64')
 )
 
 $ErrorActionPreference = 'Stop'
+$repoRoot = Split-Path -Parent $PSScriptRoot
 $wintun = Get-Item -LiteralPath $WintunDll
 $expected = 'E5DA8447DC2C320EDC0FC52FA01885C103DE8C118481F683643CACC3220DAFCE'
 if ((Get-FileHash -LiteralPath $wintun.FullName -Algorithm SHA256).Hash -ne $expected) {
@@ -21,7 +22,7 @@ if ($NoSymbols) { $symbolOptions = @('-p:DebugType=none','-p:DebugSymbols=false'
 
 # Unified single-pass ILLink partial trim across all 4 entrypoints so shared BCL/WinRT
 # assemblies are consistent across CommShare, WindowsSharingRuntime, HwCommShare.Independent, and HmsDiscovery.
-& $Dotnet publish (Join-Path $PSScriptRoot 'src/PublishBundle/PublishBundle.csproj') -c Release -r win-x64 --self-contained true -m:1 -o $OutputDirectory --nologo @symbolOptions
+& $Dotnet publish (Join-Path $repoRoot 'src/PublishBundle/PublishBundle.csproj') -c Release -r win-x64 --self-contained true -m:1 -o $OutputDirectory --nologo @symbolOptions
 if ($LASTEXITCODE -ne 0) { throw 'Publish failed for PublishBundle.' }
 
 $bundleRuntimeConfigPath = Join-Path $OutputDirectory 'PublishBundle.runtimeconfig.json'
@@ -188,7 +189,7 @@ $template = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'Prepare.ps1') -Ra
 $rendered = $template.Replace('# PUBLISH_FILE_HASHES',$manifest).Replace('PUBLISH_BUILD_ID',$buildId).Replace('# PUBLISH_TILE_HASHES',$tileManifest).Replace('PUBLISH_TILE_ID',$tileId)
 [IO.File]::WriteAllText((Join-Path $OutputDirectory 'Prepare.ps1'), $rendered, (New-Object Text.UTF8Encoding $true))
 foreach ($doc in 'README.md', 'README.en.md') {
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot $doc) -Destination $OutputDirectory
+    Copy-Item -LiteralPath (Join-Path $repoRoot $doc) -Destination $OutputDirectory
 }
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'notices') -Destination $OutputDirectory -Recurse
+Copy-Item -LiteralPath (Join-Path $repoRoot 'notices') -Destination $OutputDirectory -Recurse
 Write-Output (Join-Path $OutputDirectory 'CommShare.exe')

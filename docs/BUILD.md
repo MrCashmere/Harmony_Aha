@@ -10,17 +10,17 @@
 
 ```powershell
 $wintun = 'C:\deps\wintun\bin\amd64\wintun.dll'
-.\Publish-SingleFile.ps1 -WintunDll $wintun
+.\tools\Publish-SingleFile.ps1 -WintunDll $wintun
 ```
 
 输出文件为 `out\single-file\CommShare.exe`。脚本会核对 DLL 的 SHA-256，只接受官方压缩包里的 AMD64 版本。再次构建时，用 `-OutputDirectory .\out\build-2` 指定新目录，避免覆盖上一次的结果。
 
-[Publish-SingleFile.ps1](../Publish-SingleFile.ps1) 先调用 [Publish.ps1](../Publish.ps1) 生成自包含目录，再用 Windows 自带的 .NET Framework 编译器把文件和校验清单嵌入[启动程序](../src/Launcher/Program.cs)。内容相同的文件只打包一次。启动器使用 Windows 自带的 LZMS 解压，校验每个文件的长度和 SHA-256，仅恢复缺失或损坏的组件。普通双击时若托盘实例已运行，启动器会直接请求它显示面板。
+[Publish-SingleFile.ps1](../tools/Publish-SingleFile.ps1) 先调用 [Publish.ps1](../tools/Publish.ps1) 生成自包含目录，再用 Windows 自带的 .NET Framework 编译器把文件和校验清单嵌入[启动程序](../src/Launcher/Program.cs)。内容相同的文件只打包一次。启动器使用 Windows 自带的 LZMS 解压，校验每个文件的长度和 SHA-256，仅恢复缺失或损坏的组件。普通双击时若托盘实例已运行，启动器会直接请求它显示面板。
 
 调试时可以直接生成目录版。保留整个 `out\CommShare-win-x64` 目录，从里面启动 `CommShare.exe`。
 
 ```powershell
-.\Publish.ps1 -WintunDll $wintun
+.\tools\Publish.ps1 -WintunDll $wintun
 ```
 
 ## 可选的 Win+A 磁贴
@@ -28,8 +28,8 @@ $wintun = 'C:\deps\wintun\bin\amd64\wintun.dll'
 普通构建只含托盘。带磁贴的构建还需要 OpenMagicHub 工程中的 Shell 适配器和原版 Windhawk 1.7.3 离线工具链。用 `-ShellRoot` 指向包含 `scripts/prepare-shell-runtime.ps1`、`scripts/build-shell-engine-host.ps1` 和 `src/hardware/Shell` 的工程根目录。准备工具链时在 `analysis/implementation/shell/downloads` 放入官方离线包、对应的源代码压缩包和 LICENSE，按适配器脚本的文件名和校验值核对。该外部适配器不随本仓库提供。
 
 ```powershell
-.\Build-QuickSettings.ps1 -ShellRoot .. -OutputDirectory .\out\QuickSettings
-.\Publish-SingleFile.ps1 -WintunDll $wintun -QuickSettingsDirectory .\out\QuickSettings -OutputDirectory .\out\with-tile
+.\tools\Build-QuickSettings.ps1 -ShellRoot .. -OutputDirectory .\out\QuickSettings
+.\tools\Publish-SingleFile.ps1 -WintunDll $wintun -QuickSettingsDirectory .\out\QuickSettings -OutputDirectory .\out\with-tile
 .\tests\SingleFile.ps1 -Exe .\out\with-tile\CommShare.exe
 ```
 

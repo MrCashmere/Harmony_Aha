@@ -1,7 +1,7 @@
 #requires -Version 7.4
 param(
-    [string]$ShellRoot = (Join-Path $PSScriptRoot '..'),
-    [string]$OutputDirectory = (Join-Path $PSScriptRoot 'out/QuickSettings'),
+    [string]$ShellRoot = (Join-Path $PSScriptRoot '../..'),
+    [string]$OutputDirectory = (Join-Path $PSScriptRoot '../out/QuickSettings'),
     [string]$ToolchainDirectory
 )
 # Use the existing signed Windhawk distribution and OpenMagicHub lifecycle
@@ -20,7 +20,7 @@ if (!(Test-Path -LiteralPath $buildHost) -or !(Test-Path -LiteralPath $prepare))
 & $prepare -ToolchainDirectory $toolchain -ToolchainOnly
 $compiler = Join-Path $toolchain 'Compiler/bin/clang++.exe'
 $lib = Join-Path $toolchain 'Engine/$R1/64/windhawk.lib'
-$src = Join-Path $PSScriptRoot 'src/QuickSettings'
+$src = Join-Path $PSScriptRoot '../src/QuickSettings'
 [void][IO.Directory]::CreateDirectory($out)
 $identity = Join-Path $out 'ShellBuildIdentity.h'
 [IO.File]::WriteAllLines($identity, @('#define WH_MOD_ID L"honor-companion-control-center"','#define WH_MOD_VERSION L"0.1.0"'))

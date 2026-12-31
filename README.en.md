@@ -11,7 +11,6 @@
   <a href="https://github.com/flypigJ/commshare/releases/latest/download/CommShare.exe"><img src="https://raw.githubusercontent.com/flypigJ/commshare/main/docs/images/download.svg" alt="Download CommShare.exe for Windows x64" width="202" height="44"></a><br>
   <sub>Windows x64
   · <a href="https://github.com/flypigJ/commshare/releases/latest">Release notes</a>
-  · <a href="https://github.com/flypigJ/commshare/blob/main/docs/FAQ.en.md">FAQ</a>
   · <a href="README.md">简体中文</a></sub>
 </p>
 
@@ -56,7 +55,7 @@ To disconnect, right-click the tray icon, select **打开通信共享** (Open Co
 After pairing, right-click the tray icon and enable **登录后自动连接** (Connect at sign-in). When you sign in to Windows after a restart, approve the administrator prompt. CommShare will try to connect to the last paired phone.
 
 - To connect only when offline, enable **无网时连接已配对手机** (Connect when offline). The sign-in option then reads **登录后自动启动** (Start at sign-in). After you open the lid, wake the PC, or lose connectivity, CommShare gives Windows time to reconnect to Wi-Fi.
-- This mode replaces **同账号自动连接** (Same account). [Compare automatic connection modes](https://github.com/flypigJ/commshare/blob/main/docs/FAQ.en.md#do-i-need-a-huawei-account).
+- This mode replaces **同账号自动连接** (Same account).
 - **停止共享** (Stop sharing) and **取消连接** (Cancel connection) pause automatic connections for this run. Click **开始共享** (Start sharing) to resume.
 
 Windows notifies you when CommShare automatically connects to the phone or switches to mobile data.

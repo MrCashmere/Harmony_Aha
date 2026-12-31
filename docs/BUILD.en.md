@@ -10,17 +10,17 @@ Open PowerShell 7 in the repository root and run these commands.
 
 ```powershell
 $wintun = 'C:\deps\wintun\bin\amd64\wintun.dll'
-.\Publish-SingleFile.ps1 -WintunDll $wintun
+.\tools\Publish-SingleFile.ps1 -WintunDll $wintun
 ```
 
 The resulting file is `out\single-file\CommShare.exe`. The script checks the SHA-256 of the DLL and accepts only the AMD64 build from the official archive. For subsequent builds, pass a new directory such as `-OutputDirectory .\out\build-2` to keep the previous output.
 
-[Publish-SingleFile.ps1](../Publish-SingleFile.ps1) calls [Publish.ps1](../Publish.ps1) to produce a self-contained folder. It then uses the .NET Framework compiler included with Windows to embed each distinct file once in the [launcher](../src/Launcher/Program.cs). The launcher uses Windows LZMS, verifies each file's length and SHA-256, and repairs only missing or damaged files. A regular double-click signals a running tray instance directly.
+[Publish-SingleFile.ps1](../tools/Publish-SingleFile.ps1) calls [Publish.ps1](../tools/Publish.ps1) to produce a self-contained folder. It then uses the .NET Framework compiler included with Windows to embed each distinct file once in the [launcher](../src/Launcher/Program.cs). The launcher uses Windows LZMS, verifies each file's length and SHA-256, and repairs only missing or damaged files. A regular double-click signals a running tray instance directly.
 
 For debugging, you can build just the folder. Keep everything in `out\CommShare-win-x64` together and run `CommShare.exe` from there.
 
 ```powershell
-.\Publish.ps1 -WintunDll $wintun
+.\tools\Publish.ps1 -WintunDll $wintun
 ```
 
 ## Optional Win+A tile
@@ -30,8 +30,8 @@ Building the tile requires Windows `tar.exe` with XZ support. The build repacks 
 The default build includes the tray. To add a tile, supply the external OpenMagicHub shell adapter and the original Windhawk 1.7.3 offline toolchain. Point `-ShellRoot` to the project containing `scripts/prepare-shell-runtime.ps1`, `scripts/build-shell-engine-host.ps1` and `src/hardware/Shell`. Place the official offline installer, corresponding source zip and LICENSE in that project's `analysis/implementation/shell/downloads` directory using the names and checksums in the preparation script. The adapter is an external build dependency.
 
 ```powershell
-.\Build-QuickSettings.ps1 -ShellRoot .. -OutputDirectory .\out\QuickSettings
-.\Publish-SingleFile.ps1 -WintunDll $wintun -QuickSettingsDirectory .\out\QuickSettings -OutputDirectory .\out\with-tile
+.\tools\Build-QuickSettings.ps1 -ShellRoot .. -OutputDirectory .\out\QuickSettings
+.\tools\Publish-SingleFile.ps1 -WintunDll $wintun -QuickSettingsDirectory .\out\QuickSettings -OutputDirectory .\out\with-tile
 .\tests\SingleFile.ps1 -Exe .\out\with-tile\CommShare.exe
 ```
 

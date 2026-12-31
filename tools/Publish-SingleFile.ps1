@@ -3,15 +3,16 @@ param(
     [Parameter(Mandatory)][string]$WintunDll,
     [string]$Dotnet = 'dotnet',
     [string]$QuickSettingsDirectory,
-    [string]$OutputDirectory = (Join-Path $PSScriptRoot 'out/single-file')
+    [string]$OutputDirectory = (Join-Path $PSScriptRoot '../out/single-file')
 )
 
 $ErrorActionPreference = 'Stop'
+$repoRoot = Split-Path -Parent $PSScriptRoot
 $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
 $output = Join-Path $OutputDirectory 'CommShare.exe'
 if (Test-Path -LiteralPath $output) { throw "Choose a new output directory. $output already exists." }
 $compiler = Join-Path $env:SystemRoot 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
-$desktop = Join-Path $PSScriptRoot 'src/Desktop'
+$desktop = Join-Path $repoRoot 'src/Desktop'
 $project = [xml](Get-Content -LiteralPath (Join-Path $desktop 'CommShare.csproj') -Raw)
 $version = $project.Project.PropertyGroup.Version
 # Windows manifests require four components even for a two-part release name.
@@ -32,7 +33,7 @@ try {
         'dotnet.exe','HmsDiscovery.dll','wintun.dll','Prepare.ps1','notices/Wintun-LICENSE.txt') {
         if (!(Test-Path -LiteralPath (Join-Path $payload $required) -PathType Leaf)) { throw "Missing $required" }
     }
-    Add-Type -Path (Join-Path $PSScriptRoot 'tools/CommSharePacker.cs')
+    Add-Type -Path (Join-Path $PSScriptRoot 'CommSharePacker.cs')
     $resources = [Collections.Generic.List[string]]::new()
     $rows = foreach ($file in $files) {
         $path = [IO.Path]::GetRelativePath($payload, $file.FullName).Replace('\', '/')
@@ -70,7 +71,7 @@ try {
         /reference:System.Windows.Forms.dll `
         "/win32icon:$icon" "/win32manifest:$manifest" "/out:$exe" `
         "@$response" "/resource:$hashes,files.sha256" `
-        $metadata (Join-Path $PSScriptRoot 'src/Launcher/Program.cs')
+        $metadata (Join-Path $repoRoot 'src/Launcher/Program.cs')
     if ($LASTEXITCODE -ne 0) { throw 'Compiling the Windows launcher failed.' }
     [void][IO.Directory]::CreateDirectory($OutputDirectory)
     [IO.File]::Copy($exe, $output)
