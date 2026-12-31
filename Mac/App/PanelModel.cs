@@ -16,6 +16,7 @@ internal readonly record struct EventStamp(DateTimeOffset Utc, string Phase, str
 
 internal sealed class PanelModel(IMobileClient client)
 {
+    internal static readonly string ClientName = "CommShare Mac " + typeof(PanelModel).Assembly.GetName().Version!.ToString(3);
     private readonly AutoConnectPolicy reconnect = new(AutoConnectMode.Off);
     private readonly List<EventStamp> journal = [];
     private readonly Dictionary<string, Phone> phones = [];
@@ -41,6 +42,7 @@ internal sealed class PanelModel(IMobileClient client)
     {
         get; private set;
     }
+    internal bool PairedOnly { get; private set; }
     internal bool Canceling
     {
         get; private set;
@@ -70,7 +72,7 @@ internal sealed class PanelModel(IMobileClient client)
     internal string Diagnostics() => JsonSerializer.Serialize(new
     {
         format = 1,
-        client = "CommShare Mac 1.0.0",
+        client = ClientName,
         system = Environment.OSVersion.Version.ToString(),
         cpu = RuntimeInformation.ProcessArchitecture.ToString(),
         paired = Saved != null,
@@ -160,14 +162,17 @@ internal sealed class PanelModel(IMobileClient client)
         return true;
     }
     internal void Load() => Start(Operation.Load, Phase.Loading, async (_, ct) => await client.RecoverAsync(ct));
-    internal void Search()
+    internal void Search() => FindDevices(DiscoveryMode.Nearby);
+    internal void ListPaired() => FindDevices(DiscoveryMode.SystemPaired);
+    private void FindDevices(DiscoveryMode mode)
     {
-        if (Busy)
+        if (Busy || Quitting)
             return;
         Searched = true;
+        PairedOnly = mode == DiscoveryMode.SystemPaired;
         phones.Clear();
         Selected = null;
-        Start(Operation.Search, Phase.Searching, async (ui, ct) =>
+        Start(Operation.Search, PairedOnly ? Phase.ListingPaired : Phase.Searching, async (ui, ct) =>
         {
             void Found(Phone d) => ui.Update(() =>
             {
@@ -176,7 +181,7 @@ internal sealed class PanelModel(IMobileClient client)
                     Selected = d;
                 Changed?.Invoke();
             });
-            var results = await client.SearchAsync(Found, ct);
+            var results = await client.SearchAsync(mode, Found, ct);
             foreach (var phone in results)
                 Found(phone);
         });
@@ -251,7 +256,7 @@ internal sealed class PanelModel(IMobileClient client)
     }
     private static Fault ByStage(Phase phase) => phase switch
     {
-        Phase.Searching => Fault.Discovery,
+        Phase.Searching or Phase.ListingPaired => Fault.Discovery,
         Phase.OpeningRadio => Fault.RadioOpen,
         Phase.ConfirmPhone or Phase.EnterPin or Phase.PairProof => Fault.PairValidation,
         Phase.VerifyPairing or Phase.Authenticate => Fault.Authentication,
@@ -284,6 +289,7 @@ internal sealed class PanelModel(IMobileClient client)
                     phones.Clear();
                     Selected = null;
                     Searched = false;
+                    PairedOnly = false;
                 }
             }
             if (op == Operation.Share)

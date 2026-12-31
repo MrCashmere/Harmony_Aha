@@ -119,7 +119,7 @@ internal sealed class SyntheticPeer : IDisposable
 internal sealed class ScriptRadio : IRadio
 {
     internal readonly List<TestRadio> Open = [];
-    public Task<IReadOnlyList<Phone>> DiscoverAsync(Action<Phone> found, CancellationToken token)
+    public Task<IReadOnlyList<Phone>> DiscoverAsync(DiscoveryMode mode, Action<Phone> found, CancellationToken token)
     {
         found(Fixture.Phone);
         return Task.FromResult<IReadOnlyList<Phone>>([Fixture.Phone]);

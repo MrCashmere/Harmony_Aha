@@ -13,6 +13,9 @@ else
     dotnet restore CommShareMac.slnx --locked-mode
 fi
 dotnet build CommShareMac.slnx --no-restore -c Release
+if [[ "$(uname -s)" == Darwin || -n "${CS_OBJC_ROOT:-}" ]]; then
+    Build/test-bluetooth.sh "$PWD/Tests/bin/Release/net10.0/CommShare.Tests.dll"
+fi
 dotnet Tests/bin/Release/net10.0/CommShare.Tests.dll
 if [[ "${CS_LOCAL_PAIR_TEST:-0}" == 1 ]]; then
     dotnet Tests/bin/Release/net10.0/CommShare.Tests.dll Integration

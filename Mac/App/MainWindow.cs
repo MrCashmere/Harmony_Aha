@@ -76,6 +76,12 @@ internal sealed partial class MainWindow : Window
         model.Changed += Redraw;
         model.RatesChanged += Rates;
         ActualThemeVariantChanged += (_, _) => Redraw();
+        SizeChanged += (_, e) =>
+        {
+            if ((e.PreviousSize.Height < 645) != (e.NewSize.Height < 645) && page == Panel.Home &&
+                !model.Busy && !model.Searched && model.Saved == null)
+                Redraw();
+        };
         KeyDown += (_, e) =>
         {
             if (e.Key == Key.Escape && page != Panel.Home)
@@ -334,17 +340,25 @@ internal sealed partial class MainWindow : Window
             return;
         }
         content.Children.Add(Hero("连接你的华为手机", "在 Mac 上使用手机的移动数据，无需开启个人热点。"));
-        content.Children.Add(Card(Stack(14, Description("1", "打开手机上的通信共享", "在设置中搜索“通信共享”，同时打开蓝牙、WLAN 和移动数据。"),
-            Rule(), Description("2", "保持手机可被发现", "解锁手机，打开蓝牙设置页，并将手机放在 Mac 附近。"),
-            Rule(), Description("3", "确认配对", "在下方搜索并选择手机，确认请求后输入手机显示的六位配对码。"))));
-        content.Children.Add(Columns("*,Auto", Text("首次搜索时，请允许蓝牙访问。", 13, Muted), Primary("搜索附近手机", "search", model.Search)));
+        bool compact = ClientSize.Height < 645;
+        content.Children.Add(Card(Stack(compact ? 7 : 14, Description("1", "打开手机上的通信共享", "在设置中搜索“通信共享”，同时打开蓝牙、WLAN 和移动数据。"),
+            Rule(), Description("2", "选择手机", "解锁手机并打开蓝牙设置页。已在 Mac 上配对时，可从系统列表选择。"),
+            Rule(), Description("3", "确认配对", "在手机上确认请求，然后在 Mac 上输入手机显示的六位配对码。")), compact ? 13 : 19));
+        var discovery = Columns("*,Auto", Text("首次使用时请允许蓝牙访问。", 13, Muted),
+            Row(10, PairedButton(), Primary("搜索附近手机", "search", model.Search)));
+        discovery.Margin = new(0, 7, 0, 3);
+        actions.Child = discovery;
     }
+    private Button PairedButton() => Button("系统已配对设备", "system-paired", model.ListPaired);
     private void SearchPage()
     {
         var scanning = model.Running == Operation.Search;
-        content.Children.Add(Columns("*,Auto", Stack(4, Text(scanning ? "正在搜索附近的手机" : "选择要配对的手机", 20, Ink, true),
-            Text("请保持手机蓝牙设置页打开。设备名称相同时，请核对地址尾号。", 13, Muted)),
-            scanning ? Button("停止搜索", "stop-scan", model.Stop) : Button("重新搜索", "rescan", model.Search)));
+        bool paired = model.PairedOnly;
+        string title = scanning ? Words.Step(model.State.Phase) : paired ? "系统已配对设备" : "选择要配对的手机";
+        string hint = paired ? "仅显示 Mac 已配对的蓝牙设备。选择手机后还需要完成应用内配对。" : "请保持手机蓝牙设置页打开。设备名称相同时，请核对地址尾号。";
+        content.Children.Add(Columns("*,Auto", Stack(4, Text(title, 20, Ink, true), Text(hint, 13, Muted)),
+            scanning ? Button(paired ? "取消" : "停止搜索", "stop-scan", model.Stop) :
+            paired ? Button("刷新列表", "refresh-paired", model.ListPaired) : Button("重新搜索", "rescan", model.Search)));
         if (scanning)
             content.Children.Add(new ProgressBar { IsIndeterminate = true, Height = 3 });
         var list = Stack(6);
@@ -359,13 +373,17 @@ internal sealed partial class MainWindow : Window
         }
         if (list.Children.Count == 0)
         {
-            list.Children.Add(Stack(8, Text(scanning ? "正在等待设备回应…" : "没有找到附近的手机", 16, Ink, true),
-                Text(scanning ? "扫描可能需要几秒钟。" : "先确认 Mac 和手机都已打开蓝牙。也可以先在系统蓝牙设置中配对，再重新搜索。", 14, Muted)));
+            string empty = paired ? "没有已配对的设备" : "没有找到附近的手机";
+            string next = paired ? "请前往 Mac 的“系统设置 → 蓝牙”与手机配对，然后刷新列表。也可以直接搜索附近手机。" :
+                "请确认两台设备已打开蓝牙。如果已在系统中配对，可直接查看系统已配对设备。";
+            list.Children.Add(Stack(8, Text(scanning ? paired ? "正在读取设备列表…" : "正在等待设备回应…" : empty, 16, Ink, true),
+                Text(scanning ? "如有提示，请允许蓝牙访问。" : next, 14, Muted)));
         }
         content.Children.Add(Card(new ScrollViewer { Content = list, MaxHeight = 320, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled }, 12));
         if (!scanning)
-            ShowActions(Primary("开始配对", "pair", model.Pair, model.Selected != null));
-        else
+            ShowActions(paired ? Button("搜索附近手机", "search", model.Search) : PairedButton(),
+                Primary("开始配对", "pair", model.Pair, model.Selected != null));
+        else if (!paired)
             content.Children.Add(Text("可先选中手机，等待搜索结束或点“停止搜索”后开始配对。", 13, Muted));
     }
     private void WorkingPage()
@@ -482,6 +500,6 @@ internal sealed partial class MainWindow : Window
         else if (model.Saved != null)
             ShowActions(Flat("设置", "manage", () => Navigate(Panel.Preferences)), Primary("重新连接", "retry", ConfirmConnection));
         else
-            ShowActions(Flat("查看权限", "permissions", () => Navigate(Panel.Preferences)), Primary("重新搜索", "rescan", model.Search));
+            ShowActions(Flat("查看权限", "permissions", () => Navigate(Panel.Preferences)), PairedButton(), Primary("重新搜索", "rescan", model.Search));
     }
 }

@@ -17,15 +17,31 @@ internal sealed class OfflineClient : IMobileClient
     internal static readonly Phone Phone = new("02:22:88:99:AB:CD", "HUAWEI Mate 90 Pro Max", true);
     internal SavedPhone? Profile;
     internal int Shares, Restores;
+    internal int NearbySearches, PairedLists;
+    internal bool PairedEmpty, HoldSearch, FailSearch;
+    internal Action<Phone>? LateResult;
     internal bool Refuse, Idle, Drop, SuggestDns, ChangedDns;
     private TaskCompletionSource? check;
     public Task RecoverAsync(CancellationToken token) => Task.CompletedTask;
     public SavedPhone? Saved() => Profile;
-    public async Task<IReadOnlyList<Phone>> SearchAsync(Action<Phone> found, CancellationToken token)
+    public async Task<IReadOnlyList<Phone>> SearchAsync(DiscoveryMode mode, Action<Phone> found, CancellationToken token)
     {
+        if (mode == DiscoveryMode.SystemPaired)
+        {
+            PairedLists++;
+            return PairedEmpty ? [] : [Phone];
+        }
+        NearbySearches++;
+        if (FailSearch)
+            throw new ShareException(Fault.Discovery);
         var other = new Phone("02:00:11:22:33:44", "附近的设备");
         found(other);
         found(Phone);
+        if (HoldSearch)
+        {
+            LateResult = found;
+            await Task.Delay(Timeout.Infinite, token);
+        }
         await Task.Delay(75, token);
         return [other, Phone];
     }
@@ -99,6 +115,13 @@ internal static class Program
         b.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         await Task.Delay(40);
     }
+    private static void ExpectInWindow(string id)
+    {
+        var button = Find<Button>(id);
+        var origin = button.TranslatePoint(default, window) ?? throw new Exception("Missing button " + id);
+        Expect(origin.X >= 0 && origin.Y >= 0 && origin.X + button.Bounds.Width <= window.ClientSize.Width &&
+            origin.Y + button.Bounds.Height <= window.ClientSize.Height);
+    }
     private static async Task Until(Func<bool> condition)
     {
         long deadline = Environment.TickCount64 + 8000;
@@ -134,6 +157,38 @@ internal static class Program
         await Click("help");
         await Capture("02-help");
         await Click("home");
+        client.PairedEmpty = true;
+        await Click("system-paired");
+        await model.Current;
+        Expect(client.NearbySearches == 0 && client.PairedLists == 1 && model.PairedOnly && !model.Phones.Any());
+        Expect(!Find<Button>("pair").IsEnabled);
+        await Capture("14-paired-empty");
+        client.PairedEmpty = false;
+        await Click("refresh-paired");
+        await model.Current;
+        Expect(client.NearbySearches == 0 && client.PairedLists == 2 && model.Phones.Single() == OfflineClient.Phone);
+        await Click("device-0");
+        await Capture("15-paired-only");
+        client.HoldSearch = true;
+        await Click("search");
+        await Until(() => model.Phones.Count == 2);
+        Expect(model.Selected == null && !model.PairedOnly && client.NearbySearches == 1);
+        await Click("device-0");
+        await Click("stop-scan");
+        await model.Current;
+        Expect(!model.Busy && model.Selected == OfflineClient.Phone && Find<Button>("pair").IsEnabled);
+        client.HoldSearch = false;
+        client.FailSearch = true;
+        await Click("rescan");
+        await model.Current;
+        Expect(model.State.Fault == Fault.Discovery && !model.Phones.Any() && model.Selected == null);
+        await Capture("16-scan-error");
+        await Click("system-paired");
+        await model.Current;
+        client.LateResult!(new Phone("02:00:11:22:33:44", "旧搜索结果"));
+        await Task.Delay(50);
+        Expect(client.NearbySearches == 2 && client.PairedLists == 3 && model.Phones.Single() == OfflineClient.Phone);
+        client.FailSearch = false;
         await Click("search");
         await model.Current;
         await Click("device-0");
@@ -174,7 +229,8 @@ internal static class Program
         await Click("journal");
         await Capture("10-journal");
         string diagnostic = model.Diagnostics();
-        Expect(!diagnostic.Contains("012345") && !diagnostic.Contains("AB:CD") && !diagnostic.Contains("Mate") &&
+        Expect(diagnostic.Contains(PanelModel.ClientName) && diagnostic.Contains("ListingPaired") &&
+            !diagnostic.Contains("012345") && !diagnostic.Contains("AB:CD") && !diagnostic.Contains("Mate") &&
             !diagnostic.Contains("HUAWEI") && !diagnostic.Contains("02:22:88") && diagnostic.Contains("GroupRejected"));
         await Click("home");
         await Click("settings");
@@ -186,8 +242,15 @@ internal static class Program
         await Click("confirm-forget");
         await model.Current;
         Expect(model.Saved == null);
-        await Click("search");
+        window.Width = 575;
+        window.Height = 605;
+        Application.Current.RequestedThemeVariant = ThemeVariant.Dark;
+        await Capture("17-compact-home");
+        ExpectInWindow("system-paired");
+        ExpectInWindow("search");
+        await Click("system-paired");
         await model.Current;
+        Expect(model.PairedOnly && model.Phones.Single() == OfflineClient.Phone);
         await Click("device-0");
         await Click("pair");
         await Until(() => model.PinAllowed);

@@ -4,18 +4,30 @@
 
 ## 已完成的验证
 
-本轮在 Linux x86-64 上构建并测试，输出目标为 `osx-arm64`。还原仅使用空源和已缓存的锁定包。完整构建在独立网络命名空间内执行，仅有回环接口，无外网路由。
+1.0.1（构建 2）在 Linux x86-64 上构建并测试，输出目标为 `osx-arm64`。还原仅使用空源和已缓存的锁定包。完整构建在独立网络命名空间内执行，仅有回环接口，无外网路由。
 
 | 检查 | 结果 | 覆盖范围 |
 | --- | --- | --- |
 | Release 构建 | 4 个项目通过，0 警告、0 错误 | 核心、桌面、协议测试、界面测试 |
+| 原生蓝牙 | 8 / 8 | 真实 Objective-C ARC 代码，覆盖延迟销毁、取消、启动失败、迟到与重复回调、已配对列表、立即打开和关闭通道 |
+| 跨语言蓝牙 | 3 / 3 | C# 通过 P/Invoke 调用原生库，验证设备回调、取消与重试、数据帧回传及关闭 |
 | 核心 | 54 / 54 | 帧边界、MTU 分包、并发、取消、超时、手机确认、授权码清理、已配对设备认证、组协商、网络切换、恢复及诊断前置逻辑 |
 | 双端会话 | 1 / 1 | 两个本机 IPv4 地址上的 TCP 通信、加密通道、业务流、移动数据请求及撤销 |
 | 完全隔离的联调 | 3 / 3 | 正式连接入口、真实 UDP DNS 收发与系统解析、真实 TCP 和 TLS 域名及状态码检查 |
-| 界面 | 13 / 13 | Avalonia Headless 配合 Skia 渲染主窗口，驱动按钮和输入控件，覆盖浅色、深色、小窗口、配对、拒绝、停止、重试、DNS、诊断脱敏及忘记设备 |
+| 界面 | 17 / 17 | Avalonia Headless 配合 Skia 渲染主窗口，覆盖浅色、深色、最小窗口、已配对列表与刷新、搜索失败、取消重试、配对、拒绝、停止、DNS、诊断脱敏及忘记设备 |
 | 包结构与完整性 | 通过 | 单文件清单 195 项、5 个 ARM64 Mach-O、系统框架依赖、签名页哈希、权限、资源、ZIP 完整性和执行权限 |
 
-**重复性**　完整连接入口的隔离会话额外连续运行了 40 次。每次模拟手机都收到了移动数据停用指令和直连组释放指令，测试结束后恢复原网络状态并保留原配对记录。
+**重复性**　三项隔离测试额外连续运行了 40 轮。每轮模拟手机都收到了移动数据停用指令和直连组释放指令，测试结束后恢复原网络状态并保留原配对记录。
+
+### 1.0.0 蓝牙搜索闪退回归
+
+旧版报告中，主线程在 `-[IOBluetoothDeviceInquiry dealloc]` 调用 `objc_retain` 时出现 `EXC_BAD_ACCESS`。该类的 `delegate` 使用 `assign`。旧版在正常完成时先清空搜索对象引用，后续清理无法再解除委托。若系统随后才释放搜索对象，就可能访问已经销毁的会话。
+
+在 [原生测试](NativeTests/InquiryTests.m) 中，测试替身保留搜索对象直到应用完成回调，同时用弱引用观测委托是否仍存活。将旧版 `56387f5` 的 [Bluetooth.m](Native/Bluetooth.m) 按同样顺序运行，观测到 1 次销毁，委托未解除且已失效。测试不解引用失效指针，无法判断苹果框架中出错的具体字段。
+
+1.0.1 使用常驻、无会话状态的委托，按搜索对象区分迟到事件。完成、取消和失败都会先解除委托，再放弃搜索对象。正常完成无需再次调用 `stop`。测试共释放了 2,011 个搜索对象，其中 2,000 次交替执行完成和取消，失效委托为 0。即便模拟框架拒绝解除委托，委托也保持有效。原生单独测试启用了 AddressSanitizer 和 UndefinedBehaviorSanitizer。跨语言测试运行在独立的 .NET 进程中，不加载检测器。
+
+**真机复测**　首次连接页点“搜索附近手机”，等待整轮搜索结束。再点“重新搜索”，中途停止并再次搜索，选择手机进入配对。若手机已与 macOS 配对，也可直接点“系统已配对设备”，该入口只读取系统列表。已完成应用内配对的用户无需为复测删除记录。
 
 ### 哪些部分由测试替身提供
 
@@ -27,18 +39,22 @@
 
 ## 复现
 
-默认的 `bash Mac/Build/build.sh` 会跑核心与界面测试。核心和界面测试都不依赖手机。第一次访问软件源后，可用 `--offline` 禁止远端还原。可在 Release 编译后单独运行。
+默认的 `bash Mac/Build/build.sh` 会跑核心与界面测试。Mac 上还会自动运行原生及跨语言蓝牙测试。测试均不依赖手机。第一次访问软件源后，可用 `--offline` 禁止远端还原。可在 Release 编译后单独运行。
 
 ```bash
 dotnet Mac/Tests/bin/Release/net10.0/CommShare.Tests.dll
 dotnet Mac/UiTests/bin/Release/net10.0/CommShare.UiTests.dll Mac/out/screens
+CS_SANITIZE=1 bash Mac/Build/test-bluetooth.sh "$PWD/Mac/Tests/bin/Release/net10.0/CommShare.Tests.dll"
 python3 -I Mac/Build/verify.py Mac/out/CommShare.app
 ```
 
-在允许非特权用户创建独立网络命名空间且安装了 util-linux、iproute2 的 Linux 上，可运行 `bash Mac/Build/test-isolated.sh` 复现三项隔离测试。脚本只在新命名空间的回环接口配置临时地址，退出时一并释放。若要复现包含全部 71 项测试的断网构建，先在当前用户目录准备好锁定依赖、.NET 10 SDK、Zig 0.14.1 以及 apple-codesign 0.29.0 的 `rcodesign`。可通过 `ZIG` 和 `RCODESIGN` 指定可执行文件路径。
+在允许非特权用户创建独立网络命名空间且安装了 util-linux、iproute2 的 Linux 上，可运行 `bash Mac/Build/test-isolated.sh` 复现三项隔离测试。脚本只在新命名空间的回环接口配置临时地址，退出时一并释放。若要复现包含全部 86 项测试的断网构建，先准备好锁定依赖、.NET 10 SDK、Zig 0.14.1 以及 apple-codesign 0.29.0 的 `rcodesign`。可通过 `ZIG` 和 `RCODESIGN` 指定可执行文件路径。
+
+Linux 上的蓝牙测试额外使用 Clang 19 和 [libobjc2 v2.3](https://github.com/gnustep/libobjc2/tree/v2.3)。将 `CS_OBJC_ROOT` 指向包含 `include/objc` 与 `lib/libobjc.so` 的安装目录，必要时设置 `CLANG`。未设置该目录的 Linux 构建会跳过 11 个原生及跨语言测试。Apple 平台使用系统 Objective-C 运行时和 Foundation。两种平台都将 [Bluetooth.m](Native/Bluetooth.m) 原样编译到单独的测试目标中，使用测试专用的蓝牙接口和可手动推进的队列。
 
 ```bash
 export CS_LOCAL_PAIR_TEST=1 CS_ISOLATED_TEST=1
+export CS_SANITIZE=1 CS_OBJC_ROOT="${CS_OBJC_ROOT:?请先指定 libobjc2 安装目录}"
 unshare --user --map-root-user --net /bin/sh -ec '
   ip link set dev lo up
   ip address add 192.168.49.2/24 dev lo
@@ -74,4 +90,4 @@ unshare --user --map-root-user --net /bin/sh -ec '
 - [PhoneGroup.cs](Core/Session/PhoneGroup.cs) 参考上游 [PeerGoProbe](../src/Engine/PeerGoProbe.cs) 的组角色与字段。收到已认证的手机邀请后，核对双方地址、网络名称、BSSID、端口和频段，再进入系统关联。
 - [Native](Native) 对接 [IOBluetooth](https://developer.apple.com/documentation/iobluetooth)、[CoreWLAN](https://developer.apple.com/documentation/corewlan)、[Core Location](https://developer.apple.com/documentation/corelocation)、[Keychain Services](https://developer.apple.com/documentation/security/keychain-services) 和 [SMAppService](https://developer.apple.com/documentation/servicemanagement/smappservice)。
 - [Station.cs](Core/Network/Station.cs) 区分协商的控制地址与实际数据源地址，网络变更按会话记录并逆序撤销。[InternetCheck.cs](Core/Network/InternetCheck.cs) 对未绑定出口的连接检查系统选择的源地址、DNS、证书和 HTTP 响应。
-- [App](App) 为中文桌面和菜单栏。[Tests](Tests) 与 [UiTests](UiTests) 包含所有离线测试替身，发行包不含模拟手机或模拟联网模式。
+- [App](App) 为中文桌面和菜单栏。[Tests](Tests)、[NativeTests](NativeTests) 与 [UiTests](UiTests) 包含离线测试替身，发行包不含模拟手机或模拟联网模式。

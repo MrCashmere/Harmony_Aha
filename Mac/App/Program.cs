@@ -34,7 +34,7 @@ internal static class Program
             if (!MacStation.BridgeAvailable())
                 return 3;
             foreach (string export in new[]{"permission","login","secret_read","secret_save","secret_delete",
-                "bt_start","bt_stop","bt_write","wifi_info","wifi_join","wifi_leave"})
+                "bt_start","bt_paired","bt_stop","bt_write","wifi_info","wifi_join","wifi_leave"})
                 _ = NativeLibrary.GetExport(Bridge.Value, "cs_" + export);
             var windowing = NativeLibrary.Load(AvaloniaLibrary);
             _ = NativeLibrary.GetExport(windowing, "CreateAvaloniaNative");

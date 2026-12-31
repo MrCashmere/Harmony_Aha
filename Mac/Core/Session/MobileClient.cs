@@ -93,7 +93,7 @@ internal interface IMobileClient
 {
     Task RecoverAsync(CancellationToken token);
     SavedPhone? Saved();
-    Task<IReadOnlyList<Phone>> SearchAsync(Action<Phone> found, CancellationToken token);
+    Task<IReadOnlyList<Phone>> SearchAsync(DiscoveryMode mode, Action<Phone> found, CancellationToken token);
     Task PairAsync(Phone device, IFeedback ui, CancellationToken token);
     Task ConnectAsync(bool automatic, IFeedback ui, CancellationToken token);
     Task<bool> OfflineAsync(CancellationToken token);
@@ -123,7 +123,7 @@ internal sealed class MobileClient(Registry registry, IRadio radio, ITrustProtoc
         });
     }
     public void Forget() => registry.Forget();
-    public Task<IReadOnlyList<Phone>> SearchAsync(Action<Phone> found, CancellationToken token) => radio.DiscoverAsync(found, token);
+    public Task<IReadOnlyList<Phone>> SearchAsync(DiscoveryMode mode, Action<Phone> found, CancellationToken token) => radio.DiscoverAsync(mode, found, token);
     public void Recheck(bool phoneDns = false) => Volatile.Read(ref live)?.Recheck(phoneDns);
     public async Task PairAsync(Phone device, IFeedback ui, CancellationToken token)
     {

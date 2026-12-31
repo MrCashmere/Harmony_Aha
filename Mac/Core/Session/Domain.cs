@@ -9,7 +9,7 @@ namespace CommShare.Mac;
 
 internal enum Phase
 {
-    Loading, Ready, Searching, OpeningRadio, ConfirmPhone, EnterPin, PairProof, VerifyPairing,
+    Loading, Ready, Searching, ListingPaired, OpeningRadio, ConfirmPhone, EnterPin, PairProof, VerifyPairing,
     Preflight, Authenticate, QueryGroup, AskGroup, Joining, Addressing, LinkAuthentication,
     OpenChannel, RequestMobile, AuthorizeRoute, ConfigureRoute, VerifyInternet,
     Online, LinkOnly, Restoring, Stopped, Failed
@@ -162,9 +162,10 @@ internal sealed class Registry(ISecretStore secrets)
     }
 }
 
+internal enum DiscoveryMode { Nearby, SystemPaired }
 internal interface IRadio
 {
-    Task<IReadOnlyList<Phone>> DiscoverAsync(Action<Phone> found, CancellationToken token);
+    Task<IReadOnlyList<Phone>> DiscoverAsync(DiscoveryMode mode, Action<Phone> found, CancellationToken token);
     Task<IRfcommTransport> ConnectAsync(Phone phone, CancellationToken token);
 }
 internal static class WifiFacts

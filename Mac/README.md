@@ -4,16 +4,18 @@
 
 在 Apple Silicon Mac 上，通过已配对的华为手机使用移动数据。此版本面向 **macOS 15 及以上、Mate 90 Pro Max、HarmonyOS 7**。应用自带 .NET 运行时，无需安装驱动或在手机端安装软件。
 
-**验证范围**　已在 Linux 上交叉编译 ARM64 应用并完成离线测试。尚未在 macOS 运行，也未连接目标手机。成功使用取决于手机接受独立配对、创建临时直连组、允许普通 Wi-Fi 客户端加入并授权移动数据。
+**1.0.1（构建 2）**　修复蓝牙搜索结束时回调对象过早释放的问题。新增“系统已配对设备”，可以跳过主动搜索。升级时先从菜单栏退出旧版，再替换应用。可在“诊断”页确认版本，无需清除配对记录。
+
+**验证范围**　1.0.0 有来自 macOS 的搜索崩溃报告。1.0.1 已在 Linux 上交叉编译并完成离线回归，仍需在 Mac 和目标手机上验证。成功使用取决于手机接受独立配对、创建临时直连组、允许普通 Wi-Fi 客户端加入并授权移动数据。
 
 <img src="Images/home.png" width="540" alt="CommShare for Mac 首次连接界面，来自离线界面测试">
 
 ## 安装与连接
 
-1. 解压 `CommShare-Mac-arm64.zip`，将整个 `CommShare.app` 拖入“应用程序”。下载仓库的源码 ZIP 只包含源码，需要按下方步骤构建。
+1. 解压 `CommShare-Mac-1.0.1-arm64.zip`，将整个 `CommShare.app` 拖入“应用程序”。下载仓库的源码 ZIP 只包含源码，需要按下方步骤构建。
 2. 这份测试包使用本地临时签名，未经 Apple 公证。若 macOS 阻止打开，请先核对来源与校验值。确认可信后可在“系统设置 → 隐私与安全性”中选择“仍要打开”。[Apple 的相关说明](https://support.apple.com/zh-cn/102445)
 3. 手机开启蓝牙、WLAN、移动数据和“通信共享”，关闭个人热点。解锁并打开手机的蓝牙设置页。Mac 开启蓝牙和 Wi-Fi。
-4. 点“搜索附近手机”，选中手机后点“开始配对”。核对两端提示，在 Mac 中输入手机显示的六位应用配对码。应用重新连接验证身份后才会保存配对。
+4. 点“搜索附近手机”。若手机已在 Mac 的“系统设置 → 蓝牙”中配对，可直接点“系统已配对设备”。选中手机后点“开始配对”，核对两端提示，在 Mac 中输入手机显示的六位应用配对码。应用重新连接验证身份后才会保存配对。
 5. 点“开始共享 → 连接手机”。Mac 会暂时离开原 Wi-Fi。允许必要的系统权限，等面板显示“正在使用手机网络”后打开新网页验证。
 6. 点“停止共享”检查原 Wi-Fi 是否恢复。关闭窗口会保留菜单栏图标，退出应用会结束会话。配对后，可在设置中开启“无网时自动连接”和“登录后自动打开”。
 
@@ -55,13 +57,13 @@ bash Mac/Build/build.sh
 bash Mac/Build/build.sh --offline
 ```
 
-脚本依次执行锁定还原、Release 编译、核心测试、界面测试、ARM64 自包含发布、原生库编译、临时签名和完整性校验。Mac 上用系统 SDK、Clang 和 codesign，附加运行不访问蓝牙或钥匙串的本机自检。产物位于 `Mac/out/`，包含应用、ZIP、SHA-256 文件和界面测试截图。
+脚本依次执行锁定还原、Release 编译、测试、ARM64 自包含发布、原生库编译、临时签名和完整性校验。Mac 上用系统 SDK、Clang 和 codesign，自动执行蓝牙生命周期测试、跨语言回调测试和不访问蓝牙或钥匙串的本机自检。产物位于 `Mac/out/`，包含应用、ZIP、SHA-256 文件和界面测试截图。
 
 可在 Mac 上单独核验安装包。以下命令以下载文件夹中同时有 ZIP 和对应校验文件为例。
 
 ```bash
 cd ~/Downloads
-shasum -a 256 -c CommShare-Mac-arm64.zip.sha256
+shasum -a 256 -c CommShare-Mac-1.0.1-arm64.zip.sha256
 codesign --verify --deep --strict --verbose=2 /Applications/CommShare.app
 /Applications/CommShare.app/Contents/MacOS/CommShareMac --self-check
 ```

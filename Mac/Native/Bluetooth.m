@@ -6,10 +6,16 @@ typedef void (*CSReport)(int64_t owner,int kind,int status,const void *bytes,int
 enum { Device=1, InquiryDone=2, Connected=3, Payload=4, WriteDone=5, Ended=6 };
 @class CSRadio;
 static CSRadio *current;
+// IOBluetoothDeviceInquiry.delegate is assign. The system may keep the
+// inquiry (or a callback to its delegate) alive past the last search result.
+// This stateless receiver lives for the process, never retaining a session.
+@interface CSInquiryEvents : NSObject<IOBluetoothDeviceInquiryDelegate>
+@end
+static CSInquiryEvents *inquiryEvents;
 // performSDPQuery:uuids: has no cancellation handle. Keep its target valid
 // through a late completion even if the user already cancelled or retried.
 static NSMutableSet *outstandingQueries;
-@interface CSRadio : NSObject<IOBluetoothDeviceInquiryDelegate,IOBluetoothDeviceAsyncCallbacks,IOBluetoothRFCOMMChannelDelegate> {
+@interface CSRadio : NSObject<IOBluetoothDeviceAsyncCallbacks,IOBluetoothRFCOMMChannelDelegate> {
     IOBluetoothDeviceInquiry *inquiry;
     IOBluetoothDevice *peer;
     IOBluetoothSDPUUID *service;
@@ -20,44 +26,72 @@ static NSMutableSet *outstandingQueries;
 }
 @property(nonatomic) int64_t owner;
 @property(nonatomic) CSReport report;
-- (void)begin:(NSString *)address service:(NSData *)uuid;
+- (void)begin:(NSString *)address service:(NSData *)uuid pairedOnly:(BOOL)pairedOnly;
+- (void)discovered:(IOBluetoothDevice *)device from:(IOBluetoothDeviceInquiry *)sender;
+- (void)finished:(IOBluetoothDeviceInquiry *)sender status:(int)status;
 - (void)stop:(int)reason;
 - (void)send:(NSData *)packet;
 @end
 
+@implementation CSInquiryEvents
+// Leave the framework's callback before tearing down its inquiry. Capturing
+// the sender also makes its identity unique until this event is consumed.
+- (void)deviceInquiryDeviceFound:(IOBluetoothDeviceInquiry *)sender device:(IOBluetoothDevice *)device {
+    dispatch_async(dispatch_get_main_queue(),^{ [current discovered:device from:sender]; });
+}
+- (void)deviceInquiryDeviceNameUpdated:(IOBluetoothDeviceInquiry *)sender device:(IOBluetoothDevice *)device devicesRemaining:(uint32_t)left {
+    [self deviceInquiryDeviceFound:sender device:device];
+}
+- (void)deviceInquiryComplete:(IOBluetoothDeviceInquiry *)sender error:(IOReturn)error aborted:(BOOL)aborted {
+    if (!sender) return;
+    dispatch_async(dispatch_get_main_queue(),^{ [current finished:sender status:(error || aborted)?2:0]; });
+}
+@end
+
 @implementation CSRadio
+- (void)retireInquiry:(BOOL)cancel {
+    IOBluetoothDeviceInquiry *previous=inquiry;
+    if (!previous) return;
+    // Detach on success too. In particular, never drop our last reference
+    // and leave an assign delegate installed for a delayed -dealloc.
+    @try { [previous setDelegate:nil]; } @catch(id e) {}
+    inquiry=nil;
+    if (cancel) {
+        @try { [previous stop]; } @catch(id e) {}
+    }
+}
 - (void)stop:(int)reason {
     if (self!=current) return;
     CSRadio *keepAlive __attribute__((objc_precise_lifetime))=self;
     current=nil;
-    @try {
-        if (inquiry) {
-            [inquiry setDelegate:nil];
-            [inquiry stop];
-            inquiry=nil;
-        }
-        if (stream) {
-            [stream setDelegate:nil];
-            [stream closeChannel];
-            stream=nil;
-        }
-        transmitting=nil;
-        peer=nil;
-    } @catch(id e) {}
+    [self retireInquiry:YES];
+    if (stream) {
+        @try { [stream setDelegate:nil]; } @catch(id e) {}
+        @try { [stream closeChannel]; } @catch(id e) {}
+        stream=nil;
+    }
+    transmitting=nil;
+    peer=nil;
     if (reason) keepAlive.report(keepAlive.owner,Ended,reason,NULL,0,NULL);
 }
 - (void)found:(IOBluetoothDevice *)d {
-    if (self!=current || !d.addressString) return;
-    _report(_owner,Device,[d isPaired],d.addressString.UTF8String,0,d.name.UTF8String);
+    if (self!=current) return;
+    // The callback borrows UTF8String storage until the managed copy returns.
+    NSString *address __attribute__((objc_precise_lifetime))=d.addressString;
+    if (!address) return;
+    NSString *name __attribute__((objc_precise_lifetime))=d.name;
+    _report(_owner,Device,[d isPaired],address.UTF8String,0,name.UTF8String);
 }
-- (void)begin:(NSString *)address service:(NSData *)uuid {
+- (void)begin:(NSString *)address service:(NSData *)uuid pairedOnly:(BOOL)pairedOnly {
     @try {
         // CoreBluetooth power and authorization were checked on the main
         // queue. Modern Macs need not expose a legacy host controller.
         if (!address) {
             NSArray *list=[IOBluetoothDevice pairedDevices];
             for (NSUInteger i=0;i<list.count;i++) [self found:[list objectAtIndex:i]];
-            inquiry=[IOBluetoothDeviceInquiry inquiryWithDelegate:self];
+            if (pairedOnly) { [self finished:nil status:0]; return; }
+            if (!inquiryEvents) inquiryEvents=[CSInquiryEvents new];
+            inquiry=[IOBluetoothDeviceInquiry inquiryWithDelegate:inquiryEvents];
             [inquiry setInquiryLength:8];
             [inquiry setUpdateNewDeviceNames:YES];
             if (!inquiry || [inquiry start]!=0) [self stop:2];
@@ -78,17 +112,16 @@ static NSMutableSet *outstandingQueries;
         [self stop:8];
     }
 }
-- (void)deviceInquiryDeviceFound:(IOBluetoothDeviceInquiry *)sender device:(IOBluetoothDevice *)device {
-    @try { if (sender==inquiry) [self found:device]; } @catch(id e) {}
+- (void)discovered:(IOBluetoothDevice *)device from:(IOBluetoothDeviceInquiry *)sender {
+    @try { if (sender && sender==inquiry) [self found:device]; } @catch(id e) {}
 }
-- (void)deviceInquiryDeviceNameUpdated:(IOBluetoothDeviceInquiry *)sender device:(IOBluetoothDevice *)device devicesRemaining:(uint32_t)left {
-    @try { if (sender==inquiry) [self found:device]; } @catch(id e) {}
-}
-- (void)deviceInquiryComplete:(IOBluetoothDeviceInquiry *)sender error:(IOReturn)error aborted:(BOOL)aborted {
+- (void)finished:(IOBluetoothDeviceInquiry *)sender status:(int)status {
     if (self!=current || sender!=inquiry) return;
-    inquiry=nil;
-    _report(_owner,InquiryDone,(error || aborted)?2:0,NULL,0,NULL);
+    CSReport callback=_report;
+    int64_t owner=_owner;
+    [self retireInquiry:NO];
     [self stop:0];
+    callback(owner,InquiryDone,status,NULL,0,NULL);
 }
 // IOBluetoothDeviceAsyncCallbacks requires all three notifications. A
 // remote-name response never establishes an authenticated connection.
@@ -120,7 +153,7 @@ static NSMutableSet *outstandingQueries;
         if (status || !channel || ![channel isOpen] || ![channel getMTU]) { [self stop:5]; return; }
         opened=YES;
         stream=channel;
-        NSString *local=[[IOBluetoothHostController defaultController] addressAsString];
+        NSString *local __attribute__((objc_precise_lifetime))=[[IOBluetoothHostController defaultController] addressAsString];
         _report(_owner,Connected,(int)[channel getMTU],NULL,0,local.UTF8String);
     } @catch(id e) { [self stop:8]; }
 }
@@ -131,6 +164,7 @@ static NSMutableSet *outstandingQueries;
 }
 - (void)rfcommChannelClosed:(IOBluetoothRFCOMMChannel *)channel {
     if (self==current && channel==stream) {
+        @try { [channel setDelegate:nil]; } @catch(id e) {}
         stream=nil;
         [self stop:6];
     }
@@ -158,7 +192,7 @@ static NSMutableSet *outstandingQueries;
 }
 @end
 
-CS_API void cs_bt_start(int64_t owner,const char *address,const uint8_t *service,CSReport report) {
+static void CSStart(int64_t owner,const char *address,const uint8_t *service,CSReport report,BOOL pairedOnly) {
     @autoreleasepool {
         NSString *label=address ? @(address) : nil;
         NSData *uuid=service ? [NSData dataWithBytes:service length:16] : nil;
@@ -167,9 +201,15 @@ CS_API void cs_bt_start(int64_t owner,const char *address,const uint8_t *service
             current=[CSRadio new];
             current.report=report;
             current.owner=owner;
-            [current begin:label service:uuid];
+            [current begin:label service:uuid pairedOnly:pairedOnly];
         });
     }
+}
+CS_API void cs_bt_start(int64_t owner,const char *address,const uint8_t *service,CSReport report) {
+    CSStart(owner,address,service,report,NO);
+}
+CS_API void cs_bt_paired(int64_t owner,CSReport report) {
+    CSStart(owner,NULL,NULL,report,YES);
 }
 CS_API void cs_bt_write(int64_t owner,const uint8_t *data,int length) {
     if (!data || length<=0 || length>65535) return;

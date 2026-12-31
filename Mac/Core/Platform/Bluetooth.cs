@@ -12,6 +12,7 @@ internal sealed class Bluetooth : IRadio
     [DllImport(Darwin.Lib)]
     private static extern void cs_bt_start(long owner,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string? address, byte[]? service, Report report);
+    [DllImport(Darwin.Lib)] private static extern void cs_bt_paired(long owner, Report report);
     [DllImport(Darwin.Lib)] private static extern void cs_bt_stop(long owner);
     [DllImport(Darwin.Lib)] private static extern void cs_bt_write(long owner, byte[] data, int length);
     private static readonly ConcurrentDictionary<long, Operation> Active = new();
@@ -36,12 +37,15 @@ internal sealed class Bluetooth : IRadio
         private RadioStream? stream;
         private TaskCompletionSource? write;
         private int ended;
-        internal async Task Start(string? address, CancellationToken token)
+        internal async Task Start(string? address, CancellationToken token, DiscoveryMode mode = DiscoveryMode.Nearby)
         {
             token.ThrowIfCancellationRequested();
             if (!Active.TryAdd(id, this))
                 throw new ShareException(Fault.RadioBusy);
-            cs_bt_start(id, address?.Replace(':', '-'), address is null ? null : SoftBusFrames.ServiceId.ToByteArray(bigEndian: true), Callback);
+            if (address is null && mode == DiscoveryMode.SystemPaired)
+                cs_bt_paired(id, Callback);
+            else
+                cs_bt_start(id, address?.Replace(':', '-'), address is null ? null : SoftBusFrames.ServiceId.ToByteArray(bigEndian: true), Callback);
             try
             {
                 await ready.Task.WaitAsync(TimeSpan.FromSeconds(address is null ? 23 : 22), token);
@@ -141,11 +145,11 @@ internal sealed class Bluetooth : IRadio
                 cs_bt_stop(id);
         }
     }
-    public async Task<IReadOnlyList<Phone>> DiscoverAsync(Action<Phone> found, CancellationToken token)
+    public async Task<IReadOnlyList<Phone>> DiscoverAsync(DiscoveryMode mode, Action<Phone> found, CancellationToken token)
     {
         await Darwin.AuthorizeAsync(true, token);
         using var op = new Operation(found);
-        await op.Start(null, token);
+        await op.Start(null, token, mode);
         return op.Results;
     }
     public async Task<IRfcommTransport> ConnectAsync(Phone phone, CancellationToken token)

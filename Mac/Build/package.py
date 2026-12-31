@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Assemble, sign, inspect and archive an arm64 CommShare bundle."""
-import hashlib, os, shutil, struct, subprocess, sys, zipfile
+import hashlib, os, plistlib, shutil, struct, subprocess, sys, zipfile
 from pathlib import Path
 
 build = Path(__file__).resolve().parent
@@ -62,7 +62,8 @@ else:
     # and resources explicitly on both hosts. Darwin also checks with codesign.
 
 run(sys.executable,'-I',build/'verify.py',app)
-archive=out/'CommShare-Mac-arm64.zip'
+version=plistlib.loads((signed/'Info.plist').read_bytes())['CFBundleShortVersionString']
+archive=out/f'CommShare-Mac-{version}-arm64.zip'
 with zipfile.ZipFile(archive,'w',zipfile.ZIP_DEFLATED,compresslevel=7) as zipout:
     zipout.write(res/'Guide.txt','CommShare 使用指南.txt')
     for path in [app,*sorted(app.rglob('*'))]:

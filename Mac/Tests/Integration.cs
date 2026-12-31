@@ -21,7 +21,7 @@ internal static class Integration
     private sealed class LocalRadio(TestRadio radio) : IRadio
     {
         internal int Opens;
-        public Task<IReadOnlyList<Phone>> DiscoverAsync(Action<Phone> found, CancellationToken token)
+        public Task<IReadOnlyList<Phone>> DiscoverAsync(DiscoveryMode mode, Action<Phone> found, CancellationToken token)
             => throw new InvalidOperationException("An existing pairing should not require discovery.");
         public Task<IRfcommTransport> ConnectAsync(Phone phone, CancellationToken token)
         {

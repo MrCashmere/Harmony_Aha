@@ -107,7 +107,7 @@ internal sealed partial class MainWindow
         content.Children.Add(Text("使用帮助", 21, Ink, true));
         content.Children.Add(Card(Stack(13,
             Description("1", "准备手机", "在手机设置中启用通信共享、WLAN、蓝牙及移动数据。关闭个人热点和占用直连的投屏任务。"),
-            Description("2", "确认配对", "解锁手机并打开蓝牙设置页。在 Mac 上选中手机，按提示配对。系统蓝牙配对与应用内确认是两个步骤。"),
+            Description("2", "确认配对", "在 Mac 上搜索手机，或点“系统已配对设备”跳过搜索。选中手机后，仍需在手机确认并输入六位应用配对码。"),
             Description("3", "开始共享", "首次使用时允许蓝牙、定位、本地网络和入站连接。连接手机后，Mac 会暂时离开原 Wi‑Fi。"),
             Description("4", "停止与恢复", "从主窗口或菜单栏停止共享。程序会尝试恢复之前的网络，并保留你手动切换的新网络。"))));
         content.Children.Add(Card(Stack(6, Text("支持范围", 15, Ink, true),
@@ -133,7 +133,7 @@ internal sealed partial class MainWindow
             log.Children.Add(Text("还没有操作记录。", 14, Muted));
         content.Children.Add(Card(new ScrollViewer { Content = log, MaxHeight = 320, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled }));
         content.Children.Add(Text("导出的 JSON 包含系统版本、连接阶段和错误编号。设备名称、地址、网络名称、配对码和密钥不会写入。", 13, Muted));
-        content.Children.Add(Text("CommShare Mac 1.0.0  ·  Apple Silicon", 12, Muted));
+        content.Children.Add(Text(PanelModel.ClientName + "  ·  Apple Silicon", 12, Muted));
     }
     private async Task ExportAsync()
     {

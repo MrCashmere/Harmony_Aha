@@ -32,7 +32,9 @@ def managed(b):
     assert (major,minor)==(6,0) and 20<n<1024
     _,i=text(b,p+12)
     deps,dl,conf,cl,flags=unpack('<qqqqq',b,i); i+=40
-    target=json.loads(b[deps:deps+dl])['runtimeTarget']['name']
+    metadata=json.loads(b[deps:deps+dl])
+    assert 'CommShareMac/'+info['CFBundleShortVersionString'] in metadata['libraries']
+    target=metadata['runtimeTarget']['name']
     opts=json.loads(b[conf:conf+cl])['runtimeOptions']
     assert target.endswith('/osx-arm64') and 'framework' not in opts and 'frameworks' not in opts
     files=set()
@@ -113,7 +115,7 @@ def macho(path):
     if path.name=='libCommShareNative.dylib':
         assert set(['IOBluetooth','CoreWLAN','CoreLocation','CoreBluetooth','Security','Foundation','ServiceManagement']).issubset(deps)
         for entry in ('bridge_size','permission','login','secret_read','secret_save','secret_delete',
-                      'bt_start','bt_stop','bt_write','wifi_info','wifi_join','wifi_leave'):
+                      'bt_start','bt_paired','bt_stop','bt_write','wifi_info','wifi_join','wifi_leave'):
             assert ('_cs_'+entry+'\0').encode() in b,entry
     cdhash=signature(b,*sig,primary)
     print('arm64',path.name,cdhash.hex(),len(deps),'system imports')
