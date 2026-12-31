@@ -141,10 +141,11 @@ internal static class TemporaryChangeTests
                 var wifi = new TestStation();
                 var change = new Change(Adjustment.Address, "en0", Client, Sample.OwnerIp, []);
                 string? marker = null, trace = null;
+                var approve = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 async Task<CommandResult> Launch(string dir, string shell, CancellationToken token)
                 {
                     marker = dir;
-                    await Task.Delay(80, token);
+                    await approve.Task.WaitAsync(token);
                     var result = await MacTool.RunAsync("/bin/sh", ["-s"], token,
                         Sandbox(dir, shell, mode == "existing-race" ? mode : "interactive"), 5);
                     trace = result.Output;
@@ -152,9 +153,13 @@ internal static class TemporaryChangeTests
                 }
                 var pending = TemporaryChange.BeginAsync(wifi, "en0", mode == "fixed" ? change : null,
                     TempRoot, Launch, default);
-                That(!pending.IsCompleted && marker != null && Directory.Exists(Path.Combine(marker, "pending")));
+                // Inspect the pending state before granting permission. The
+                // test runner may be descheduled for longer than a short delay.
+                bool waiting = !pending.IsCompleted && marker != null && Directory.Exists(Path.Combine(marker, "pending"));
+                approve.SetResult();
                 await using (var lease = await pending)
                 {
+                    That(waiting);
                     await Task.Delay(140);
                     That(lease.Alive && trace == null && Directory.Exists(Path.Combine(marker!, "starting")));
                     foreach (var other in new[] { change with { Name = "en1" }, change with { Kind = Adjustment.Gateway },

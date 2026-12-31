@@ -93,7 +93,7 @@ internal interface IMobileClient
     SavedPhone? Saved();
     Task<IReadOnlyList<Phone>> SearchAsync(DiscoveryMode mode, Action<Phone> found, CancellationToken token);
     Task PairAsync(Phone device, IFeedback ui, CancellationToken token);
-    Task ConnectAsync(bool automatic, IFeedback ui, CancellationToken token, bool authorizeAhead = false);
+    Task ConnectAsync(bool automatic, IFeedback ui, CancellationToken token, bool authorizeAhead = false, bool bluetoothStart = false);
     Task<bool> OfflineAsync(CancellationToken token);
     void SetAutomatic(bool enabled);
     void Forget();
@@ -160,11 +160,11 @@ internal sealed class MobileClient(Registry registry, IRadio radio, ITrustProtoc
         }
         catch (Exception e) when (e is not OperationCanceledException) { return false; }
     }
-    public async Task ConnectAsync(bool automatic, IFeedback ui, CancellationToken token, bool authorizeAhead = false)
+    public async Task ConnectAsync(bool automatic, IFeedback ui, CancellationToken token, bool authorizeAhead = false, bool bluetoothStart = false)
     {
         using var profile = registry.ReadProfile() ?? throw new ShareException(Fault.BadProfile);
         ui.Report(new(Phase.Preflight));
-        if (automatic && (!profile.Automatic || authorizeAhead))
+        if (automatic && (!profile.Automatic || authorizeAhead || bluetoothStart))
             throw new ShareException(Fault.AutomaticSuspended);
         if (automatic)
             await RequireIdle(token);
@@ -200,7 +200,7 @@ internal sealed class MobileClient(Registry registry, IRadio radio, ITrustProtoc
                     try
                     {
                         await stations.UseAsync(station, offer, automatic, ui, (link, active) =>
-                            new LinkSession(uid, cell, ui, group).RunAsync(profile, context, inbox, link, active), life, early);
+                            new LinkSession(uid, cell, ui, group, bluetoothStart).RunAsync(profile, context, inbox, link, active), life, early);
                     }
                     catch (ShareException error) when (error.Fault == Fault.Restore) { cleanup = error; throw; }
                 }, ct);

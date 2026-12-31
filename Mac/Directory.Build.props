@@ -9,7 +9,7 @@
     <Deterministic>true</Deterministic>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <AvaloniaVersion>11.3.24</AvaloniaVersion>
-    <Version>1.0.8</Version>
+    <Version>1.0.9</Version>
     <AvaloniaTelemetryEnabled>false</AvaloniaTelemetryEnabled>
   </PropertyGroup>
 </Project>

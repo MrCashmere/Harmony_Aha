@@ -9,23 +9,26 @@ internal sealed class CallbackPhone(SyntheticPeer paired, TestRadio radio, strin
     private readonly Channel<AuthenticationFrame> replies = Channel.CreateUnbounded<AuthenticationFrame>();
     internal BluetoothSignal? Proxy => proxy;
     internal BluetoothSignal? Data => data;
+    internal BluetoothInitial? Initial { get; } = mode.StartsWith("open-br-", StringComparison.Ordinal)
+        ? new BluetoothInitial(paired, radio, mode) : null;
     internal bool RetryOpen => mode == "br-retry";
     internal bool CrossedBluetooth => mode is "br-early-data" or "br-both-early" or "br-both-decline";
-    internal bool Decline => mode is "decline" or "crossed-decline" or "br-both-decline";
+    internal bool Decline => mode is "decline" or "crossed-decline" or "br-both-decline" or "open-br-decline";
     internal bool ExpireUser => mode == "expire-user";
     internal bool CrossedInitial => mode == "crossed-initial";
     internal bool CrossedUser => mode is "crossed-user" or "crossed-br" or "crossed-decline" || ExpireUser;
     internal bool LateRefusal => mode is "late-refusal" or "late-br-refusal";
     internal bool UserFirst => mode == "user-first" || Silence?.Step == ChannelStep.Configuration;
-    internal bool Hotspot => mode == "hotspot";
-    internal bool CancelCallback => mode == "cancel-callback";
+    internal bool Hotspot => mode is "hotspot" or "open-br-status";
+    internal bool CancelCallback => mode is "cancel-callback" or "open-br-cancel";
     internal bool InvalidConfig => mode == "bad-config";
     internal readonly record struct Expiry(ChannelStep Step, Fault Fault, int Seconds);
     internal Expiry? Silence => mode switch
     {
         "no-endpoint" => new(ChannelStep.Endpoint, Fault.ChannelOpenTimeout, 10),
         "no-initial" => new(ChannelStep.InitialReply, Fault.ChannelOpenTimeout, 60),
-        "no-return-close" or "silent-close" or "other-close" => new(ChannelStep.Signal, Fault.SignalTimeout, 25),
+        "open-br-no-reply" => new(ChannelStep.InitialReply, Fault.ChannelOpenTimeout, 10),
+        "no-return-close" or "silent-close" or "other-close" or "open-br-silent" => new(ChannelStep.Signal, Fault.SignalTimeout, 25),
         "no-return" => new(ChannelStep.Signal, Fault.SignalTimeout, 30),
         "no-modem" => new(ChannelStep.Modem, Fault.MobileTimeout, 60),
         "no-service" => new(ChannelStep.Availability, Fault.MobileUnavailable, 60),
@@ -35,7 +38,8 @@ internal sealed class CallbackPhone(SyntheticPeer paired, TestRadio radio, strin
         _ => null
     };
     internal bool PartialInitial => mode == "partial-initial";
-    internal bool Rejected => Force || Hotspot || LateRefusal || Decline || InvalidConfig || PartialInitial || Silence != null;
+    internal bool Rejected => Force || Hotspot || LateRefusal || Decline || InvalidConfig || PartialInitial ||
+        Silence != null || mode is "open-br-refuse" or "open-br-wrong" or "open-br-crossed-wrong" or "open-br-changed";
     internal bool Force => mode is "force" or "force-wifi";
     internal bool TwoUses => mode == "two-uses";
     internal bool Early => mode == "immediate";
@@ -88,7 +92,7 @@ internal sealed class CallbackPhone(SyntheticPeer paired, TestRadio radio, strin
         {
             // End the initial session without a status before returning to the
             // original listener. No second endpoint or V1 reuse request.
-            await Task.Delay(740, token);
+            await Task.Delay(mode == "silent-close" ? 650 : 740, token);
         }
         else if (mode == "other-close")
             await initial.SendAsync("test only"u8.ToArray(), token);

@@ -47,6 +47,7 @@ public sealed class SharedModemRuntime : IAsyncDisposable, ISharedNetworkControl
     internal void ObserveInitialStatus(ReadOnlySpan<byte> bytes)
     {
         Handshake.Observe(bytes);
+        Progress?.Invoke(Handshake.Result == 0 ? SharingEvent.InitialAccepted : SharingEvent.InitialData);
         // Signal and the initial application use independent streams. The
         // signal admission decision may already have completed successfully.
         if (StopOnMobileFailure && Handshake.Result is > 0)

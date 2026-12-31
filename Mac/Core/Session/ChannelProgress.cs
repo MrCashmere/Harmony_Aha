@@ -16,7 +16,7 @@ internal enum ChannelPath { None, Bluetooth, Wifi, Both }
 internal enum IncomingOpen { None, Tcp, UnsupportedTcp, UnsupportedBluetooth }
 
 [JsonConverter(typeof(JsonStringEnumConverter<RefusalSource>))]
-internal enum RefusalSource { DirectOpen, Initial, Activation, Route }
+internal enum RefusalSource { DirectOpen, BluetoothOpen, Initial, Activation, Route }
 
 // Only enumerated steps, elapsed time and presence flags may leave the session.
 // Do not include device addresses, listener ports, session names or data-call fields.
@@ -25,9 +25,10 @@ internal readonly record struct ChannelDetails(ChannelStep Step, long ElapsedMs 
     IncomingOpen Incoming = IncomingOpen.None, ChannelPath Signal = ChannelPath.None, ChannelPath User = ChannelPath.None,
     bool InitialAccepted = false, bool InitialClosed = false, bool? MobileReady = null, bool ConfigurationReceived = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RefusalSource? Refusal = null,
-    bool InitialDataReceived = false, bool ReusedEndpoint = false);
+    bool InitialDataReceived = false, bool ReusedEndpoint = false,
+    ChannelPath Initial = ChannelPath.Wifi, bool BluetoothInner = false, bool BluetoothAdvertised = false);
 
-internal sealed class ChannelProgress(IFeedback ui)
+internal sealed class ChannelProgress(IFeedback ui, bool bluetoothStart = false, bool bluetoothAdvertised = false)
 {
     // A macOS firewall prompt or a transport switch may outlive the original
     // five-second grace. The first close must not restart the total budget.
@@ -35,7 +36,8 @@ internal sealed class ChannelProgress(IFeedback ui)
     internal static readonly TimeSpan AfterClose = TimeSpan.FromSeconds(25);
     private readonly object gate = new();
     private readonly long start = Environment.TickCount64;
-    private ChannelDetails current = new(ChannelStep.Endpoint);
+    private ChannelDetails current = new(ChannelStep.Endpoint, Initial: bluetoothStart ? ChannelPath.Bluetooth : ChannelPath.Wifi,
+        BluetoothAdvertised: bluetoothAdvertised);
     private bool stopped;
     private ChannelDetails Snapshot => current with { ElapsedMs = Environment.TickCount64 - start };
 
@@ -63,6 +65,7 @@ internal sealed class ChannelProgress(IFeedback ui)
                 SharingEvent.InitialData => current with { InitialDataReceived = true },
                 SharingEvent.InitialAccepted => current with { InitialAccepted = true, InitialDataReceived = true },
                 SharingEvent.InitialClosed => current with { InitialClosed = true },
+                SharingEvent.BluetoothInner => current with { BluetoothInner = true },
                 SharingEvent.EndpointReused => current with { ReusedEndpoint = true },
                 SharingEvent.WifiReuse => current with { Reuse = Include(current.Reuse, ChannelPath.Wifi) },
                 SharingEvent.BluetoothReuse => current with { Reuse = Include(current.Reuse, ChannelPath.Bluetooth) },

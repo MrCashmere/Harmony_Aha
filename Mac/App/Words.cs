@@ -77,6 +77,8 @@ internal static class Words
             RouteState.OtherInterface => "其他网卡",
             RouteState.OtherGateway => "其他网关",
             RouteState.OtherSource => "源地址变化",
+            RouteState.HostUnreachable => "手机不可达",
+            RouteState.NetworkUnreachable => "网络不可达",
             RouteState.Blocked => "系统阻止",
             RouteState.Denied => "读取被拒",
             RouteState.Timeout => "读取超时",
@@ -85,9 +87,16 @@ internal static class Words
         };
         return $"{Target(details.Target)}  ·  {reason}";
     }
-    internal static string ChannelTitle(ChannelStep step) => step switch
+    internal static bool SuggestBluetooth(ProgressInfo state) =>
+        state is { Fault: Fault.SignalTimeout, Channel: { Step: ChannelStep.Signal, Initial: ChannelPath.Wifi,
+            InitialClosed: true, InitialAccepted: false, InitialDataReceived: false, Incoming: IncomingOpen.None,
+            Endpoint: ChannelPath.None, Reuse: ChannelPath.None, Signal: ChannelPath.None, Refusal: null } };
+
+    internal static string ChannelTitle(ChannelDetails details) => details.Step switch
     {
         ChannelStep.Endpoint => "正在交换共享端口",
+        ChannelStep.Connect when details.Initial == ChannelPath.Bluetooth => "正在发送蓝牙共享请求",
+        ChannelStep.InitialReply when details.Initial == ChannelPath.Bluetooth => "正在等待蓝牙回应",
         ChannelStep.Connect => "正在连接手机共享服务",
         ChannelStep.InitialReply => "正在确认初始通道",
         ChannelStep.Signal => "正在等待手机回连",
@@ -102,6 +111,8 @@ internal static class Words
 
     internal static string ChannelHint(ChannelDetails details) => details.Step switch
     {
+        ChannelStep.Connect or ChannelStep.InitialReply when details.Initial == ChannelPath.Bluetooth =>
+            "本次通过蓝牙发起共享。请保持手机解锁，保留当前的临时 Wi‑Fi 连接。",
         ChannelStep.Signal when details.Incoming == IncomingOpen.Tcp =>
             "已收到手机连接，正在核对通道信息。请保持手机解锁。",
         ChannelStep.Signal when details.Incoming is IncomingOpen.UnsupportedBluetooth or IncomingOpen.UnsupportedTcp =>
@@ -125,7 +136,7 @@ internal static class Words
             _ when details.Incoming == IncomingOpen.Tcp => "已收到连接",
             _ when details.Reuse is ChannelPath.Bluetooth or ChannelPath.Both => "蓝牙复用",
             _ when details.Reuse == ChannelPath.Wifi => "Wi‑Fi 复用",
-            _ when details.Endpoint != ChannelPath.None => "已回复回连端口",
+            _ when details.Endpoint != ChannelPath.None => "收到回连端口请求",
             _ when details.InitialClosed && details.InitialAccepted => "初始确认后关闭",
             _ when details.InitialClosed && details.InitialDataReceived => "收到数据后关闭",
             _ when details.InitialClosed => "初始通道关闭，未收到数据",
@@ -134,18 +145,28 @@ internal static class Words
         var source = details.Refusal switch
         {
             RefusalSource.DirectOpen => "服务连接被拒绝",
+            RefusalSource.BluetoothOpen => "蓝牙请求被拒绝",
             RefusalSource.Initial => "初始请求被拒绝",
             RefusalSource.Activation => "移动数据请求被拒绝",
             RefusalSource.Route => "路由请求被拒绝",
             _ => ""
         };
-        return string.Join("  ·  ", new[] { $"{details.ElapsedMs / 1000.0:0.0} 秒", path, source }.Where(x => x.Length != 0));
+        string start = details.Initial == ChannelPath.Bluetooth ? "蓝牙发起" : "";
+        return string.Join("  ·  ", new[] { $"{details.ElapsedMs / 1000.0:0.0} 秒", start, path, source }.Where(x => x.Length != 0));
     }
 
     internal static string Failure(ProgressInfo state)
     {
         if (state.Channel is ChannelDetails channel)
         {
+            if (state.Fault == Fault.MobileDeclined && channel.Refusal == RefusalSource.BluetoothOpen)
+                return "手机未接受蓝牙共享请求。已停止本次连接，原有配对已保留。";
+            if (state.Fault == Fault.ChannelOpenTimeout && channel is
+                { Initial: ChannelPath.Bluetooth, Step: ChannelStep.InitialReply })
+                return "手机未在规定时间内回应蓝牙共享请求。请保留配对并导出诊断。";
+            if (state.Fault == Fault.DataChannel && channel is
+                { Initial: ChannelPath.Bluetooth, Step: ChannelStep.Connect or ChannelStep.InitialReply })
+                return "未能建立并验证蓝牙共享通道。请保留配对，等连接停止后导出诊断。";
             // These codes belong to the initial mobile handshake. Activation
             // and TCP-direct errors have their own numeric namespaces.
             if (state.Fault == Fault.MobileDeclined && (channel.Refusal == RefusalSource.Initial ||
@@ -169,8 +190,10 @@ internal static class Words
                 return "手机已确认初始请求，Mac 未收到后续连接。请核对本地网络和入站连接权限。";
             if (state.Fault == Fault.SignalTimeout && channel.InitialDataReceived)
                 return "收到手机数据，但未识别到共享确认，也未等到回连。请保留配对并导出诊断。";
-            if (state.Fault == Fault.SignalTimeout && channel.InitialClosed)
-                return "初始通道已关闭，未收到手机确认或回连。请解锁手机，确认通信共享已开启后重试。";
+            if (SuggestBluetooth(state))
+                return "初始通道已关闭，未收到手机确认或回连。可改用蓝牙发起共享，无需重新配对。";
+            if (state.Fault == Fault.SignalTimeout && channel.Initial == ChannelPath.Bluetooth)
+                return "蓝牙通道已建立，未收到手机的共享确认或回连。请保留配对并导出诊断。";
             if (state.Fault == Fault.MobileTimeout && channel.Step == ChannelStep.Activation)
                 return "手机尚未确认开通共享。请查看手机上的授权提示，若仍失败请导出诊断。";
             if (state.Fault == Fault.MobileTimeout && channel.Step == ChannelStep.Configuration)
@@ -187,6 +210,8 @@ internal static class Words
             RouteState.OtherInterface => $"{target}指向其他网卡。程序不会替换当前出口。请检查有线或其他网络连接。",
             RouteState.OtherGateway => $"{target}指向其他网关。请等待 Wi‑Fi 切换完成后重试。",
             RouteState.OtherSource => "系统选择的本机地址发生变化。请等待 Wi‑Fi 稳定后重试。",
+            RouteState.HostUnreachable => "Mac 已接入临时 Wi‑Fi，多次尝试仍无法联系手机。请检查本地网络权限，并确认手机仍在共享。",
+            RouteState.NetworkUnreachable => "Mac 暂时无法通过临时 Wi‑Fi 访问手机所在的网络。请等待 Wi‑Fi 稳定后重试。",
             RouteState.Missing => $"{target}尚未就绪。请检查手机的通信共享状态，稍后重试。",
             RouteState.Blocked => $"系统阻止了{target}。请检查当前网络策略。",
             RouteState.Denied => $"macOS 未允许读取{target}。请检查系统的网络访问限制。",
@@ -227,7 +252,7 @@ internal static class Words
         Fault.Authentication => "手机未通过已配对身份验证。请确认另一端仍保留配对记录，必要时重新配对。",
         Fault.AuthenticationTimeout => "身份验证超时。请保持手机解锁并靠近 Mac。",
         Fault.Location => "读取 Wi‑Fi 身份需要定位权限。请在“隐私与安全性”中的“定位服务”里允许 CommShare。",
-        Fault.LocalNetwork => "无法访问手机的局域网地址。请允许 CommShare 使用本地网络，并检查 Mac 防火墙的入站许可。",
+        Fault.LocalNetwork => "macOS 拒绝了本地网络访问。请在“系统设置 → 隐私与安全性 → 本地网络”中允许 CommShare。",
         Fault.WifiOff => "请打开 Mac 和手机的 Wi‑Fi。手机无需连接路由器。",
         Fault.WifiIdentity => "无法读取无线网卡的有效地址。请检查 Mac 的 Wi‑Fi 状态和定位权限。",
         Fault.WrongNetwork => "连接前的 Wi‑Fi 已变化。程序已暂停切换，请确认当前网络后重试。",

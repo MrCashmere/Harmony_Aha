@@ -26,6 +26,7 @@
     <Compile Include="../Transport/BrNodeInfoCodec.cs" Link="BrNodeInfoCodec.cs" />
     <Compile Include="../Transport/IApplicationByteSession.cs" Link="IApplicationByteSession.cs" />
     <Compile Include="../Transport/BrProxyApplicationService.cs" Link="BrProxyApplicationService.cs" />
+    <Compile Include="../Transport/BrProxyInitial.cs" Link="BrProxyInitial.cs" />
     <Compile Include="../Transport/BrSessionInbox.cs" Link="BrSessionInbox.cs" />
     <Compile Include="../Transport/SessionProbe.cs" Link="SessionProbe.cs" />
     <Compile Include="../Transport/PairedSharingSession.cs" Link="PairedSharingSession.cs" />

@@ -106,32 +106,14 @@ internal sealed class CellularSession(InternetCheck check, IFeedback ui)
     }
 }
 
-internal sealed class LinkSession(int uid, CellularSession cellular, IFeedback ui, PhoneGroup? group = null)
+internal sealed class LinkSession(int uid, CellularSession cellular, IFeedback ui, PhoneGroup? group = null, bool bluetoothStart = false)
 {
     internal async Task RunAsync(PairProfile profile, AuthenticatedSessionContext br,
         BrSessionInbox inbox, StationLink link, CancellationToken token)
     {
         var offer = link.Offer;
         ui.Report(new(Phase.LinkAuthentication));
-        using var client = new TcpClient(AddressFamily.InterNetwork) { NoDelay = true };
-        using (var connect = CancellationTokenSource.CreateLinkedTokenSource(token))
-        {
-            connect.CancelAfter(TimeSpan.FromSeconds(18));
-            try
-            {
-                client.Client.Bind(new IPEndPoint(link.ControlAddress, 0));
-                await client.ConnectAsync(offer.OwnerIp, offer.AuthPort, connect.Token);
-            }
-            catch (SocketException e) when (e.SocketErrorCode is SocketError.AccessDenied or SocketError.HostUnreachable or SocketError.NetworkUnreachable)
-            {
-                throw new ShareException(Fault.LocalNetwork);
-            }
-            catch (Exception e) when (!token.IsCancellationRequested && e is SocketException or OperationCanceledException)
-            {
-                throw new ShareException(Fault.TcpUnreachable);
-            }
-        }
-        await link.RequireOwnedAsync(token);
+        using var client = await link.OpenControlAsync(ui, token);
         if (client.Client.LocalEndPoint is not IPEndPoint local || !local.Address.Equals(link.ControlAddress))
             throw new ShareException(Fault.AddressLost);
 
@@ -171,7 +153,9 @@ internal sealed class LinkSession(int uid, CellularSession cellular, IFeedback u
         TcpListener business, P2pAuthenticatedContext p2p, StationLink link, CancellationToken token)
     {
         await link.RequireOwnedAsync(token);
-        var progress = new ChannelProgress(ui);
+        // Report only whether the local adapter could be advertised in
+        // node info. The existing BR stream can be used either way.
+        var progress = new ChannelProgress(ui, bluetoothStart, br.Transport.LocalBluetoothAddress.HasValue);
         progress.Start();
         using var life = CancellationTokenSource.CreateLinkedTokenSource(token);
         life.CancelAfter(TimeSpan.FromSeconds(60));
@@ -197,6 +181,7 @@ internal sealed class LinkSession(int uid, CellularSession cellular, IFeedback u
             Progress = progress.Record,
             StopOnMobileFailure = true,
             WaitForApproval = true,
+            BluetoothStart = bluetoothStart,
             RegisterLink = group == null ? null : lease =>
                 group.Callbacks.Register(lease, link, business, uid, progress, life.Token)
         };
@@ -207,6 +192,8 @@ internal sealed class LinkSession(int uid, CellularSession cellular, IFeedback u
         token.ThrowIfCancellationRequested();
         if (failure != null)
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+        if (result.FailureStage == "bluetooth-rejected")
+            throw progress.Failure(Fault.MobileDeclined, result.PhoneResult, RefusalSource.BluetoothOpen);
         if (result.FailureStage == "direct-rejected")
             throw progress.Failure(Fault.MobileDeclined, result.PhoneResult, RefusalSource.DirectOpen);
         if (result.FailureStage == "mobile-rejected")
@@ -220,7 +207,7 @@ internal sealed class LinkSession(int uid, CellularSession cellular, IFeedback u
             throw progress.Timeout();
         // A healthy session stays here until the user cancels. An independent
         // completion means that one of the required transports has gone away.
-        if (result.InitialTcpDirectVerified && started == 1)
+        if ((result.InitialTcpDirectVerified || result.InitialBluetoothVerified) && started == 1)
             throw new ShareException(Fault.LinkLost);
         throw progress.Failure(Fault.DataChannel);
     }

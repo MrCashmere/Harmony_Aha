@@ -10,7 +10,7 @@ namespace HwCommShare.Independent;
 internal enum SharingEvent
 {
     EndpointAgreed, InitialConnected, InitialVerified, InitialData, InitialAccepted, InitialClosed, EndpointReused,
-    WifiReuse, BluetoothReuse, WifiEndpoint, BluetoothEndpoint,
+    WifiReuse, BluetoothReuse, WifiEndpoint, BluetoothEndpoint, BluetoothInner,
     IncomingTcp, UnsupportedDirect, UnsupportedProxy, SignalTcp, SignalBluetooth,
     Capability, ModemReady, MobileUnavailable, MobileAvailable, ActivationSent,
     ActivationAccepted, ConfigurationReceived, UserTcp, UserBluetooth
@@ -25,6 +25,7 @@ public sealed record PairedSharingResult(bool InitialTcpDirectVerified,bool Cont
     public int? PhoneResult { get; init; }
     // Initial and activation replies have different numeric namespaces,
     // even when the initial status arrives after signal admission.
+    internal bool InitialBluetoothVerified { get; init; }
     internal bool InitialRefused { get; init; }
 }
 
@@ -39,6 +40,7 @@ public sealed class PairedSharingSession
     internal TimeSpan? SignalLimit { get; init; }
     internal TimeSpan? SignalAfterClose { get; init; }
     internal bool StopOnMobileFailure { get; init; }
+    internal bool BluetoothStart { get; init; }
     internal bool WaitForApproval { get; init; }
     public PairedSharingSession(AuthenticatedSessionContext br,BrSessionInbox inbox,TcpListener actualBusinessListener,int uid,bool requestNetwork,
         Func<UserApplicationInfo,ISharedNetworkControl,CancellationToken,Task> handleUser,string? actualLocalLinkMac=null,Func<bool>? ownedLinkAlive=null,Action<ReadOnlyMemory<byte>>? observeUser=null)
@@ -49,7 +51,7 @@ public sealed class PairedSharingSession
         using var life=CancellationTokenSource.CreateLinkedTokenSource(token);
         SharedModemRuntime? modem=null;BrProxyApplicationService? proxy=null;P2pAuthenticatedChannel? control=null;TcpDirectBusinessService? incoming=null;TcpClient? initial=null;
         OwnedP2pLinkLease? lease=null;IDisposable? registration=null;
-        byte[] appKey=RandomNumberGenerator.GetBytes(32);Task? autoReader=null;bool opened=false;object? finalControl=null;
+        byte[] appKey=BluetoothStart ? [] : RandomNumberGenerator.GetBytes(32);Task? autoReader=null;bool opened=false;object? finalControl=null;
         var transportFailure=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         string? failureStage = null;
         int? phoneResult = null;
@@ -71,58 +73,75 @@ public sealed class PairedSharingSession
             if (ownLinkMac != null && linkAlive != null)
                 lease = new(p2p, ownLinkMac, linkAlive) { PeerDisconnected = RegisterLink == null ? null : Disconnect };
             control=new(p2p,businessListener,uid,life.Token,lease,Progress);
+            if (BluetoothStart && !WaitForApproval)
+                throw new InvalidOperationException("Bluetooth open requires application admission checks.");
+            Func<CancellationToken,Task>? wait = WaitForApproval ? modem.WaitForActivationAsync : null;
+            BrProxyApplicationService StartProxy(SharedModemRuntime? initialOwner = null) =>
+                new(inbox, br.Key, br.AuthSequence, br.Own.SoftBusUuid, br.PeerUuid, Environment.ProcessId, uid,
+                    modem.CanAdmit, modem.HandleSessionAsync, life.Token, p2p.Key, p2p.AuthSequence, Progress, wait, initialOwner);
             void StartApplications()
             {
-                Func<CancellationToken,Task>? wait = WaitForApproval ? modem.WaitForActivationAsync : null;
                 incoming = new(businessListener, p2p, br.Own.SoftBusUuid, br.PeerUuid, Environment.ProcessId, uid,
                     modem.CanAdmit, (session, ct) => modem.HandleSessionAsync(session, ct), life.Token,
                     br.Key, br.AuthSequence, Progress, wait);
-                proxy = new(inbox, br.Key, br.AuthSequence, br.Own.SoftBusUuid, br.PeerUuid, Environment.ProcessId, uid,
-                    modem.CanAdmit, modem.HandleSessionAsync, life.Token, p2p.Key, p2p.AuthSequence, Progress, wait);
+                proxy ??= StartProxy();
             }
             if (!WaitForApproval) StartApplications();
             if (lease != null) registration = RegisterLink?.Invoke(lease);
             var endpoint=await control.RequestEndpointAsync(life.Token);
             Progress?.Invoke(SharingEvent.EndpointAgreed);
-            initial=new TcpClient(AddressFamily.InterNetwork);initial.Client.Bind(new IPEndPoint(local.Address,0));await initial.ConnectAsync(endpoint.Address,endpoint.Port,life.Token);initial.NoDelay=true;
-            Progress?.Invoke(SharingEvent.InitialConnected);
-            long sequence=P2pAuthSequence.New(p2p.LocalRole);
-            byte[] json=TcpDirectProtocol.CreateOpenRequest(br.Own.SoftBusUuid,SessionProbe.AutoSession,SessionProbe.AutoSession,appKey,Environment.ProcessId,uid);
-            try{await P2pTcpAuthenticationServer.WriteAsync(initial.GetStream(),TcpDirectProtocol.CreateOpenFrame(p2p.Key.Span,p2p.AuthSequence,p2p.LocalRole,sequence,json),life.Token);}
-            finally{CryptographicOperations.ZeroMemory(json);}
-            var response=await P2pTcpAuthenticationServer.ReadAsync(initial.GetStream(),life.Token);
-            int mtu=TcpDirectProtocol.ValidateOpenReply(response,p2p.Key.Span,p2p.AuthSequence,p2p.LocalRole,sequence,br.PeerUuid);opened=true;inbox.ConfirmInitialTcpDirect();
-            Progress?.Invoke(SharingEvent.InitialVerified);
-            events.Enqueue(new{kind="InitialDirectApplicationVerified",mtu});
-            async Task ObserveAuto()
+            // Both transports need the live, peer-bound Wi-Fi listener for
+            // callbacks. Exactly one of them opens the initial application.
+            if (BluetoothStart)
             {
-                try
-                {
-                    using var session=new DirectByteSession(initial.GetStream(),new(SessionProbe.AutoSession,appKey,mtu,Environment.ProcessId,uid));
-                    while (!life.IsCancellationRequested)
-                    {
-                        byte[] bytes = await session.ReceiveAsync(life.Token);
-                        try
-                        {
-                            modem.ObserveInitialStatus(bytes);
-                            Progress?.Invoke(modem.Handshake.Result == 0 ? SharingEvent.InitialAccepted : SharingEvent.InitialData);
-                            events.Enqueue(new { kind = "InitialApplicationBytes", bytes = bytes.Length });
-                        }
-                        finally { CryptographicOperations.ZeroMemory(bytes); }
-                    }
-                }
-                catch (EndOfStreamException)
-                {
-                    events.Enqueue(new { kind = "InitialApplicationEofObserved" });
-                    modem.Handshake.InitialClosed();
-                    Progress?.Invoke(SharingEvent.InitialClosed);
-                }
-                catch(OperationCanceledException)when(life.IsCancellationRequested){}
-                catch(Exception e){transportFailure.TrySetException(e);}
+                life.Token.ThrowIfCancellationRequested();
+                lease?.EnsureOwned();
+                proxy = StartProxy(modem);
+                await proxy.InitialOpen;
+                opened = true;
+                events.Enqueue(new { kind = "InitialBluetoothApplicationVerified" });
             }
-            autoReader=ObserveAuto();
-            // The listener backlog and bounded BR inbox already hold early
-            // opens. Only start serving them once the initial reply is valid.
+            else
+            {
+                initial=new TcpClient(AddressFamily.InterNetwork);initial.Client.Bind(new IPEndPoint(local.Address,0));await initial.ConnectAsync(endpoint.Address,endpoint.Port,life.Token);initial.NoDelay=true;
+                Progress?.Invoke(SharingEvent.InitialConnected);
+                long sequence=P2pAuthSequence.New(p2p.LocalRole);
+                byte[] json=TcpDirectProtocol.CreateOpenRequest(br.Own.SoftBusUuid,SessionProbe.AutoSession,SessionProbe.AutoSession,appKey,Environment.ProcessId,uid);
+                try{await P2pTcpAuthenticationServer.WriteAsync(initial.GetStream(),TcpDirectProtocol.CreateOpenFrame(p2p.Key.Span,p2p.AuthSequence,p2p.LocalRole,sequence,json),life.Token);}
+                finally{CryptographicOperations.ZeroMemory(json);}
+                var response=await P2pTcpAuthenticationServer.ReadAsync(initial.GetStream(),life.Token);
+                int mtu=TcpDirectProtocol.ValidateOpenReply(response,p2p.Key.Span,p2p.AuthSequence,p2p.LocalRole,sequence,br.PeerUuid);opened=true;inbox.ConfirmInitialTcpDirect();
+                Progress?.Invoke(SharingEvent.InitialVerified);
+                events.Enqueue(new{kind="InitialDirectApplicationVerified",mtu});
+                async Task ObserveAuto()
+                {
+                    try
+                    {
+                        using var session=new DirectByteSession(initial.GetStream(),new(SessionProbe.AutoSession,appKey,mtu,Environment.ProcessId,uid));
+                        while (!life.IsCancellationRequested)
+                        {
+                            byte[] bytes = await session.ReceiveAsync(life.Token);
+                            try
+                            {
+                                modem.ObserveInitialStatus(bytes);
+                                events.Enqueue(new { kind = "InitialApplicationBytes", bytes = bytes.Length });
+                            }
+                            finally { CryptographicOperations.ZeroMemory(bytes); }
+                        }
+                    }
+                    catch (EndOfStreamException)
+                    {
+                        events.Enqueue(new { kind = "InitialApplicationEofObserved" });
+                        modem.Handshake.InitialClosed();
+                        Progress?.Invoke(SharingEvent.InitialClosed);
+                    }
+                    catch(OperationCanceledException)when(life.IsCancellationRequested){}
+                    catch(Exception e){transportFailure.TrySetException(e);}
+                }
+                autoReader=ObserveAuto();
+            }
+            // The listener backlog and bounded BR inbox hold early opens.
+            // Never serve them before validating the selected initial reply.
             if (WaitForApproval && !modem.Completion.IsCompleted) StartApplications();
             var cancellation=Task.Delay(Timeout.InfiniteTimeSpan,life.Token);
             var finished = Task.WhenAny(proxy?.Completion ?? cancellation, control.Completion, incoming?.Completion ?? cancellation,
@@ -140,6 +159,15 @@ public sealed class PairedSharingSession
         }
         catch(OperationCanceledException)when(token.IsCancellationRequested){}
         catch (OperationCanceledException) when (Progress != null && !opened)
+        {
+            failureStage = "channel-timeout";
+        }
+        catch (BrProxyApplicationService.OpenRejected e) when (BluetoothStart && !opened)
+        {
+            failureStage = "bluetooth-rejected";
+            phoneResult = e.Result;
+        }
+        catch (TimeoutException) when (BluetoothStart && !opened)
         {
             failureStage = "channel-timeout";
         }
@@ -180,13 +208,13 @@ public sealed class PairedSharingSession
             if(proxy is not null)await proxy.DisposeAsync();
             initial?.Dispose();lease?.Dispose();CryptographicOperations.ZeroMemory(appKey);
         }
-        if (Volatile.Read(ref peerDisconnected) != 0 && failureStage is not ("direct-rejected" or "mobile-rejected"))
+        if (Volatile.Read(ref peerDisconnected) != 0 && failureStage is not ("direct-rejected" or "bluetooth-rejected" or "mobile-rejected"))
         {
             failureStage = "group-closed";
             phoneResult = null;
         }
-        return new(opened,modem?.ControlInitializationObserved==true,modem?.UserSessionsObserved??0,modem?.TcpUserSessionsObserved??0,finalControl,
+        return new(opened && !BluetoothStart,modem?.ControlInitializationObserved==true,modem?.UserSessionsObserved??0,modem?.TcpUserSessionsObserved??0,finalControl,
             events.ToArray(),proxy?.Events??[],control?.Events??[],incoming?.Events??[],modem?.Events??[])
-            { FailureStage = failureStage, PhoneResult = phoneResult, InitialRefused = modem?.Handshake.Result is > 0 };
+            { FailureStage = failureStage, PhoneResult = phoneResult, InitialBluetoothVerified = opened && BluetoothStart, InitialRefused = modem?.Handshake.Result is > 0 };
     }
 }

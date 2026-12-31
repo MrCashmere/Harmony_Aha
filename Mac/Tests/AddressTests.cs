@@ -1,3 +1,4 @@
+using System.Net.Sockets;
 using static GroupTests;
 using static TestStation;
 
@@ -240,6 +241,93 @@ internal static class AddressTests
                 That(wifi.ApplyCount == (fault == Fault.AutomaticSuspended ? 0 : 1));
                 That(wifi.Disposals == (fault is Fault.WrongNetwork or Fault.OtherRoute ? 1 : 0));
                 That(vault.Data.Count == 1 && vault.Data[Slot.Profile].SequenceEqual(saved));
+            }
+        });
+        Case("Address / a Bluetooth initial request always requires a manual connection", async () =>
+        {
+            var registry = new Registry(new MemoryVault());
+            using var paired = Fixture.Pair();
+            registry.SaveProfile(paired with { Automatic = true });
+            var wifi = new TestStation();
+            var radio = new ScriptRadio();
+            var client = new MobileClient(registry, radio, new PairedProtocol(), wifi, new(new SyntheticInternet()), 501);
+            var error = await RejectAsync<ShareException>(() => client.ConnectAsync(true, new Observer(), default,
+                bluetoothStart: true));
+            That(error.Fault == Fault.AutomaticSuspended && radio.Open.Count == 0 && wifi.Actions.Count == 0 &&
+                wifi.ApplyCount == 0 && wifi.Activations == 0);
+        });
+        Case("Address / transient phone path errors retry only the unopened socket", async () =>
+        {
+            var wifi = new TestStation();
+            var log = new Observer();
+            var sockets = new List<Socket>();
+            await Use(wifi, Sample, async link =>
+            {
+                using var client = await link.OpenControlAsync(log, default, (tcp, _) =>
+                {
+                    That(sockets.All(s => s.SafeHandle.IsClosed && s != tcp.Client));
+                    sockets.Add(tcp.Client);
+                    if (sockets.Count < 3)
+                        throw new SocketException((int)(sockets.Count == 1 ? SocketError.HostUnreachable : SocketError.NetworkUnreachable));
+                    return Task.CompletedTask;
+                });
+                That(sockets.Count == 3 && sockets.Last() == client.Client && !client.Client.SafeHandle.IsClosed);
+            });
+            That(wifi.Now == Previous && wifi.Waited == 650 && wifi.ApplyCount == 0 && sockets.All(s => s.SafeHandle.IsClosed));
+            That(log.Events.Select(e => e.Route?.State).SequenceEqual(new RouteState?[]
+                { RouteState.HostUnreachable, RouteState.NetworkUnreachable }));
+        });
+        Case("Address / path failures have a bounded budget, denied and refused sockets never retry", async () =>
+        {
+            foreach (var code in new[] { SocketError.AccessDenied, SocketError.ConnectionRefused,
+                SocketError.HostUnreachable, SocketError.NetworkUnreachable })
+            {
+                var wifi = new TestStation();
+                int count = 0;
+                var failure = await RejectAsync<ShareException>(() => Use(wifi, Sample, link =>
+                    link.OpenControlAsync(new Observer(), default, (_, _) =>
+                    {
+                        count++;
+                        throw new SocketException((int)code);
+                    })));
+                RouteState? state = code switch
+                {
+                    SocketError.HostUnreachable => RouteState.HostUnreachable,
+                    SocketError.NetworkUnreachable => RouteState.NetworkUnreachable,
+                    _ => null
+                };
+                That(failure.Fault == (code == SocketError.AccessDenied ? Fault.LocalNetwork : Fault.TcpUnreachable));
+                That(failure.Route == (state == null ? null : new RouteDetails(RouteTarget.Phone, state.Value)));
+                That(count == (state == null ? 1 : 4) && wifi.Waited == (state == null ? 0 : 1500));
+                That(wifi.Now == Previous && wifi.ApplyCount == 0);
+            }
+        });
+        Case("Address / cancellation and network changes stop a pending phone path retry", async () =>
+        {
+            foreach (var expected in new Fault?[] { null, Fault.NetworkChanged, Fault.AddressLost, Fault.AddressConflict, Fault.RouteMissing })
+            {
+                using var cancel = new CancellationTokenSource();
+                var wifi = new TestStation();
+                int count = 0;
+                wifi.OnWait = () =>
+                {
+                    switch (expected)
+                    {
+                        case null: cancel.Cancel(); break;
+                        case Fault.NetworkChanged: wifi.Now = Other; break;
+                        case Fault.AddressLost: wifi.Addresses.Clear(); break;
+                        case Fault.AddressConflict: wifi.Detour = Sample.OwnerIp; break;
+                        case Fault.RouteMissing: wifi.OwnerPath = () => null; break;
+                    }
+                };
+                Task Connect() => Use(wifi, Sample, link => link.OpenControlAsync(new Observer(), cancel.Token, (_, _) =>
+                {
+                    count++;
+                    throw new SocketException((int)SocketError.HostUnreachable);
+                }), token: cancel.Token);
+                if (expected == null) await RejectAsync<OperationCanceledException>(Connect);
+                else That((await RejectAsync<ShareException>(Connect)).Fault == expected);
+                That(wifi.Now == (expected == Fault.NetworkChanged ? Other : Previous) && count == 1 && wifi.ApplyCount == 0);
             }
         });
         Case("Address / a late system gateway or DNS is not overwritten or removed", async () =>

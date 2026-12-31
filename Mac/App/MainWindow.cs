@@ -30,6 +30,7 @@ internal sealed partial class MainWindow : Window
     private string? notice;
     private int loginStatus = -2;
     private bool loginBusy;
+    private bool bluetoothStart;
     private bool Dark => ActualThemeVariant == ThemeVariant.Dark;
     private IBrush ColorOf(string light, string dark) => Brush.Parse(Dark ? dark : light);
     private IBrush PageColor => ColorOf("#F5F7FB", "#14171D");
@@ -243,8 +244,11 @@ internal sealed partial class MainWindow : Window
     }
     internal void ConfirmConnection()
     {
-        if (model.Saved != null && !model.Busy)
+        if (model.Saved != null && !model.Busy && page != Panel.Confirm)
+        {
+            bluetoothStart = Words.SuggestBluetooth(model.State);
             Navigate(Panel.Confirm);
+        }
     }
     private void Redraw()
     {
@@ -397,7 +401,7 @@ internal sealed partial class MainWindow : Window
     {
         Phase phase = model.State.Phase;
         if (model.State.Channel is ChannelDetails channel)
-            content.Children.Add(Hero(Words.ChannelTitle(channel.Step), Words.ChannelHint(channel)));
+            content.Children.Add(Hero(Words.ChannelTitle(channel), Words.ChannelHint(channel)));
         else
             content.Children.Add(Hero(model.State.Auth is AuthDetails auth ? Words.AuthTitle(auth) : Words.Step(phase),
                 Words.Summary(phase)));
@@ -467,15 +471,26 @@ internal sealed partial class MainWindow : Window
     }
     private void ConfirmPage()
     {
-        content.Children.Add(Hero("切换到手机网络？", "将连接到 " + (model.Saved?.Device.Name ?? "已配对手机") + " 创建的临时 Wi‑Fi。"));
-        content.Children.Add(Card(Stack(12,
-            Description("1", "当前 Wi‑Fi 会暂时断开", "请先保存工作。停止共享后会尝试恢复原网络。"),
-            Description("2", "建议先授权再连接", "提前授权本次临时地址，减少手机等待时间。也可在需要时再授权。"),
-            Description("3", "会消耗手机流量", "需允许定位和本地网络。连接后会访问少量站点验证上网。"))));
+        content.Children.Add(Hero("切换到手机网络？", "将暂时断开当前 Wi‑Fi，连接 " +
+            (model.Saved?.Device.Name ?? "已配对手机") + " 创建的网络，使用手机流量。"));
+        var mode = new ToggleSwitch
+        {
+            IsChecked = bluetoothStart, OnContent = "", OffContent = "", MinWidth = 0,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        AutomationProperties.SetName(mode, "用蓝牙发起共享");
+        AutomationProperties.SetAutomationId(mode, "bluetooth-start");
+        mode.IsCheckedChanged += (_, _) => bluetoothStart = mode.IsChecked == true;
+        content.Children.Add(Card(Stack(11,
+            Description("1", "建议先授权再连接", "提前授权本次临时地址，减少手机等待时间。停止后会尝试恢复原网络。"),
+            Description("2", "请允许定位和本地网络", "连接后会访问少量站点验证上网。"),
+            Rule(), Columns("*,Auto", Stack(4, Text("用蓝牙发起共享", 15, Ink, true),
+                Text("回连超时时可开启。仅本次生效，上网仍使用 Wi‑Fi。", 13, Muted)), mode))));
         void Start(bool early)
         {
+            bool useBluetooth = mode.IsChecked == true;
             Navigate(Panel.Home);
-            model.Share(authorizeAhead: early);
+            model.Share(authorizeAhead: early, bluetoothStart: useBluetooth);
         }
         ShowActions(Flat("取消", "back", () => Navigate(Panel.Home)),
             Button("按需授权连接", "confirm-connect", () => Start(false)),
@@ -526,7 +541,7 @@ internal sealed partial class MainWindow : Window
                 "请点“重新连接”，再选“先授权再连接”。";
         content.Children.Add(Hero(title, message, false, true));
         content.Children.Add(Card(Stack(10, Text("最后一步", 12, Muted), Text(state.Auth is AuthDetails auth ?
-                Words.AuthTitle(auth) : state.Channel is ChannelDetails last ? Words.ChannelTitle(last.Step) : Words.Step(model.LastStep), 16, Ink, true),
+                Words.AuthTitle(auth) : state.Channel is ChannelDetails last ? Words.ChannelTitle(last) : Words.Step(model.LastStep), 16, Ink, true),
             Rule(), Text(state.Fault + (state.PeerCode == null ? "" : "  ·  " + state.PeerCode) +
                 (state.NativeCode == null ? "" : "  ·  macOS  " + state.NativeCode) + Words.AuthVersion(state.Auth) +
                 (state.Route is RouteDetails route ? "  ·  " + Words.RouteLabel(route) : "") +
@@ -537,7 +552,8 @@ internal sealed partial class MainWindow : Window
             ShowActions(Flat("重新读取", "reload", model.Load), Primary("返回设置", "manage", () => Navigate(Panel.Preferences)));
         else if (model.Saved != null && state.Fault is Fault.SignalTimeout or Fault.SignalProfile)
             ShowActions(Flat("设置", "manage", () => Navigate(Panel.Preferences)),
-                Button("查看诊断", "signal-log", () => Navigate(Panel.Journal)), Primary("重新连接", "retry", ConfirmConnection));
+                Button("查看诊断", "signal-log", () => Navigate(Panel.Journal)),
+                Primary(Words.SuggestBluetooth(state) ? "改用蓝牙发起" : "重新连接", "retry", ConfirmConnection));
         else if (model.Saved != null)
             ShowActions(Flat("设置", "manage", () => Navigate(Panel.Preferences)), Primary("重新连接", "retry", ConfirmConnection));
         else if (model.Previous == Operation.Pair && model.Selected != null && state.Auth != null)

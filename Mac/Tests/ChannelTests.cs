@@ -4,6 +4,19 @@ using static TestStation;
 
 internal static class ChannelTests
 {
+    // A peer may consume the bytes and start its next request before our
+    // asynchronous write returns. Sample the state at that exact boundary.
+    private sealed class ReplyStream(Func<bool> recorded) : MemoryStream
+    {
+        internal bool RecordedAtWrite { get; private set; }
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            var result = base.WriteAsync(buffer, cancellationToken);
+            RecordedAtWrite = recorded();
+            return result;
+        }
+    }
+
     private static ShareException Timeout(params SharingEvent[] changes)
     {
         var progress = new ChannelProgress(new Observer());
@@ -63,6 +76,30 @@ internal static class ChannelTests
             var response = await P2pTcpAuthenticationServer.ReadAsync(stream, default);
             var reply = TcpDirectProtocol.DecryptEndpointReply(response, key, 42, P2pAuthRole.Server, 3);
             That(TcpDirectProtocol.ParseEndpointReply(reply, Client).Port == 57002);
+        });
+        Case("Channel / Wi-Fi reuse and endpoint paths are visible before the peer can react to a reply", async () =>
+        {
+            foreach (bool reuse in new[] { true, false })
+            {
+                var key = RandomNumberGenerator.GetBytes(32);
+                using var p2p = new P2pAuthenticatedContext(Stream.Null, key, 42, P2pAuthRole.Client, 2, Sample.OwnerIp, Peer);
+                using var lease = new OwnedP2pLinkLease(p2p, Local, () => true);
+                var changes = new List<SharingEvent>();
+                var expected = reuse ? SharingEvent.WifiReuse : SharingEvent.WifiEndpoint;
+                using var stream = new ReplyStream(() => changes.Count == 1 && changes[0] == expected);
+                var payload = reuse ? JsonSerializer.SerializeToUtf8Bytes(Link()) :
+                    TcpDirectProtocol.CreateEndpointRequest(Sample.OwnerIp, 57001, Client, 100);
+                var message = new AuthenticationFrame(WifiDirectNegotiation.ConnectionDataType, reuse ? 15 : 16,
+                    3, 0, SoftBusSessionCipher.Encrypt(key, 42, payload));
+                stream.Write(SoftBusFrames.Encode(new ConnectionFrame(14, 1, 3, SoftBusFrames.EncodeAuthentication(message))));
+                stream.Position = 0;
+                await using var control = new P2pAuthenticatedChannel(stream, key, 42, P2pAuthRole.Client, 2,
+                    Client, Sample.OwnerIp, 57002, 501, default, lease, changes.Add);
+                await RejectAsync<EndOfStreamException>(() => control.Completion);
+                That(lease.RemoteUseRetained == reuse);
+                That(changes.SequenceEqual(new[] { expected }));
+                That(stream.RecordedAtWrite);
+            }
         });
         Test("Channel / silent close, other application bytes and initial approval are distinct", () =>
         {
@@ -139,8 +176,15 @@ internal static class ChannelTests
             var e = p.Failure(Fault.MobileDeclined, 7);
             That(e.PeerCode == 7 && e.Channel is { Endpoint: ChannelPath.Both, Reuse: ChannelPath.Both });
             var fields = JsonSerializer.SerializeToElement(e.Channel).EnumerateObject();
-            That(fields.Count() == 13 && fields.All(x => x.Value.ValueKind != JsonValueKind.String ||
-                x.Name is "Step" or "Reuse" or "Endpoint" or "Incoming" or "Signal" or "User"));
+            That(fields.Count() == 16 && fields.All(x => x.Value.ValueKind != JsonValueKind.String ||
+                x.Name is "Step" or "Reuse" or "Endpoint" or "Incoming" or "Signal" or "User" or "Initial"));
+            var alternative = new ChannelProgress(log, true);
+            alternative.Start();
+            alternative.Record(SharingEvent.InitialVerified);
+            for (int i = 0; i < 100; i++) alternative.Record(SharingEvent.BluetoothInner);
+            That(log.Events.Count == 8);
+            That(alternative.Timeout() is { Fault: Fault.SignalTimeout, Channel: { Initial: ChannelPath.Bluetooth,
+                BluetoothInner: true, InitialAccepted: false, Signal: ChannelPath.None } });
         });
         Case("Channel / initial close does not restart the hard deadline or admit late callbacks", async () =>
         {

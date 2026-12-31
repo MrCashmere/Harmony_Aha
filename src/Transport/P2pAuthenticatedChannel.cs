@@ -82,8 +82,11 @@ public sealed class P2pAuthenticatedChannel : IAsyncDisposable
                     {
                         _=TcpDirectProtocol.ParseEndpointRequest(plain,peer,local);
                         if (linkLease?.PeerDisconnected != null) linkLease.EnsureOwned();
-                        await SendAsync(16,inner.Sequence,1,TcpDirectProtocol.CreateEndpointReply(local,businessPort,uid),life.Token);
+                        // A peer can act on the reply on another transport
+                        // before WriteAsync resumes. Record the validated
+                        // request first, just like the BR callback path.
                         progress?.Invoke(SharingEvent.WifiEndpoint);
+                        await SendAsync(16,inner.Sequence,1,TcpDirectProtocol.CreateEndpointReply(local,businessPort,uid),life.Token);
                         events.Enqueue(new{kind="PeerEndpointRequestServed",module=16,actualBusinessPort=businessPort});
                     }
                     else if(inner.Module==16&&inner.Flag==1)
@@ -111,8 +114,9 @@ public sealed class P2pAuthenticatedChannel : IAsyncDisposable
                             command == OwnedP2pLinkLease.ForceDisconnect && linkLease?.PeerDisconnected != null)
                         {
                             if(linkLease is null)throw new NotSupportedException("No owned group lease was registered for reuse.");
-                            byte[]? reply=linkLease.Handle(root);if(reply is not null)await SendAsync(15,Interlocked.Increment(ref linkTransfer),0,reply,life.Token);
+                            byte[]? reply=linkLease.Handle(root);
                             if (command == OwnedP2pLinkLease.Reuse) progress?.Invoke(SharingEvent.WifiReuse);
+                            if(reply is not null)await SendAsync(15,Interlocked.Increment(ref linkTransfer),0,reply,life.Token);
                             events.Enqueue(new{kind="OwnedGroupLeaseUpdated",command,remoteUseRetained=linkLease.RemoteUseRetained});
                         }
                         else throw new NotSupportedException("Unsupported post-auth P2P link message.");

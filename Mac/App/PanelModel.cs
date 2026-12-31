@@ -81,7 +81,7 @@ internal sealed class PanelModel(IMobileClient client)
     internal bool Live => Running == Operation.Share && State.Phase is Phase.Online or Phase.LinkOnly;
     internal string Diagnostics() => JsonSerializer.Serialize(new
     {
-        format = 8,
+        format = 9,
         client = ClientName,
         system = Environment.OSVersion.Version.ToString(),
         cpu = RuntimeInformation.ProcessArchitecture.ToString(),
@@ -216,7 +216,7 @@ internal sealed class PanelModel(IMobileClient client)
             return;
         Start(Operation.Pair, Phase.OpeningRadio, (ui, ct) => client.PairAsync(target, ui, ct));
     }
-    internal void Share(bool automatic = false, bool authorizeAhead = false)
+    internal void Share(bool automatic = false, bool authorizeAhead = false, bool bluetoothStart = false)
     {
         if (Busy || Saved == null)
             return;
@@ -227,7 +227,8 @@ internal sealed class PanelModel(IMobileClient client)
         lastTraffic = null;
         Rate = new(-1, -1);
         ConnectedAt = 0;
-        Start(Operation.Share, Phase.Preflight, (ui, ct) => client.ConnectAsync(automatic, ui, ct, authorizeAhead));
+        Start(Operation.Share, Phase.Preflight, (ui, ct) => client.ConnectAsync(automatic, ui, ct, authorizeAhead, bluetoothStart),
+            pauseOnStartupFailure: bluetoothStart);
     }
     internal void SetAutomatic(bool enabled)
     {
@@ -268,7 +269,8 @@ internal sealed class PanelModel(IMobileClient client)
         pin = null;
         Changed?.Invoke();
     }
-    private void Start(Operation kind, Phase first, Func<Feedback, CancellationToken, Task> body)
+    private void Start(Operation kind, Phase first, Func<Feedback, CancellationToken, Task> body,
+        bool pauseOnStartupFailure = false)
     {
         if (Busy || Quitting)
             return;
@@ -277,7 +279,7 @@ internal sealed class PanelModel(IMobileClient client)
         Running = kind;
         var ui = new Feedback(this, ++generation);
         Publish(new(first));
-        Current = RunAsync(kind, body, ui, active);
+        Current = RunAsync(kind, body, ui, active, pauseOnStartupFailure);
     }
     private static Fault ByStage(Phase phase) => phase switch
     {
@@ -301,12 +303,26 @@ internal sealed class PanelModel(IMobileClient client)
         Phase.Online or Phase.LinkOnly => Fault.LinkLost,
         _ => Fault.Internal
     };
-    private async Task RunAsync(Operation op, Func<Feedback, CancellationToken, Task> body, Feedback ui, CancellationTokenSource cancel)
+    private async Task RunAsync(Operation op, Func<Feedback, CancellationToken, Task> body, Feedback ui,
+        CancellationTokenSource cancel, bool pauseOnStartupFailure)
     {
         ProgressInfo end = new(Phase.Ready);
         try
         {
-            await Task.Run(() => body(ui, cancel.Token));
+            await Task.Run(async () =>
+            {
+                try
+                {
+                    await body(ui, cancel.Token).ConfigureAwait(false);
+                }
+                finally
+                {
+                    // A fast worker can finish before the UI thread starts
+                    // awaiting it. Drain its posted results at the same priority
+                    // before invalidating this generation, even on failure.
+                    await Dispatcher.UIThread.InvokeAsync(static () => { }, DispatcherPriority.Normal);
+                }
+            });
             if (op is Operation.Load or Operation.Pair or Operation.Save or Operation.Forget)
             {
                 Saved = await Task.Run(client.Saved);
@@ -359,6 +375,11 @@ internal sealed class PanelModel(IMobileClient client)
         }
         if (op == Operation.Share)
         {
+            // Offline retries use the default Wi-Fi request. Never let the
+            // timer silently switch transports after a failed one-time start.
+            // A link which already came up keeps its normal reconnect policy.
+            if (pauseOnStartupFailure && end.Phase == Phase.Failed && ConnectedAt == 0)
+                reconnect.RecordManualStop();
             string? tag = end.Fault switch
             {
                 Fault.RadioOpen or Fault.RadioLink or Fault.RadioLinkTimeout or Fault.Service or

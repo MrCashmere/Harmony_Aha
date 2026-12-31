@@ -4,22 +4,46 @@
 
 ## 已完成的验证
 
-1.0.8（构建 9）在 Linux x86-64 上构建并测试，输出目标为 `osx-arm64`。还原仅使用空源和已缓存的锁定包。完整构建在独立网络命名空间内执行，仅有回环接口，无外网路由。
+1.0.9（构建 10）在 Linux x86-64 上构建并测试，输出目标为 `osx-arm64`。还原仅使用空源和已缓存的锁定包。完整构建在独立网络命名空间内执行，仅有回环接口，无外网路由。
 
 | 检查 | 结果 | 覆盖范围 |
 | --- | --- | --- |
 | Release 构建 | 4 个项目通过，0 警告、0 错误 | 核心、桌面、协议测试、界面测试 |
 | 原生蓝牙 | 24 / 24 | 真实 Objective-C ARC 代码，覆盖延迟销毁、取消、启动失败、迟到与重复回调、已配对列表、停止确认、状态轮询、分阶段超时、服务查询重试、首包早到、缓冲上限、立即打开和关闭通道 |
 | 跨语言蓝牙 | 9 / 9 | C# 通过 P/Invoke 调用原生库，验证设备回调、取消与重试、已开通道、系统错误码、各阶段超时、首帧拆分、数据帧回传及关闭 |
-| 核心 | 145 / 145 | 帧边界、MTU 分包、并发、取消、超时、手机确认、授权码清理、已配对设备认证、证书请求、压缩、拒绝、配对记录保护、组协商、组复用与释放、通道时序与回连、分阶段授权、地址选择、Darwin 路由查询与临时网关、切换和恢复 |
+| 核心 | 150 / 150 | 帧边界、MTU 分包、并发、取消、超时、手机确认、授权码清理、已配对设备认证、证书请求、压缩、拒绝、配对记录保护、组协商、组复用与释放、通道时序与回连、分阶段授权、地址选择、Darwin 路由查询与临时网关、切换和恢复 |
 | 双端会话 | 2 / 2 | 两个本机 IPv4 地址上的 TCP 通信、加密通道、业务流、移动数据请求及撤销，配置通知与路由请求并发到达 |
-| 完全隔离的联调 | 52 / 52 | 50 种共享流程，包含蓝牙与 Wi-Fi 回连、先后顺序变化、真实超时、拒绝与回滚。另有 UDP DNS 解析及 TCP 和 TLS 域名与状态码检查 |
-| 界面 | 46 / 46 | Avalonia Headless 配合 Skia 渲染主窗口，覆盖浅色、深色、最小窗口、已配对列表与刷新、搜索失败、取消重试、蓝牙通道超时、直接重试配对、身份复验、协议版本、提前授权、手机关闭直连、拒绝、停止、DNS、路由尚未建立、缺少接口、隧道、回连等待、信令拒绝、移动数据与用户通道错误、诊断脱敏、隐藏窗口后的自动连接、设置保存失败及忘记设备 |
+| 完全隔离的联调 | 68 / 68 | 66 种共享流程，包含蓝牙与 Wi-Fi 回连、先后顺序变化、真实超时、拒绝与回滚。另有 UDP DNS 解析及 TCP 和 TLS 域名与状态码检查 |
+| 界面 | 54 / 54 | Avalonia Headless 配合 Skia 渲染主窗口，覆盖浅色、深色、最小窗口、已配对列表与刷新、搜索失败、取消重试、蓝牙通道超时、直接重试配对、身份复验、协议版本、提前授权、单次蓝牙请求、手机与网络不可达、手机关闭直连、拒绝、停止、DNS、路由尚未建立、缺少接口、隧道、回连等待、信令拒绝、移动数据与用户通道错误、诊断脱敏、隐藏窗口后的自动连接、设置保存失败及忘记设备 |
 | 包结构与完整性 | 通过 | 单文件清单 195 项、5 个 ARM64 Mach-O、系统框架依赖、签名页哈希、权限、资源、ZIP 完整性和执行权限 |
 
-**重复性**　145 项核心、24 项原生蓝牙、9 项跨语言蓝牙、2 项双端会话和 38 项常规隔离测试各额外执行 40 轮，共 8,720 项次。每轮都在独立进程中运行。另用系统命令替身，在 sh、bash 的 POSIX 模式和 zsh 的 sh 模式下分别验证 52 个授权脚本场景。三种解释器合计 156 项次，不修改宿主机网络。
+**重复性**　150 项核心、24 项原生蓝牙、9 项跨语言蓝牙、2 项双端会话和 52 项常规隔离测试各额外执行 40 轮，共 9,480 项次。每轮都在独立进程中运行。另用系统命令替身，在 sh、bash 的 POSIX 模式和 zsh 的 sh 模式下分别验证 52 个授权脚本场景。三种解释器合计 156 项次，不修改宿主机网络。
 
-**补充验证**　保持正式版的等待上限不变，只调整模拟手机的回包时间。7 个涉及批准、拒绝与通道先后顺序的场景分别按 1、12、45、275、600、900、1,100 毫秒执行。界面另在 575 × 605 和 920 × 760 两种窗口尺寸下分别执行浅色、深色全流程。
+**补充验证**　保持正式版的等待上限不变，只调整模拟手机的回包时间。9 个涉及批准、拒绝与通道先后顺序的场景分别按 1、12、45、275、600、900、1,100 毫秒执行。界面另在 575 × 605 和 920 × 760 两种窗口尺寸下分别执行浅色、深色全流程。
+
+**快速返回的设备列表**　扩展界面测试暴露了一个时序问题。后台查询有时在主线程开始等待前就已完成，导致排队中的设备结果被当成旧搜索结果丢弃。用立即返回的模拟列表连续查询 15,000 次，修复前有 99 次丢失，修复后同样的测试没有丢失。现在正常完成与异常结束都会先处理已排队的界面更新，再结束本次操作。界面测试中另有 256 次空列表与非空列表交替刷新，并保留旧搜索迟到结果的检查。
+
+**两条链路交叉返回**　隔离测试发现，蓝牙与 Wi-Fi 先后申请复用同一组连接时，手机可能在 Mac 写入 Wi-Fi 答复的操作返回前就继续发起请求。旧的记录顺序偶尔会漏掉其中一条路径。新增内存流测试，在写出答复时检查复用与端口请求是否已经记录。现在两条链路都会先检查请求、记录路径，再发送答复。诊断只表明已接到有效请求，不能据此断定手机已收到答复。
+
+### 1.0.9 的五轮回归
+
+**故障范围**　如果 `Step=Signal`、`InitialClosed=true`、`InitialDataReceived=false`，并且没有端口复用、回连或拒绝记录，初始应用通道曾经通过校验，随后在未交付应用数据时关闭。这个现象不能确定防火墙是否拦截了回连，也不能说明手机已经拒绝授权。用静态地址、提前授权和两端分别通过身份验证的场景，在初始请求确认约 650 毫秒后关闭通道，复现了约 26 秒后退出的行为。
+
+| 轮次 | 检查内容 | 结果 |
+| --- | --- | --- |
+| 1 · 本机路径 | [临时地址生效后的首次 TCP 连接](Core/Network/Station.cs) | 原有 18 秒预算内，只有主机或网络不可达才会分别等待 200、450、850 毫秒后换新套接字。重试前复核接入点、地址和手机路由。[地址测试](Tests/AddressTests.cs)验证中途取消、地址失效、换网、隧道接管和路由消失都停止。系统明确拒绝和服务拒绝不会重试 |
+| 2 · 发起方式 | [单次蓝牙请求](../src/Transport/BrProxyInitial.cs)和[共享会话](../src/Transport/PairedSharingSession.cs) | Wi-Fi 发起仍为默认。提前完成两条链路身份验证及端口交换，选定一种方式发出初始请求。蓝牙和 Wi-Fi 均可接收独立回连。不并发发起，不会在一次尝试中换方式重发 |
+| 3 · 回包先后顺序 | [蓝牙模拟端](Tests/BluetoothInitial.cs)和[隔离联调](Tests/Integration.cs) | 提前到达的请求只有初始答复校验通过后才处理。活动通道的重复确认须一致。初始通道释放后，迟到确认曾导致 `DataChannel`，现已忽略且不复用旧编号。对端身份错误、手机拒绝和用户取消均停止。静默关闭后仍可回连，始终静默则超时并恢复 |
+| 4 · 操作与诊断 | [确认页](App/MainWindow.cs)、[诊断](Core/Session/ChannelProgress.cs)和[界面测试](UiTests/Program.cs) | “用蓝牙发起共享”仅对这次手动操作有效。无数据关闭后回连超时才建议改用蓝牙。确认前可取消或改回。以无网且自动连接开启的配置，复现手动蓝牙启动失败后 3 秒触发默认重试。现已暂停该重试，手动重启共享即可恢复。已建立链路后的掉线保持原策略 |
+| 5 · 兼容与交付 | 公开消息实现、真实等待时间、重复测试和 ARM64 包 | 比较测试与发布程序中的托管方法，解压复验版本、权限、资源、指南与签名。编译 Windows 的 PairedLink 和 ConnectionChecks，并在回环网络中运行 PairedLink。未运行 Windows 桌面应用 |
+
+**公开实现对照**　上游 [SessionProbe 发起普通蓝牙字节会话](https://github.com/flypigJ/commshare/blob/5bb2746f5bf7fa8924cd1d3c3e5f9a7dc5f56561/src/Transport/SessionProbe.cs#L296-L302)及[验证答复](https://github.com/flypigJ/commshare/blob/5bb2746f5bf7fa8924cd1d3c3e5f9a7dc5f56561/src/Transport/SessionProbe.cs#L417-L425)给出了独立发起的消息格式。这里沿用该格式和已配对连接，保留真实设备验证及手机同意的要求。Windows 桌面流程仍可沿用原本的 TCP 发起方式。
+
+在临时测试环境单独编译 OpenHarmony 7.0 的[通用字段和普通握手解析](https://github.com/openharmony/communication_dsoftbus/blob/7aa1de055a281d0a1279a6f76f3cf397e1ec9b4a/core/transmission/trans_channel/proxy/src/softbus_proxychannel_message.c#L1655-L1802)及[答复生成函数](https://github.com/openharmony/communication_dsoftbus/blob/7aa1de055a281d0a1279a6f76f3cf397e1ec9b4a/core/transmission/trans_channel/proxy/src/softbus_proxychannel_message.c#L1430-L1479)。测试替身负责本地设备信息、加密封装和运行环境，使用临时身份与基础字节会话。将 Mac 请求的消息体交给公开 C 函数解析并生成正常答复，再验证成功、拒绝、身份不符和重复答复等分支。对端 MTU 为 2,048、4,096、65,535、1,048,576 字节时各通过 13 项。此项补充对照没有运行完整的手机系统或厂商服务，不计入上述 307 项。
+
+**诊断格式 9**　保留格式 8 的字段。`Channel.Initial` 记录选择的发起方式 `Wifi` 或 `Bluetooth`。是否已发出或得到答复还要看 `Step`。`BluetoothAdvertised` 只记录蓝牙控制器是否提供可用于声明回连能力的本机地址，隐藏地址时仍可通过已认证的连接发送请求。`BluetoothInner` 只记录是否收到身份匹配的系统内部通道请求，应用不会接管该通道。以上字段均不包含真实地址。`Refusal=BluetoothOpen` 区分蓝牙开通拒绝与移动数据拒绝。到手机的连接还可记录 `Route.State=HostUnreachable` 或 `NetworkUnreachable`，与明确的系统拒绝分开。
+
+**真机边界**　此版本需要手机支持相应的共享请求及回连。若手机只允许特定平台、角色或其他认证条件，应用会停止。实际蓝牙、CoreWLAN、钥匙串、系统权限、蜂窝数据和商用 HarmonyOS 7 的行为尚未在真机上验证。
 
 ### 1.0.8 的五轮回归
 
@@ -228,7 +252,7 @@ CS_SANITIZE=1 bash Mac/Build/test-bluetooth.sh "$PWD/Mac/Tests/bin/Release/net10
 python3 -I Mac/Build/verify.py Mac/out/CommShare.app
 ```
 
-在允许非特权用户创建独立网络命名空间且安装了 util-linux、iproute2 的 Linux 上，可运行 `bash Mac/Build/test-isolated.sh` 复现 38 项常规隔离测试。`CS_SLOW_APPROVAL_TEST=1` 增加 12 秒后批准以及两种延迟回连。`CS_SLOW_CHANNEL_TEST=1` 增加 11 项真实时限测试，顺序等待约 7 分钟。脚本只在新命名空间的回环接口配置临时地址，退出时一并释放。若要复现包含全部 278 项测试的断网构建，先准备好锁定依赖、.NET 10 SDK、Zig 0.14.1 以及 apple-codesign 0.29.0 的 `rcodesign`。可通过 `ZIG` 和 `RCODESIGN` 指定可执行文件路径。
+在允许非特权用户创建独立网络命名空间且安装了 util-linux、iproute2 的 Linux 上，可运行 `bash Mac/Build/test-isolated.sh` 复现 52 项常规隔离测试。`CS_SLOW_APPROVAL_TEST=1` 增加 12 秒后批准以及两种延迟回连。`CS_SLOW_CHANNEL_TEST=1` 增加 13 项真实时限测试，顺序等待约 8 分钟。脚本只在新命名空间的回环接口配置临时地址，退出时一并释放。若要复现包含全部 307 项测试的断网构建，先准备好锁定依赖、.NET 10 SDK、Zig 0.14.1 以及 apple-codesign 0.29.0 的 `rcodesign`。可通过 `ZIG` 和 `RCODESIGN` 指定可执行文件路径。
 
 Linux 上的蓝牙测试额外使用 Clang 19 和 [libobjc2 v2.3](https://github.com/gnustep/libobjc2/tree/v2.3)。将 `CS_OBJC_ROOT` 指向包含 `include/objc` 与 `lib/libobjc.so` 的安装目录，必要时设置 `CLANG`。未设置该目录的 Linux 构建会跳过 33 个原生及跨语言测试。Apple 平台使用系统 Objective-C 运行时和 Foundation。两种平台都将 [Bluetooth.m](Native/Bluetooth.m) 原样编译到单独的测试目标中，使用测试专用的蓝牙接口和可手动推进的队列。
 
@@ -266,8 +290,8 @@ unshare --user --map-root-user --net /bin/sh -ec '
 | AuthorizeAhead、AuthorizeAddress、AdminDenied、AdminTimeout | 先授权模式下，手机应在 Mac 完成授权后才收到连接请求。普通模式无需地址调整时不应弹窗。 |
 | GroupClosed、WifiDetached、WifiUnconfirmed、NetworkChanged | 分别核对手机是否主动关闭、网卡失去关联、定位权限不足或接入点确实变化。 |
 | DhcpTimeout、AddressSetup、AddressLost、HelperExited | 查看最后一步和诊断中的地址模式、耗时和来源，核对网卡、临时地址和路由。 |
-| LocalNetwork、LinkAuthentication、DataChannel | Mac 入站和本地网络许可、实际无线网卡地址、手机二次认证和反向业务连接。 |
-| ChannelOpenTimeout、SignalTimeout、SignalProfile | 先区分初始数据、成功状态和是否收到连接，再核对本地网络和入站连接许可。仅凭超时无法确定原因。 |
+| LocalNetwork、TcpUnreachable、LinkAuthentication、DataChannel | Mac 入站和本地网络许可、实际无线网卡地址、手机二次认证和反向业务连接。 |
+| ChannelOpenTimeout、SignalTimeout、SignalProfile | 核对 `Initial`、最后一步、初始数据及回连记录。若 Wi-Fi 初始通道无数据关闭且没有回连，可手动选用蓝牙发起。仅凭超时无法确定原因。 |
 | MobileTimeout、MobileUnavailable、UserTimeout | 核对 `Channel.Step`、`MobileReady`、`Signal`、`User` 与配置到达状态。 |
 | MobileDeclined、MobileConfiguration、RouteTimeout、RouteDenied | 手机能否使用移动数据、提供有效配置并接受当前源地址。 |
 | OtherRoute、AddressConflict | 查看具体检查目标和原因，按提示核对隧道、网卡、网关、子网或源地址。 |

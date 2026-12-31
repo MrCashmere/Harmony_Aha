@@ -27,6 +27,7 @@ internal sealed class OfflineClient : IMobileClient
     internal bool RejectUpdate, OmitChannel;
     internal TaskCompletionSource? ApprovalGate;
     internal int EarlyRequests;
+    internal bool LastBluetoothStart;
     internal RouteDetails? RouteProblem;
     internal (Fault Fault, ChannelDetails Channel)? ChannelProblem;
     internal TaskCompletionSource? CallbackGate;
@@ -88,8 +89,11 @@ internal sealed class OfflineClient : IMobileClient
         await Task.Delay(40, token);
         Profile = new(phone, false);
     }
-    public async Task ConnectAsync(bool automatic, IFeedback ui, CancellationToken token, bool authorizeAhead = false)
+    public async Task ConnectAsync(bool automatic, IFeedback ui, CancellationToken token, bool authorizeAhead = false, bool bluetoothStart = false)
     {
+        if (automatic && bluetoothStart)
+            throw new InvalidOperationException("Automatic connection selected the manual Bluetooth option");
+        LastBluetoothStart = bluetoothStart;
         Shares++;
         if (RouteProblem is { Target: RouteTarget.Internet } preflight)
         {
@@ -135,10 +139,18 @@ internal sealed class OfflineClient : IMobileClient
                 await Task.Delay(70, token);
                 throw missing.Failure(Fault.RouteMissing);
             }
+            if (RouteProblem is { State: RouteState.HostUnreachable or RouteState.NetworkUnreachable } unreachable)
+            {
+                ui.Report(new(Phase.LinkAuthentication, Route: unreachable));
+                await Task.Delay(70, token);
+                throw unreachable.Failure(Fault.TcpUnreachable);
+            }
             if (ChannelProblem is { } failure)
             {
                 ui.Report(new(Phase.LinkAuthentication));
-                ui.Report(new(Phase.OpenChannel, Channel: new(ChannelStep.Endpoint)));
+                if (failure.Channel.Initial != (bluetoothStart ? ChannelPath.Bluetooth : ChannelPath.Wifi))
+                    throw new InvalidOperationException("Wrong initial transport");
+                ui.Report(new(Phase.OpenChannel, Channel: new(ChannelStep.Endpoint, Initial: failure.Channel.Initial)));
                 ui.Report(new(Phase.OpenChannel, Channel: failure.Channel with { ElapsedMs = 500 }));
                 if (CallbackGate != null)
                     await CallbackGate.Task.WaitAsync(token);
@@ -152,6 +164,8 @@ internal sealed class OfflineClient : IMobileClient
                 throw new ShareException(Fault.LinkLost);
             ui.Report(new(Phase.LinkOnly, Fault.Dns, CanUsePhoneDns: SuggestDns));
             await check.Task.WaitAsync(token);
+            if (Drop)
+                throw new ShareException(Fault.LinkLost);
             ui.Report(new(Phase.Online));
             ui.Traffic(new(10000, 2300));
             await Task.Delay(50, token);
@@ -302,7 +316,7 @@ internal static class Program
         using (var report = System.Text.Json.JsonDocument.Parse(model.Diagnostics()))
         {
             var root = report.RootElement;
-            Expect(root.GetProperty("format").GetInt32() == 8 && root.GetProperty("selectedSystemPaired").GetBoolean() &&
+            Expect(root.GetProperty("format").GetInt32() == 9 && root.GetProperty("selectedSystemPaired").GetBoolean() &&
                 !root.GetProperty("paired").GetBoolean());
             Expect(root.GetProperty("events").EnumerateArray().Last().GetProperty("NativeCode").GetString() == "0xE00002BC");
         }
@@ -376,13 +390,19 @@ internal static class Program
         await Capture("05-saved");
         await Click("connect");
         await Capture("06-confirm");
+        var manual = Find<ToggleSwitch>("bluetooth-start");
+        Expect(manual.IsChecked == false && manual.IsEffectivelyEnabled);
+        manual.IsChecked = true;
+        await Capture("47-bluetooth-start");
         Expect(Find<Button>("confirm-early").Classes.Contains("main") && !Find<Button>("confirm-connect").Classes.Contains("main"));
         Expect(client.EarlyRequests == 0 && client.Shares == 0);
         await Click("back");
         Expect(client.Shares == 0);
         await Click("connect");
+        Expect(Find<ToggleSwitch>("bluetooth-start").IsChecked == false);
         await Click("confirm-connect");
         await Until(() => model.State.Phase == Phase.LinkOnly);
+        Expect(!client.LastBluetoothStart);
         await Capture("07-no-dns");
         await Click("check");
         await Until(() => model.State.Phase == Phase.Online && model.Rate.Received >= 0);
@@ -466,7 +486,7 @@ internal static class Program
         Expect(client.Restores == 4 && !model.Busy && client.EarlyRequests == 0);
         await Click("connect");
         await Capture("25-confirm-compact");
-        foreach (string id in new[] { "confirm-early", "confirm-connect", "back" })
+        foreach (string id in new[] { "confirm-early", "confirm-connect", "back", "bluetooth-start" })
             ExpectInWindow(id);
         client.GroupEnds = true;
         await Click("confirm-connect");
@@ -515,6 +535,8 @@ internal static class Program
         foreach (var (target, state, last, fault, screen) in new[] {
             (RouteTarget.Phone, RouteState.NoInterface, Phase.Addressing, Fault.RouteUnreadable, "28-route-unknown"),
             (RouteTarget.Internet, RouteState.Tunnel, Phase.Preflight, Fault.OtherRoute, "29-route-tunnel"),
+            (RouteTarget.Phone, RouteState.HostUnreachable, Phase.LinkAuthentication, Fault.TcpUnreachable, "52-unreachable-host"),
+            (RouteTarget.Phone, RouteState.NetworkUnreachable, Phase.LinkAuthentication, Fault.TcpUnreachable, "53-unreachable-network"),
             (RouteTarget.Phone, RouteState.Missing, Phase.ConfirmAddress, Fault.RouteMissing, "30-route-missing") })
         {
             client.RouteProblem = new(target, state);
@@ -553,9 +575,22 @@ internal static class Program
         var waiting = new ChannelDetails(ChannelStep.Signal, 25500, ChannelPath.Bluetooth, ChannelPath.Bluetooth,
             InitialAccepted: true, InitialClosed: true, InitialDataReceived: true);
         var silent = new ChannelDetails(ChannelStep.Signal, 25949, InitialClosed: true);
+        var proposed = new ProgressInfo(Phase.Failed, Fault.SignalTimeout, Channel: silent);
+        Expect(Words.SuggestBluetooth(proposed));
+        foreach (var skip in new[] { silent with { Initial = ChannelPath.Bluetooth }, silent with { InitialClosed = false },
+            silent with { Incoming = IncomingOpen.UnsupportedBluetooth }, silent with { InitialDataReceived = true },
+            silent with { InitialAccepted = true }, silent with { Reuse = ChannelPath.Wifi },
+            silent with { Endpoint = ChannelPath.Bluetooth }, silent with { Signal = ChannelPath.Wifi } })
+            Expect(!Words.SuggestBluetooth(proposed with { Channel = skip }));
+        Expect(!Words.SuggestBluetooth(proposed with { Fault = Fault.MobileDeclined }));
+        var br = new ChannelDetails(ChannelStep.InitialReply, 10001, Initial: ChannelPath.Bluetooth);
+        Expect(Words.Failure(new(Phase.Failed, Fault.DataChannel, Channel: br)).Contains("验证蓝牙共享通道"));
+        Expect(!Words.Failure(new(Phase.Failed, Fault.LocalNetwork)).Contains("防火墙"));
         foreach (var (fault, details, screen) in new[]
         {
             (Fault.SignalTimeout, silent, "44-silent-close"),
+            (Fault.ChannelOpenTimeout, br, "49-bluetooth-timeout"),
+            (Fault.SignalTimeout, silent with { Initial = ChannelPath.Bluetooth, BluetoothInner = true }, "50-bluetooth-no-return"),
             (Fault.SignalTimeout, silent with { InitialDataReceived = true }, "45-unrecognized-data"),
             (Fault.SignalTimeout, silent with { Incoming = IncomingOpen.Tcp }, "46-incoming-signal"),
             (Fault.SignalTimeout, waiting, "33-signal-timeout"),
@@ -567,17 +602,28 @@ internal static class Program
         })
         {
             client.ChannelProblem = (fault, details);
+            int before = client.Shares;
+            bool suggested = Words.SuggestBluetooth(model.State);
             await Click("retry");
+            var mode = Find<ToggleSwitch>("bluetooth-start");
+            Expect(mode.IsChecked == suggested && client.Shares == before);
+            if (suggested)
+            {
+                Expect(details == br);
+                client.CallbackGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            }
+            mode.IsChecked = details.Initial == ChannelPath.Bluetooth;
             await Click("confirm-early");
             if (client.CallbackGate != null)
             {
-                await Until(() => model.State.Channel?.Step == ChannelStep.Signal);
-                await Capture("32-wait-signal");
+                await Until(() => model.State.Channel?.Step == details.Step);
+                await Capture(suggested ? "48-wait-bluetooth" : "32-wait-signal");
                 ExpectInWindow("cancel");
                 client.CallbackGate.SetResult();
                 client.CallbackGate = null;
             }
             await model.Current;
+            Expect(client.Shares == before + 1 && client.LastBluetoothStart == (details.Initial == ChannelPath.Bluetooth));
             Expect(model.LastStep == Phase.OpenChannel && model.State.Channel == details && model.State.Fault == fault);
             Expect(model.Saved != null && !Words.Failure(model.State).Contains("VPN"));
             await Capture(screen);
@@ -587,12 +633,16 @@ internal static class Program
             if (details == silent)
             {
                 Expect(Words.Failure(model.State).Contains("未收到手机确认或回连") &&
+                    Words.Failure(model.State).Contains("蓝牙") &&
                     !Words.Failure(model.State).Contains("权限") && !Words.ChannelHint(details).Contains("防火墙"));
                 await Click("signal-log");
                 ExpectInWindow("export");
                 await Click("home");
                 Expect(model.State.Fault == Fault.SignalTimeout && !model.Busy);
             }
+            if (details.Initial == ChannelPath.Bluetooth)
+                Expect(!Words.SuggestBluetooth(model.State) && Words.Failure(model.State).Contains("蓝牙") &&
+                    Words.ChannelLabel(details).Contains("蓝牙发起"));
             if (screen == "45-unrecognized-data")
                 Expect(Words.Failure(model.State).Contains("未识别"));
             if (screen == "46-incoming-signal")
@@ -602,11 +652,14 @@ internal static class Program
             var root = json.RootElement;
             var last = root.GetProperty("events").EnumerateArray().Last();
             var channel = last.GetProperty("Channel");
-            Expect(root.GetProperty("format").GetInt32() == 8 && root.GetProperty("lastStep").GetString() == "OpenChannel");
+            Expect(root.GetProperty("format").GetInt32() == 9 && root.GetProperty("lastStep").GetString() == "OpenChannel");
             Expect(last.GetProperty("Fault").GetString() == fault.ToString());
-            Expect(channel.EnumerateObject().Count() == 13 && channel.GetProperty("Step").GetString() == details.Step.ToString() &&
+            Expect(channel.EnumerateObject().Count() == 16 && channel.GetProperty("Step").GetString() == details.Step.ToString() &&
                 channel.GetProperty("ElapsedMs").GetInt64() == details.ElapsedMs &&
                 channel.GetProperty("InitialDataReceived").GetBoolean() == details.InitialDataReceived &&
+                channel.GetProperty("Initial").GetString() == details.Initial.ToString() &&
+                channel.GetProperty("BluetoothInner").GetBoolean() == details.BluetoothInner &&
+                channel.GetProperty("BluetoothAdvertised").GetBoolean() == details.BluetoothAdvertised &&
                 channel.GetProperty("ReusedEndpoint").GetBoolean() == details.ReusedEndpoint &&
                 channel.GetProperty("Endpoint").GetString() == details.Endpoint.ToString() &&
                 channel.GetProperty("Signal").GetString() == details.Signal.ToString() &&
@@ -617,10 +670,43 @@ internal static class Program
         await Click("journal");
         await Capture("37-channel-journal");
         ExpectInWindow("export");
+        await Click("home");
+        client.ChannelProblem = (Fault.MobileDeclined, br with { Refusal = RefusalSource.BluetoothOpen, ElapsedMs = 140 });
+        await Click("retry");
+        var selection = Find<ToggleSwitch>("bluetooth-start");
+        Expect(selection.IsChecked == false);
+        selection.IsChecked = true;
+        int grants = client.EarlyRequests;
+        await Click("confirm-connect");
+        await model.Current;
+        Expect(client.EarlyRequests == grants && client.LastBluetoothStart && !Words.SuggestBluetooth(model.State));
+        Expect(model.State.Fault == Fault.MobileDeclined && Words.Failure(model.State).Contains("蓝牙共享请求"));
+        await Capture("51-bluetooth-denied");
+        await Click("retry");
+        Expect(Find<ToggleSwitch>("bluetooth-start").IsChecked == false);
+        await Click("back");
+        foreach (var state in new[] { RouteState.HostUnreachable, RouteState.NetworkUnreachable })
+        {
+            var info = new ProgressInfo(Phase.Failed, Fault.TcpUnreachable, Route: new(RouteTarget.Phone, state));
+            Expect(Words.Failure(info).Contains("Wi‑Fi") && !Words.Failure(info).Contains("VPN"));
+        }
         window.Close();
     }
     private static async Task ExerciseInterruptions()
     {
+        // The paired list can already be cached. A synchronous result must
+        // reach the model before the search generation is retired.
+        var cached = new OfflineClient();
+        var listing = new PanelModel(cached);
+        for (int i = 0; i < 256; i++)
+        {
+            cached.PairedEmpty = i % 3 == 0;
+            listing.ListPaired();
+            await listing.Current;
+            Expect(!listing.Busy && listing.State.Phase == Phase.Ready);
+            Expect(cached.PairedEmpty ? listing.Phones.Count == 0 : listing.Phones.Single() == OfflineClient.Phone);
+        }
+        Expect(cached.PairedLists == 256 && cached.NearbySearches == 0);
         var client = new OfflineClient { Profile = new(OfflineClient.Phone, true), Idle = true };
         model = new(client);
         window = new(model, () => { }) { Width = 580, Height = 620 };
@@ -644,12 +730,37 @@ internal static class Program
             Expect(client.Shares == 0 && !model.Busy);
         }
         await Capture("38-return-from-menu");
+        client.ChannelProblem = (Fault.SignalTimeout, new(ChannelStep.Signal, 25654,
+            InitialClosed: true, Initial: ChannelPath.Bluetooth));
+        await Click("connect");
+        Find<ToggleSwitch>("bluetooth-start").IsChecked = true;
+        await Click("confirm-early");
+        await model.Current;
+        Expect(client.LastBluetoothStart && client.Shares == 1 && model.State.Fault == Fault.SignalTimeout);
+        await Capture("54-bluetooth-retry-paused");
+        window.Hide();
+        // With offline auto-connect enabled, the normal retry timer used to
+        // start a second request on Wi-Fi after a manual Bluetooth failure.
+        await Task.Delay(3300);
+        await model.TickAsync();
+        await model.Current;
+        Expect(model.AutoPaused && !model.Busy && client.Shares == 1 && client.LastBluetoothStart);
+        window.Show();
+        client.ChannelProblem = null;
+        model.Share(bluetoothStart: true);
+        await Until(() => model.Live);
+        client.Drop = true;
+        model.Recheck();
+        await model.Current;
+        Expect(model.State.Fault == Fault.LinkLost && !model.AutoPaused && client.LastBluetoothStart);
+        client.Drop = false;
         var progress = new ChannelDetails(ChannelStep.Modem, 500, Signal: ChannelPath.Bluetooth);
         client.ChannelProblem = (Fault.GroupClosed, progress);
         client.OmitChannel = true;
         model.Share();
         await model.Current;
-        Expect(model.State.Fault == Fault.GroupClosed && model.LastStep == Phase.OpenChannel);
+        Expect(model.State.Fault == Fault.GroupClosed && model.LastStep == Phase.OpenChannel &&
+            !model.AutoPaused && !client.LastBluetoothStart);
         Verify(model.State.Channel == progress && model.Events[^1].Channel == progress, "missing channel on disconnect");
         await Capture("39-interrupted-channel");
         client.OmitChannel = false;
@@ -663,7 +774,7 @@ internal static class Program
         using (var parsed = System.Text.Json.JsonDocument.Parse(model.Diagnostics()))
         {
             var last = parsed.RootElement.GetProperty("events").EnumerateArray().Last().GetProperty("Channel");
-            Expect(last.EnumerateObject().Count() == 14 && last.GetProperty("Step").GetString() == "Activation" &&
+            Expect(last.EnumerateObject().Count() == 17 && last.GetProperty("Step").GetString() == "Activation" &&
                 last.GetProperty("Refusal").GetString() == "Initial");
         }
         await Capture("42-late-refusal");
@@ -728,7 +839,7 @@ internal static class Program
         window.Hide();
         await model.TickAsync();
         await Until(() => model.Live);
-        Expect(!window.IsVisible && client.Shares == 1 && client.EarlyRequests == 0);
+        Expect(!window.IsVisible && client.Shares == 1 && client.EarlyRequests == 0 && !client.LastBluetoothStart);
         window.Show();
         await Capture("43-menu-reconnect");
         ExpectInWindow("disconnect");

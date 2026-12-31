@@ -52,7 +52,7 @@ internal enum RouteTarget { Default, Internet, Phone, Dns, Website }
 internal enum RouteState
 {
     Missing, Direct, ViaPhone, Tunnel, OtherInterface, OtherGateway, OtherSource,
-    Blocked, Denied, Timeout, NoInterface, Unreadable
+    Blocked, Denied, Timeout, NoInterface, Unreadable, HostUnreachable, NetworkUnreachable
 }
 
 // Only expose what was being checked and the outcome. Never export command

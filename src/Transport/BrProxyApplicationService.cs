@@ -8,7 +8,7 @@ using HwCommShare.Independent.Protocol;
 namespace HwCommShare.Independent;
 
 /// <summary>Application sessions over routed BR frames. The physical BR reader remains with the runtime.</summary>
-public sealed class BrProxyApplicationService : IAsyncDisposable
+public sealed partial class BrProxyApplicationService : IAsyncDisposable
 {
     private readonly Action<SharingEvent>? progress;
     private readonly Func<CancellationToken, Task>? waitForActivation;
@@ -60,14 +60,21 @@ public sealed class BrProxyApplicationService : IAsyncDisposable
         :this(inbox,auth.Key,auth.AuthSequence,auth.Own.SoftBusUuid,auth.PeerUuid,pid,uid,admit,handler,token,alternateKey,alternateAuthSequence){}
     internal BrProxyApplicationService(ISessionProbeTransport inbox,ReadOnlyMemory<byte> key,long authSequence,string ownUuid,string peerUuid,int pid,int uid,Func<string,bool> admit,Func<IApplicationByteSession,CancellationToken,Task> handler,CancellationToken token,
         ReadOnlyMemory<byte> alternateKey=default,long alternateAuthSequence=0,
-        Action<SharingEvent>? progress=null, Func<CancellationToken, Task>? waitForActivation=null)
+        Action<SharingEvent>? progress=null, Func<CancellationToken, Task>? waitForActivation=null,
+        SharedModemRuntime? initialModem=null)
     {
         this.progress = progress;
         this.waitForActivation = waitForActivation;
         this.inbox=inbox;this.key=key;this.authSequence=authSequence;this.alternateKey=alternateKey;this.alternateAuthSequence=alternateAuthSequence;
         this.ownUuid=ownUuid;this.peerUuid=peerUuid;this.pid=pid;this.uid=uid;this.admit=admit;this.handler=handler;
         outerSequence=BinaryPrimitives.ReadInt64LittleEndian(RandomNumberGenerator.GetBytes(8))&0x3FFFFFFFFFFFFFFE;
-        life=CancellationTokenSource.CreateLinkedTokenSource(token);reader=ReadAsync();
+        life=CancellationTokenSource.CreateLinkedTokenSource(token);
+        if (initialModem != null)
+        {
+            initialOpen = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            reader = StartWithInitialAsync(initialModem);
+        }
+        else reader=ReadAsync();
     }
     private void Record(object value){events.Enqueue(value);while(events.Count>128)events.TryDequeue(out _);}
     private async Task Send(byte[] bytes,int flag,CancellationToken token)
@@ -104,6 +111,8 @@ public sealed class BrProxyApplicationService : IAsyncDisposable
     // reader running while waiting for at most one encrypted user open.
     private async Task<(ConnectionFrame Frame, bool Resumed)> NextAsync()
     {
+        if (beforeInitialAck.TryDequeue(out var buffered))
+            return (buffered, false);
         reading ??= inbox.ReadFrameAsync(TimeSpan.FromMinutes(1), life.Token);
         if (earlyUser is { } held && await Task.WhenAny(held.Approval, reading) == held.Approval)
         {
@@ -128,6 +137,13 @@ public sealed class BrProxyApplicationService : IAsyncDisposable
             DeviceManagerProtocol.Packet packet;
             try{packet=DeviceManagerProtocol.Parse(frame.Payload);}
             catch(Exception ex)when(ex is InvalidDataException or ArgumentException){Record(new{kind="MalformedBrProxyPacketIgnored",reason=ex.GetType().Name});continue;}
+            if (initialSession != null && packet.ReceiverChannelId == initialSession.Local && packet.Type == 2)
+            {
+                // IDs are never recycled on this connection. A delayed ACK
+                // cannot revive a reset session or terminate its successors.
+                if (!initialSession.Closed) ValidateRepeatedAck(packet, initialSession);
+                continue;
+            }
             if(packet.Type==1)
             {
                 if(!TryDecryptControlWithPeerKeys(packet,out var document,out var matchedKey,out long matchedSeq)||document is null)
@@ -139,6 +155,7 @@ public sealed class BrProxyApplicationService : IAsyncDisposable
                     {
                         if(!root.TryGetProperty("DEVICE_ID",out var devProp)||devProp.GetString()!=peerUuid)
                         {Record(new{kind="UnownedNativeInnerHandshakeIgnored"});continue;}
+                        progress?.Invoke(SharingEvent.BluetoothInner);
                         Record(new{kind="NativeInnerHandshakeNotOwned"});continue;
                     }
                     string name=root.TryGetProperty("DST_BUS_NAME",out var dstProp)?dstProp.GetString()??"":"";
@@ -198,7 +215,13 @@ public sealed class BrProxyApplicationService : IAsyncDisposable
                 using var document=AuthenticatedProxyProtocol.DecryptControl(packet,target.AuthKey.Span,target.AuthSeq);
                 if(document.RootElement.GetProperty("IDENTITY").GetString()!=target.Incoming.Identity)throw new InvalidDataException("Application control identity changed.");
                 if(packet.Type==4)await Send(AuthenticatedProxyProtocol.CreateControl(5,target.Local,target.Incoming.PeerChannelId,target.Incoming.Identity,target.AuthKey.Span,target.AuthSeq),3,life.Token);
-                if(packet.Type==3)target.Close();continue;
+                if (packet.Type == 3 && target.Close() && target == initialSession)
+                {
+                    initialOwner!.Handshake.InitialClosed();
+                    progress?.Invoke(SharingEvent.InitialClosed);
+                    target.Done.TrySetResult();
+                }
+                continue;
             }
             if(packet.Type!=0)throw new InvalidDataException("Unexpected application packet type.");
             var business=target.Assembler.Accept(packet);if(business is null)continue;
@@ -207,7 +230,13 @@ public sealed class BrProxyApplicationService : IAsyncDisposable
             {
                 if(business.Flags==1)throw new InvalidDataException("Unsolicited application ACK.");
                 if(business.Flags==2){byte[] ack=new byte[4];BinaryPrimitives.WriteInt32BigEndian(ack,business.Sequence);await target.SendPacket(business.Sequence,1,ack,life.Token);}
-                target.Post(business.Payload);delivered=true;
+                if (target == initialSession)
+                {
+                    if (business.Payload.Length > target.Mtu)
+                        throw new InvalidDataException("Initial application MTU exceeded.");
+                    initialOwner!.ObserveInitialStatus(business.Payload);
+                }
+                else { target.Post(business.Payload);delivered=true; }
             }
             finally{if(!delivered)CryptographicOperations.ZeroMemory(business.Payload);}
         }
@@ -237,6 +266,8 @@ public sealed class BrProxyApplicationService : IAsyncDisposable
             reading = null;
         }
         earlyUser = null;
+        while (beforeInitialAck.TryDequeue(out var buffered))
+            CryptographicOperations.ZeroMemory(buffered.Payload);
         var owned=sessions.Values.ToArray();
         foreach(var session in owned)
         {

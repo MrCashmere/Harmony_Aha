@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using HwCommShare.Independent;
 
 namespace CommShare.Mac;
@@ -520,6 +521,73 @@ internal sealed class StationLink(IStationPlatform platform, Station station, Of
                 throw PhonePathError(path);
         }
         throw new ShareException(Fault.AddressSetup);
+    }
+    // A new address may be visible before a usable local path exists.
+    // Only retry the TCP connect, never an identity or application message.
+    internal async Task<TcpClient> OpenControlAsync(IFeedback ui, CancellationToken token,
+        Func<TcpClient, CancellationToken, Task>? dial = null)
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
+        budget.CancelAfter(TimeSpan.FromSeconds(18));
+        var ct = budget.Token;
+        int[] delays = [200, 450, 850];
+        try
+        {
+            for (int attempt = 0; ; attempt++)
+            {
+                ct.ThrowIfCancellationRequested();
+                await RequireOwnedAsync(ct);
+                RequireAddresses();
+                if (attempt > 0)
+                {
+                    if (Contains(offer.OwnerIp) || platform.SubnetInUseElsewhere(Name, offer.OwnerIp))
+                        throw new ShareException(Fault.AddressConflict);
+                    var path = await PhonePathAsync(ct);
+                    if (path is not (RouteState.Direct or RouteState.ViaPhone))
+                        throw PhonePathError(path);
+                    await RequireOwnedAsync(ct);
+                    RequireAddresses();
+                }
+                var client = new TcpClient(AddressFamily.InterNetwork) { NoDelay = true };
+                bool connected = false;
+                try
+                {
+                    if (dial == null)
+                    {
+                        client.Client.Bind(new IPEndPoint(ControlAddress, 0));
+                        await client.ConnectAsync(offer.OwnerIp, offer.AuthPort, ct);
+                    }
+                    else await dial(client, ct);
+                    ct.ThrowIfCancellationRequested();
+                    await RequireOwnedAsync(ct);
+                    RequireAddresses();
+                    connected = true;
+                    return client;
+                }
+                catch (SocketException error)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (error.SocketErrorCode == SocketError.AccessDenied)
+                        throw new ShareException(Fault.LocalNetwork);
+                    if (error.SocketErrorCode is not (SocketError.HostUnreachable or SocketError.NetworkUnreachable))
+                        throw new ShareException(Fault.TcpUnreachable);
+                    var route = new RouteDetails(RouteTarget.Phone, error.SocketErrorCode == SocketError.HostUnreachable
+                        ? RouteState.HostUnreachable : RouteState.NetworkUnreachable);
+                    if (attempt >= delays.Length)
+                        throw route.Failure(Fault.TcpUnreachable);
+                    ui.Report(new(Phase.LinkAuthentication, Route: route));
+                }
+                finally
+                {
+                    if (!connected) client.Dispose();
+                }
+                await platform.WaitAsync(delays[attempt], ct);
+            }
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            throw new ShareException(Fault.TcpUnreachable);
+        }
     }
     internal async Task<AssignedSharingSource> SelectSourceAsync(CancellationToken token)
     {
