@@ -4,26 +4,72 @@
 
 ## 已完成的验证
 
-1.0.10（构建 11）在 Linux x86-64 上构建并测试，输出目标为 `osx-arm64`。还原仅使用空源和已缓存的锁定包。完整构建在独立网络命名空间内执行，仅有回环接口，无外网路由。
+1.0.11（构建 12）在 Linux x86-64 上构建并测试，输出目标为 `osx-arm64`。还原仅使用空源和已缓存的锁定包。完整构建在独立网络命名空间内执行，仅有回环接口，无外网路由。
 
 | 检查 | 结果 | 覆盖范围 |
 | --- | --- | --- |
 | Release 构建 | 4 个项目通过，0 警告、0 错误 | 核心、桌面、协议测试、界面测试 |
 | 原生蓝牙 | 24 / 24 | 真实 Objective-C ARC 代码，覆盖延迟销毁、取消、启动失败、迟到与重复回调、已配对列表、停止确认、状态轮询、分阶段超时、服务查询重试、首包早到、缓冲上限、立即打开和关闭通道 |
 | 跨语言蓝牙 | 9 / 9 | C# 通过 P/Invoke 调用原生库，验证设备回调、取消与重试、已开通道、系统错误码、各阶段超时、首帧拆分、数据帧回传及关闭 |
-| 核心 | 158 / 158 | 帧边界、MTU 分包、并发、取消、超时、手机确认、授权码清理、已配对设备认证、证书请求、压缩、拒绝、配对记录保护、组协商、组复用与释放、通道时序与回连、分阶段授权、地址选择、Darwin 路由查询与临时网关、切换和恢复 |
+| 核心 | 164 / 164 | 帧边界、MTU 分包、并发、取消、超时、手机确认、授权码清理、已配对设备认证、证书请求、压缩、拒绝、配对记录保护、组协商、组复用与释放、通道时序与回连、分阶段授权、地址选择、Darwin 路由查询与临时网关、切换和恢复 |
 | 双端会话 | 2 / 2 | 两个本机 IPv4 地址上的 TCP 通信、加密通道、业务流、移动数据请求及撤销，配置通知与路由请求并发到达 |
-| 完全隔离的联调 | 80 / 80 | 78 种共享流程，包含蓝牙与 Wi-Fi 回连、先后顺序变化、真实超时、拒绝与回滚。另有 UDP DNS 解析及 TCP 和 TLS 域名与状态码检查 |
-| 界面 | 61 / 61 | Avalonia Headless 配合 Skia 渲染主窗口，覆盖浅色、深色、最小窗口、已配对列表与刷新、搜索失败、取消重试、蓝牙通道超时、直接重试配对、身份复验、协议版本、提前授权、单次蓝牙请求、手机与网络不可达、手机关闭直连、拒绝、停止、DNS、路由尚未建立、缺少接口、隧道、回连等待、信令拒绝、移动数据与用户通道错误、诊断脱敏、隐藏窗口后的自动连接、设置保存失败及忘记设备 |
+| 完全隔离的联调 | 101 / 101 | 99 种共享流程，包含蓝牙与 Wi-Fi 回连、先后顺序变化、真实超时、拒绝与回滚。另有 UDP DNS 解析及 TCP 和 TLS 域名与状态码检查 |
+| 界面 | 64 / 64 | Avalonia Headless 配合 Skia 渲染主窗口，覆盖浅色、深色、最小窗口、已配对列表与刷新、搜索失败、取消重试、蓝牙通道超时、直接重试配对、身份复验、协议版本、提前授权、单次蓝牙请求、手机与网络不可达、手机关闭直连、拒绝、停止、DNS、路由尚未建立、缺少接口、隧道、回连等待、信令拒绝、移动数据与用户通道错误、诊断脱敏、隐藏窗口后的自动连接、设置保存失败及忘记设备 |
 | 包结构与完整性 | 通过 | 单文件清单 195 项、5 个 ARM64 Mach-O、系统框架依赖、签名页哈希、权限、资源、ZIP 完整性和执行权限 |
 
-**重复性**　158 项核心、24 项原生蓝牙、9 项跨语言蓝牙、2 项双端会话和 64 项常规隔离测试各额外执行 40 轮，共 10,280 项次。每轮都在独立进程中运行。另用系统命令替身，在 sh、bash 的 POSIX 模式和 zsh 的 sh 模式下分别验证 52 个授权脚本场景。三种解释器合计 156 项次，不修改宿主机网络。
+**重复性**　164 项核心、24 项原生蓝牙、9 项跨语言蓝牙、2 项双端会话和 84 项常规隔离测试各额外执行 40 轮，共 11,320 项次。每轮都在独立进程中运行。另用系统命令替身，在 sh、bash 的 POSIX 模式和 zsh 的 sh 模式下分别验证 52 个授权脚本场景。三种解释器合计 156 项次，不修改宿主机网络。
+
+**ARM64 蓝牙队列**　将原生蓝牙代码和测试替身分别按两种优化级别交叉编译。Linux ARM64 上的 libobjc2 在优化测试替身时会额外复制入队的栈块，导致模拟搜索对象未按时释放。8 种编译组合将问题定位到测试队列。测试替身现在只由队列和定时器的强引用槽保存回调。正式版继续使用系统调度队列。两种架构上分别验证了 2,014 次模拟搜索对象释放，未出现悬空委托。
 
 **补充验证**　保持正式版的等待上限不变，只调整模拟手机的回包时间。9 个涉及批准、拒绝与通道先后顺序的场景分别按 1、12、45、275、600、900、1,100 毫秒执行。界面另在 575 × 605 和 920 × 760 两种窗口尺寸下分别执行浅色、深色全流程。
 
 **快速返回的设备列表**　扩展界面测试暴露了一个时序问题。后台查询有时在主线程开始等待前就已完成，导致排队中的设备结果被当成旧搜索结果丢弃。用立即返回的模拟列表连续查询 15,000 次，修复前有 99 次丢失，修复后同样的测试没有丢失。现在正常完成与异常结束都会先处理已排队的界面更新，再结束本次操作。界面测试中另有 256 次空列表与非空列表交替刷新，并保留旧搜索迟到结果的检查。
 
 **两条链路交叉返回**　隔离测试发现，蓝牙与 Wi-Fi 先后申请复用同一组连接时，手机可能在 Mac 写入 Wi-Fi 答复的操作返回前就继续发起请求。旧的记录顺序偶尔会漏掉其中一条路径。新增内存流测试，在写出答复时检查复用与端口请求是否已经记录。现在两条链路都会先检查请求、记录路径，再发送答复。诊断只表明已接到有效请求，不能据此断定手机已收到答复。
+
+### 1.0.11 的五轮回归
+
+**结论**　初始应用握手和移动数据授权分属不同阶段。现场记录中，蓝牙和临时 Wi-Fi 身份验证都已完成，返回的组主地址与当前直连一致。蓝牙初始通道在握手后约 0.72 秒关闭，未见应用确认、拒绝码、同组请求、端口请求或回连。25 秒等待期结束后，应用进入恢复流程。该次系统防火墙检查为关闭。前一次隧道路由冲突发生在预检，不能解释后来这次超时。这些现象无法确定手机有没有尝试回连，也无法确定商用系统的内部决定。
+
+| 轮次 | 重点 | 结果 |
+| --- | --- | --- |
+| 1 | 历史诊断与故障阶段 | 逐次核对搜索、配对、管理员授权、临时地址、默认路由、初始握手和共享确认。用新版界面逻辑回放 6 份诊断中 281 条事件的阶段、错误、路由与通道字段。旧格式缺失的状态不当作已观测事实。末尾仍在等待的一次没有计为超时。 |
+| 2 | Windows 与公开协议 | 将上游固定到 [5bb2746](https://github.com/flypigJ/commshare/tree/5bb2746f5bf7fa8924cd1d3c3e5f9a7dc5f56561)。共 297 组报文逐字节相同，187 项字段或约定相同。差异和适用范围见下表。 |
+| 3 | 真实收发顺序 | 在隔离的回环网络上，让模拟手机提前请求回连、重复邀请、同时通过两条链路协商。分别验证初始连接先关和信令先到。对临界时序只控制模拟端，保持应用超时不变。 |
+| 4 | 拒绝、无回包与恢复 | 两种管理员授权时机各对照 19 个场景。覆盖明确拒绝、无有效错误码、提前关闭、完全无回连。检查只发一次、原有配对不变、恢复原网络以及不误报联网。 |
+| 5 | 提示、升级与交付 | 核对格式 11 的导出字段和自动连接暂停条件，检查明暗两种主题。将两版核心库生成的模拟配对记录双向读回，每个方向 100 次。对解压后的应用验证签名、原生接口、权限、资源、执行位和托管方法。 |
+
+#### 逐段对照
+
+| 检查点 | 来源和区别 | 本版处理 |
+| --- | --- | --- |
+| 组角色 | Windows [产品入口](https://github.com/flypigJ/commshare/blob/5bb2746f5bf7fa8924cd1d3c3e5f9a7dc5f56561/src/Engine/ProductShareSession.cs#L94-L105)使用[电脑组主](https://github.com/flypigJ/commshare/blob/5bb2746f5bf7fa8924cd1d3c3e5f9a7dc5f56561/src/Engine/OwnedWifiDirectGroup.cs#L44-L66)。[手机作组主的实验路径](https://github.com/flypigJ/commshare/blob/5bb2746f5bf7fa8924cd1d3c3e5f9a7dc5f56561/src/Engine/PeerGoProbe.cs#L14-L35)与 Mac 拓扑相近。 | [组请求和邀请解析](Core/Session/PhoneGroup.cs)与上游在共同支持的 160 个非零频率输入和频率未知时比对请求。另对 160 份静态邀请逐字段比对。DHCP、网络变更及本机恢复由 Mac 实现。频率输入检查不代表硬件支持全部信道。 |
+| 关联后的地址 | 上游[重新读取已关联网卡](https://github.com/flypigJ/commshare/blob/5bb2746f5bf7fa8924cd1d3c3e5f9a7dc5f56561/src/Engine/PeerGoProbe.cs#L95-L112)。OpenHarmony 7 的[握手处理](https://github.com/openharmony/communication_dsoftbus/blob/7aa1de055a281d0a1279a6f76f3cf397e1ec9b4a/core/connection/wifi_direct_cpp/processor/p2p_v1_processor.cpp#L1301-L1333)按已认证设备标识查找连接，使用 `KEY_GC_IP`。 | [站点检查](Core/Network/Station.cs)与[连接流程](Core/Session/Sharing.cs)使用当前地址生成 Wi-Fi 设备信息和命令 13。保留蓝牙预约地址。用公开实现解析握手，9 项均找到模拟链路并更新地址。 |
+| 重复邀请与复用 | [组主处理邀请答复](https://github.com/openharmony/communication_dsoftbus/blob/7aa1de055a281d0a1279a6f76f3cf397e1ec9b4a/core/connection/wifi_direct_cpp/processor/p2p_v1_processor.cpp#L1453-L1487)和[处理复用答复](https://github.com/openharmony/communication_dsoftbus/blob/7aa1de055a281d0a1279a6f76f3cf397e1ec9b4a/core/connection/wifi_direct_cpp/processor/p2p_v1_processor.cpp#L1211-L1249)都按[链路表中的地址](https://github.com/openharmony/communication_dsoftbus/blob/7aa1de055a281d0a1279a6f76f3cf397e1ec9b4a/core/connection/wifi_direct_cpp/data/link_manager.cpp#L104-L119)查找。 | [连接占用记录](../src/Transport/OwnedP2pLinkLease.cs)仅承认本次预约和该网卡实际关联的地址。必须核对手机、组、接入点、口令、频率、端口、地址和存活状态。命令 9、31、19 在确认的占用期使用相同地址。释放后保留原预约。公开实现连续查找在中间版本为 4/8，修正后为 8/8。 |
+| 端口复用能力 | [交换监听端口](https://github.com/openharmony/communication_dsoftbus/blob/7aa1de055a281d0a1279a6f76f3cf397e1ec9b4a/core/transmission/trans_channel/tcp_direct/src/trans_tcp_direct_p2p.c#L885-L932)时按 IP 记录。当前路径中，[TCP 直连握手成功](https://github.com/openharmony/communication_dsoftbus/blob/7aa1de055a281d0a1279a6f76f3cf397e1ec9b4a/core/transmission/trans_channel/tcp_direct/src/trans_tcp_direct_message.c#L1035-L1054)后才[关联网络标识](https://github.com/openharmony/communication_dsoftbus/blob/7aa1de055a281d0a1279a6f76f3cf397e1ec9b4a/core/bus_center/lnn/lane_hub/lane_manager/src/lnn_lane_link.c#L1289-L1377)。[复用选择](https://github.com/openharmony/communication_dsoftbus/blob/7aa1de055a281d0a1279a6f76f3cf397e1ec9b4a/core/bus_center/lnn/lane_hub/lane_manager/src/lnn_select_rule.c#L230-L247)另查双方能力。 | [能力声明](../src/Transport/LocalP2pServiceProfile.cs)区分可用的直连链路和缓存端口。用公开实现对照两版，各执行 12 次。蓝牙发起的 6 次都没有建立端口映射，1.0.10 仍声明可复用，1.0.11 不再声明。Wi-Fi 发起的 6 次都建立了映射。 |
+| 早到的回连 | 手机收到 Wi-Fi 设备信息后，可能在最后一次认证确认前通过蓝牙请求端口或复用。 | [蓝牙回连处理](Core/Session/PhoneCallbacks.cs)在绑定证明通过后允许请求等候最多 1.2 秒。只有完整认证成功、发出握手消息并注册本次监听器后才能答复。等待超时不提供端口，后续已验证请求可正常处理。 |
+| 初始应用与拒绝 | 上游[打开应用并等待状态](https://github.com/flypigJ/commshare/blob/5bb2746f5bf7fa8924cd1d3c3e5f9a7dc5f56561/src/Transport/PairedSharingSession.cs#L47-L83)。公开实现[区分握手中重置与已建立通道关闭](https://github.com/openharmony/communication_dsoftbus/blob/7aa1de055a281d0a1279a6f76f3cf397e1ec9b4a/core/transmission/trans_channel/proxy/src/softbus_proxychannel_manager.c#L1862-L1888)，[核对通道身份](https://github.com/openharmony/communication_dsoftbus/blob/7aa1de055a281d0a1279a6f76f3cf397e1ec9b4a/core/transmission/trans_channel/proxy/src/softbus_proxychannel_manager.c#L1892-L1938)并[解析错误](https://github.com/openharmony/communication_dsoftbus/blob/7aa1de055a281d0a1279a6f76f3cf397e1ec9b4a/core/transmission/trans_channel/proxy/src/softbus_proxychannel_message.c#L1505-L1528)。 | [蓝牙打开流程](../src/Transport/BrProxyInitial.cs)只将握手前、认证通过且身份匹配、带明确非零错误码的重置记为拒绝。握手后关闭仍允许独立回连。用公开实现解析请求并生成答复，4 种 MTU 各 27 组，均通过。 |
+
+上述外部对照在独立测试工程中完成。Windows 对照采用上游编译出的协议程序集、`PeerGoProbe` 的请求与解析方法，以及 Mac 的 Release 核心库。其余报文包括断开、普通设备信息、端口请求和回复、三类应用打开、能力确认、RIL 初始化、激活与撤销、路由请求。同一输入只比较共有字段或确定性报文，不要求平台专用能力相同。上游两个 Windows 测试项目编译成功。上游完整版 PairedLink 在 Linux 运行到 Windows `crypt32.dll` 时停止，未算通过。本仓库保留的 Windows PairedLink 测试通过。OpenHarmony 对照固定到 [7aa1de0](https://github.com/openharmony/communication_dsoftbus/tree/7aa1de055a281d0a1279a6f76f3cf397e1ec9b4a)，编译所列收发、查表和消息处理函数。系统服务、链路环境、设备信息及批准行为由测试替身提供。商用手机端的共享服务不在公开代码内。
+
+#### 相同模拟手机对照
+
+下表以 1.0.10 和 1.0.11 的 Release 核心库运行同一组模拟手机脚本。每版 38 次，包含提前授权及延后约 4.8 秒的按需授权。模拟成功均须完成配置、路由确认、隔离网络验证及停止恢复。场景数量不能换算成真机成功率。
+
+| 情况 | 每版次数 | 1.0.10 | 1.0.11 |
+| --- | ---: | --- | --- |
+| 认证收尾前请求端口或复用 | 6 | 未收到答复 | 6 次完成 |
+| 用入组后的新地址请求同一直连组 | 8 | 未收到答复 | 8 次完成 |
+| 使用预约地址或无初始状态后正常回连 | 10 | 10 次完成 | 10 次完成 |
+| 握手前带匹配身份和明确错误码的重置 | 4 | 通道错误 | 均报告手机拒绝并保留错误码 |
+| 身份不符、无错误码、零值或冲突的重置 | 8 | 通道错误 | 均停止，未记为授权或明确拒绝 |
+| 握手后关闭且始终无回连 | 2 | 按时停止 | 按时停止。不会擅自改走另一个通道 |
+
+**安装包复核**　另从两版 ZIP 的单文件程序中分别取出原始 ARM64 核心程序集。使用 QEMU 10.0.13 和 Linux ARM64 .NET 10.0.16，在断网回环环境运行同一组 38 次对照。每版 38 次的结果都符合上表，包括两次完整等待超时、一次连接仅发起一个应用请求和恢复后配对记录不变。此项直接执行包内的托管代码。macOS 原生框架、系统授权及手机端仍由测试替身提供。
+
+**边界时序**　额外执行 48 次组主信息回应时序测试、36 次提前回连等待测试与 96 次双链路交叉邀请。手机提前索要端口或复用时，等待期内禁止先回复再验证。超过等待上限的请求不发布端口。测试中由模拟手机在完成验证后再次请求，Mac 未重新发起共享。两种链路交叉邀请分别覆盖原预约地址、实际关联地址及两种到达顺序。
+
+**诊断格式 11**　在格式 10 上增加 `Channel.InitialLifetimeMs`（初始握手成功至首次关闭的毫秒数，无法计算时为空）、`EndpointReuseAdvertised`（是否声明可复用端口）、`EarlyCallback`（未等待、等到就绪或等待到期）、`AssociatedClientSelected`（已验证的同组请求是否选择入组后不同的地址）。保留原有的 `ReusedEndpoint` 表示实际收到的复用标志。新字段不写入具体地址或端口。界面测试和诊断回放另核对 1,152 种状态组合。
 
 ### 1.0.10 的五轮回归
 
@@ -285,7 +331,7 @@ CS_SANITIZE=1 bash Mac/Build/test-bluetooth.sh "$PWD/Mac/Tests/bin/Release/net10
 python3 -I Mac/Build/verify.py Mac/out/CommShare.app
 ```
 
-在允许非特权用户创建独立网络命名空间且安装了 util-linux、iproute2 的 Linux 上，可运行 `bash Mac/Build/test-isolated.sh` 复现 52 项常规隔离测试。`CS_SLOW_APPROVAL_TEST=1` 增加 12 秒后批准以及两种延迟回连。`CS_SLOW_CHANNEL_TEST=1` 增加 13 项真实时限测试，顺序等待约 8 分钟。脚本只在新命名空间的回环接口配置临时地址，退出时一并释放。若要复现包含全部 307 项测试的断网构建，先准备好锁定依赖、.NET 10 SDK、Zig 0.14.1 以及 apple-codesign 0.29.0 的 `rcodesign`。可通过 `ZIG` 和 `RCODESIGN` 指定可执行文件路径。
+在允许非特权用户创建独立网络命名空间且安装了 util-linux、iproute2 的 Linux 上，可运行 `bash Mac/Build/test-isolated.sh` 复现 84 项常规隔离测试。`CS_SLOW_APPROVAL_TEST=1` 增加 12 秒后批准以及两种延迟回连。`CS_SLOW_CHANNEL_TEST=1` 增加 14 项真实时限测试，顺序等待约 8 分钟。脚本只在新命名空间的回环接口配置临时地址，退出时一并释放。若要复现包含全部 364 项测试的断网构建，先准备好锁定依赖、.NET 10 SDK、Zig 0.14.1 以及 apple-codesign 0.29.0 的 `rcodesign`。可通过 `ZIG` 和 `RCODESIGN` 指定可执行文件路径。
 
 Linux 上的蓝牙测试额外使用 Clang 19 和 [libobjc2 v2.3](https://github.com/gnustep/libobjc2/tree/v2.3)。将 `CS_OBJC_ROOT` 指向包含 `include/objc` 与 `lib/libobjc.so` 的安装目录，必要时设置 `CLANG`。未设置该目录的 Linux 构建会跳过 33 个原生及跨语言测试。Apple 平台使用系统 Objective-C 运行时和 Foundation。两种平台都将 [Bluetooth.m](Native/Bluetooth.m) 原样编译到单独的测试目标中，使用测试专用的蓝牙接口和可手动推进的队列。
 

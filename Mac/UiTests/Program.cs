@@ -317,7 +317,7 @@ internal static class Program
         using (var report = System.Text.Json.JsonDocument.Parse(model.Diagnostics()))
         {
             var root = report.RootElement;
-            Expect(root.GetProperty("format").GetInt32() == 10 && root.GetProperty("selectedSystemPaired").GetBoolean() &&
+            Expect(root.GetProperty("format").GetInt32() == 11 && root.GetProperty("selectedSystemPaired").GetBoolean() &&
                 !root.GetProperty("paired").GetBoolean());
             Expect(root.GetProperty("events").EnumerateArray().Last().GetProperty("NativeCode").GetString() == "0xE00002BC");
         }
@@ -576,6 +576,8 @@ internal static class Program
         var waiting = new ChannelDetails(ChannelStep.Signal, 25500, ChannelPath.Bluetooth, ChannelPath.Bluetooth,
             InitialAccepted: true, InitialClosed: true, InitialDataReceived: true);
         var silent = new ChannelDetails(ChannelStep.Signal, 25949, InitialClosed: true);
+        var verified = silent with { Owner = OwnerCheck.Confirmed, Firewall = InboundPolicy.Off,
+            WifiMacChanged = true, EndpointReuseAdvertised = true, InitialLifetimeMs = 719 };
         var proposed = new ProgressInfo(Phase.Failed, Fault.SignalTimeout, Channel: silent);
         Expect(Words.SuggestBluetooth(proposed));
         foreach (var skip in new[] { silent with { Initial = ChannelPath.Bluetooth }, silent with { InitialClosed = false },
@@ -583,7 +585,7 @@ internal static class Program
             silent with { InitialAccepted = true }, silent with { Reuse = ChannelPath.Wifi },
             silent with { Firewall = InboundPolicy.AppBlocked }, silent with { Firewall = InboundPolicy.BlockAll },
             silent with { GroupMismatch = true }, silent with { GroupRequest = ChannelPath.Bluetooth },
-            silent with { Owner = OwnerCheck.Changed },
+            silent with { Owner = OwnerCheck.Changed }, verified, silent with { EarlyCallback = ListenerWait.Expired },
             silent with { Endpoint = ChannelPath.Bluetooth }, silent with { Signal = ChannelPath.Wifi } })
             Expect(!Words.SuggestBluetooth(proposed with { Channel = skip }));
         foreach (var policy in new[] { InboundPolicy.Off, InboundPolicy.Unknown, InboundPolicy.NoBlockReported })
@@ -607,6 +609,9 @@ internal static class Program
             (Fault.GroupChanged, new ChannelDetails(ChannelStep.Endpoint, 93, Owner: OwnerCheck.Changed), "59-owner-changed"),
             (Fault.SignalTimeout, silent with { Initial = ChannelPath.Bluetooth, WifiMacChanged = true,
                 Owner = OwnerCheck.Confirmed, Firewall = InboundPolicy.NoBlockReported }, "60-bluetooth-checked"),
+            (Fault.SignalTimeout, verified, "62-verified-silent"),
+            (Fault.SignalTimeout, verified with { Initial = ChannelPath.Bluetooth, EndpointReuseAdvertised = false }, "63-verified-br"),
+            (Fault.SignalTimeout, verified with { EarlyCallback = ListenerWait.Expired }, "64-early-callback"),
             (Fault.SignalTimeout, waiting, "33-signal-timeout"),
             (Fault.SignalProfile, waiting with { Incoming = IncomingOpen.UnsupportedTcp }, "34-signal-profile"),
             (Fault.MobileDeclined, new ChannelDetails(ChannelStep.Activation, 1320, Signal: ChannelPath.Bluetooth,
@@ -658,6 +663,11 @@ internal static class Program
             }
             if (details.Initial == ChannelPath.Bluetooth)
                 Expect(!Words.SuggestBluetooth(model.State) && Words.ChannelLabel(details).Contains("蓝牙发起"));
+            if (details.EarlyCallback == ListenerWait.Expired)
+                Expect(Words.Failure(model.State).Contains("监听端口") && !Words.SuggestBluetooth(model.State));
+            else if (details.InitialLifetimeMs == 719)
+                Expect(Words.ChannelLabel(details).Contains("719 毫秒") && Words.Failure(model.State).Contains("已确认直连地址") &&
+                    !Words.SuggestBluetooth(model.State) && !Words.Failure(model.State).Contains("权限"));
             if (details.Firewall is InboundPolicy.BlockAll or InboundPolicy.AppBlocked)
                 Expect(!Words.SuggestBluetooth(model.State) && Words.Failure(model.State).Contains("防火墙"));
             else if (details.Initial == ChannelPath.Bluetooth)
@@ -675,10 +685,14 @@ internal static class Program
             var root = json.RootElement;
             var last = root.GetProperty("events").EnumerateArray().Last();
             var channel = last.GetProperty("Channel");
-            Expect(root.GetProperty("format").GetInt32() == 10 && root.GetProperty("lastStep").GetString() == "OpenChannel");
+            Expect(root.GetProperty("format").GetInt32() == 11 && root.GetProperty("lastStep").GetString() == "OpenChannel");
             Expect(last.GetProperty("Fault").GetString() == fault.ToString());
-            Expect(channel.EnumerateObject().Count() == 21 && channel.GetProperty("Step").GetString() == details.Step.ToString() &&
+            Expect(channel.EnumerateObject().Count() == 25 && channel.GetProperty("Step").GetString() == details.Step.ToString() &&
                 channel.GetProperty("ElapsedMs").GetInt64() == details.ElapsedMs &&
+                channel.GetProperty("EndpointReuseAdvertised").GetBoolean() == details.EndpointReuseAdvertised &&
+                channel.GetProperty("EarlyCallback").GetString() == details.EarlyCallback.ToString() &&
+                channel.GetProperty("AssociatedClientSelected").GetBoolean() == details.AssociatedClientSelected &&
+                channel.GetProperty("InitialLifetimeMs").ToString() == details.InitialLifetimeMs.ToString() &&
                 channel.GetProperty("Firewall").GetString() == details.Firewall.ToString() &&
                 channel.GetProperty("Owner").GetString() == details.Owner.ToString() &&
                 channel.GetProperty("WifiMacChanged").GetBoolean() == details.WifiMacChanged &&
@@ -776,6 +790,8 @@ internal static class Program
         window.Show();
         foreach (var sample in new[] {
             (Fault.GroupChanged, new ChannelDetails(ChannelStep.Endpoint, 100, Owner: OwnerCheck.Changed)),
+            (Fault.SignalTimeout, new ChannelDetails(ChannelStep.Signal, 25100, Owner: OwnerCheck.Confirmed,
+                InitialClosed: true, InitialLifetimeMs: 719, Firewall: InboundPolicy.Off)),
             (Fault.SignalTimeout, new ChannelDetails(ChannelStep.Signal, 25100, Firewall: InboundPolicy.AppBlocked)),
             (Fault.SignalTimeout, new ChannelDetails(ChannelStep.Signal, 25100, Firewall: InboundPolicy.BlockAll)) })
         {
@@ -812,7 +828,7 @@ internal static class Program
         using (var parsed = System.Text.Json.JsonDocument.Parse(model.Diagnostics()))
         {
             var last = parsed.RootElement.GetProperty("events").EnumerateArray().Last().GetProperty("Channel");
-            Expect(last.EnumerateObject().Count() == 22 && last.GetProperty("Step").GetString() == "Activation" &&
+            Expect(last.EnumerateObject().Count() == 26 && last.GetProperty("Step").GetString() == "Activation" &&
                 last.GetProperty("Refusal").GetString() == "Initial");
         }
         await Capture("42-late-refusal");

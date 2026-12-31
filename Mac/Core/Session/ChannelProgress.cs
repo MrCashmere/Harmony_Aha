@@ -18,6 +18,9 @@ internal enum OwnerCheck { None, Waiting, Confirmed, NoAddress, NoReply, Changed
 [JsonConverter(typeof(JsonStringEnumConverter<IncomingOpen>))]
 internal enum IncomingOpen { None, Tcp, UnsupportedTcp, UnsupportedBluetooth }
 
+[JsonConverter(typeof(JsonStringEnumConverter<ListenerWait>))]
+internal enum ListenerWait { None, Ready, Expired }
+
 [JsonConverter(typeof(JsonStringEnumConverter<RefusalSource>))]
 internal enum RefusalSource { DirectOpen, BluetoothOpen, Initial, Activation, Route }
 
@@ -31,7 +34,13 @@ internal readonly record struct ChannelDetails(ChannelStep Step, long ElapsedMs 
     bool InitialDataReceived = false, bool ReusedEndpoint = false,
     ChannelPath Initial = ChannelPath.Wifi, bool BluetoothInner = false, bool BluetoothAdvertised = false,
     bool WifiMacChanged = false, ChannelPath GroupRequest = ChannelPath.None, bool GroupMismatch = false,
-    OwnerCheck Owner = OwnerCheck.None, InboundPolicy Firewall = InboundPolicy.Unchecked);
+    OwnerCheck Owner = OwnerCheck.None, InboundPolicy Firewall = InboundPolicy.Unchecked,
+    bool EndpointReuseAdvertised = false, ListenerWait EarlyCallback = ListenerWait.None,
+    bool AssociatedClientSelected = false, long? InitialLifetimeMs = null)
+{
+    internal bool SilentClose => Step == ChannelStep.Signal && InitialClosed && !InitialAccepted && !InitialDataReceived &&
+        Incoming == IncomingOpen.None && Signal == ChannelPath.None && Refusal == null;
+}
 
 internal sealed class ChannelProgress(IFeedback ui, bool bluetoothStart = false, bool bluetoothAdvertised = false,
     bool wifiMacChanged = false)
@@ -42,6 +51,7 @@ internal sealed class ChannelProgress(IFeedback ui, bool bluetoothStart = false,
     internal static readonly TimeSpan AfterClose = TimeSpan.FromSeconds(25);
     private readonly object gate = new();
     private readonly long start = Environment.TickCount64;
+    private long? openedAt;
     private ChannelDetails current = new(ChannelStep.Endpoint, Initial: bluetoothStart ? ChannelPath.Bluetooth : ChannelPath.Wifi,
         BluetoothAdvertised: bluetoothAdvertised, WifiMacChanged: wifiMacChanged);
     private bool stopped;
@@ -62,15 +72,22 @@ internal sealed class ChannelProgress(IFeedback ui, bool bluetoothStart = false,
         {
             if (stopped)
                 return;
+            if (change == SharingEvent.InitialVerified)
+                openedAt ??= Environment.TickCount64;
             ChannelDetails Advance(ChannelStep step) => step > current.Step ? current with { Step = step } : current;
             var next = change switch
             {
+                SharingEvent.ReuseAdvertised => current with { EndpointReuseAdvertised = true },
+                SharingEvent.EarlyCallback => current with { EarlyCallback = ListenerWait.Ready },
+                SharingEvent.EarlyCallbackExpired => current with { EarlyCallback = ListenerWait.Expired },
+                SharingEvent.AssociatedClientSelected => current with { AssociatedClientSelected = true },
                 SharingEvent.EndpointAgreed => Advance(ChannelStep.Connect),
                 SharingEvent.InitialConnected => Advance(ChannelStep.InitialReply),
                 SharingEvent.InitialVerified => Advance(ChannelStep.Signal),
                 SharingEvent.InitialData => current with { InitialDataReceived = true },
                 SharingEvent.InitialAccepted => current with { InitialAccepted = true, InitialDataReceived = true },
-                SharingEvent.InitialClosed => current with { InitialClosed = true },
+                SharingEvent.InitialClosed when !current.InitialClosed => current with
+                    { InitialClosed = true, InitialLifetimeMs = Environment.TickCount64 - openedAt },
                 SharingEvent.BluetoothInner => current with { BluetoothInner = true },
                 SharingEvent.BluetoothGroup => current with { GroupRequest = Include(current.GroupRequest, ChannelPath.Bluetooth) },
                 SharingEvent.WifiGroup => current with { GroupRequest = Include(current.GroupRequest, ChannelPath.Wifi) },

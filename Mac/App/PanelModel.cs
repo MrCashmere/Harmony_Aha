@@ -81,7 +81,7 @@ internal sealed class PanelModel(IMobileClient client)
     internal bool Live => Running == Operation.Share && State.Phase is Phase.Online or Phase.LinkOnly;
     internal string Diagnostics() => JsonSerializer.Serialize(new
     {
-        format = 10,
+        format = 11,
         client = ClientName,
         system = Environment.OSVersion.Version.ToString(),
         cpu = RuntimeInformation.ProcessArchitecture.ToString(),
@@ -378,7 +378,10 @@ internal sealed class PanelModel(IMobileClient client)
             // Offline retries use the default Wi-Fi request. Never let the
             // timer silently switch transports after a failed one-time start.
             // A link which already came up keeps its normal reconnect policy.
-            if (pauseOnStartupFailure && end.Phase == Phase.Failed && ConnectedAt == 0)
+            // A completed handshake with no sharing confirmation should
+            // not trigger another request on the next offline timer tick.
+            bool silent = end is { Fault: Fault.SignalTimeout, Channel: { SilentClose: true, Owner: OwnerCheck.Confirmed } };
+            if ((pauseOnStartupFailure || silent) && end.Phase == Phase.Failed && ConnectedAt == 0)
                 reconnect.RecordManualStop();
             string? tag = end.Fault switch
             {

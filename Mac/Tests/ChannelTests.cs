@@ -45,6 +45,67 @@ internal static class ChannelTests
 
     internal static void Add()
     {
+        Case("Group return / only the current station can advertise a connected client", () =>
+            WithLink((_, _, link, wifi, _, _) =>
+            {
+                That(link.Advertisement(false) == new ClientAdvertisement(Active.Mac, true));
+                That(link.Advertisement(true) == new ClientAdvertisement(Active.Mac, false));
+                That(link.NegotiatedMac == Previous.Mac);
+                wifi.Addresses.Clear();
+                That(Reject<ShareException>(() => link.Advertisement(false)).Fault == Fault.AddressLost);
+                wifi.Addresses.Add(Client);
+                wifi.Now = Active with { Mac = Local };
+                That(Reject<ShareException>(() => link.Advertisement(true)).Fault == Fault.NetworkChanged);
+            }));
+        Case("Group return / the phone and its access point cannot be advertised as the client", async () =>
+        {
+            foreach (string mac in new[] { Base, Peer.ToUpperInvariant() })
+            {
+                var wifi = new TestStation { Now = Active with { Mac = mac } };
+                var link = new StationLink(wifi, wifi.Now, Sample, false, Local);
+                await link.PrepareAsync([], null, new Observer(), default);
+                That(Reject<ShareException>(() => link.Advertisement(false)).Fault == Fault.WifiIdentity);
+            }
+        });
+        Test("Group return / only this association can supply a second GC address and it cannot change the reservation", () =>
+        {
+            using var p2p = new P2pAuthenticatedContext(Stream.Null, RandomNumberGenerator.GetBytes(32), 12,
+                P2pAuthRole.Client, 2, Sample.OwnerIp, Peer);
+            bool owned = true;
+            using var lease = new OwnedP2pLinkLease(p2p, Local, () => owned)
+            {
+                AssociatedClientMac = Active.Mac,
+                CheckGroup = (json, mac) => GroupCodec.MatchesGroup(json, Sample, mac, Client) ? Client : null
+            };
+            byte[]? Invite(string mac, int port)
+            {
+                var request = OwnerRequest();
+                request["KEY_GC_MAC"] = mac;
+                request["KEY_GO_PORT"] = port;
+                return lease.ConfirmGroup(JsonSerializer.SerializeToElement(request));
+            }
+            foreach (string mac in new[] { Peer, Base, Previous.Bssid, "02:22:33:44:55:67", "" })
+                That(Invite(mac, Sample.AuthPort) == null);
+            That(Invite(Active.Mac, Sample.AuthPort + 1) == null && !lease.RemoteUseRetained);
+            Parallel.For(0, 16, i =>
+            {
+                string mac = i % 2 == 0 ? Active.Mac : Local;
+                var confirmation = SyntheticPeer.Read(Invite(mac.ToUpperInvariant(), Sample.AuthPort)!);
+                That(confirmation.GetProperty("KEY_MAC").ValueEquals(mac));
+                That(confirmation.GetProperty("KEY_GC_IP").ValueEquals(Client.ToString()));
+            });
+            That(lease.RemoteUseRetained);
+            That(Invite(Active.Mac, Sample.AuthPort) != null);
+            That(Invite(Local, Sample.AuthPort + 1) == null);
+            That(SyntheticPeer.Read(lease.Handle(Link())!).GetProperty("KEY_MAC").ValueEquals(Active.Mac));
+            lease.Handle(Link(5));
+            That(lease.RemoteUseRetained);
+            lease.Handle(Link(5));
+            That(!lease.RemoteUseRetained);
+            That(SyntheticPeer.Read(lease.Handle(Link())!).GetProperty("KEY_MAC").ValueEquals(Local));
+            owned = false;
+            Reject<InvalidOperationException>(() => Invite(Active.Mac, Sample.AuthPort));
+        });
         Case("Group return / unknown owner fields neither grant approval nor announce a changed link", () =>
             WithLink((_, lease, _, _, _, _) =>
             {
@@ -131,7 +192,7 @@ internal static class ChannelTests
             using var lease = new OwnedP2pLinkLease(p2p, Local, () => live)
             {
                 PeerDisconnected = () => ended++,
-                CheckGroup = json => GroupCodec.MatchesGroup(json, Sample, Local, Client) ? Client : null
+                CheckGroup = (json, mac) => GroupCodec.MatchesGroup(json, Sample, mac, Client) ? Client : null
             };
             var request = JsonSerializer.SerializeToElement(OwnerRequest());
             using var go = new OwnedP2pLinkLease(p2p, Local, () => true);
@@ -295,9 +356,9 @@ internal static class ChannelTests
             That(e.PeerCode == 7 && e.Channel is { Endpoint: ChannelPath.Both, Reuse: ChannelPath.Both,
                 GroupRequest: ChannelPath.Both, GroupMismatch: true, Owner: OwnerCheck.Confirmed });
             var fields = JsonSerializer.SerializeToElement(e.Channel).EnumerateObject();
-            That(fields.Count() == 21 && fields.All(x => x.Value.ValueKind != JsonValueKind.String ||
+            That(fields.Count() == 25 && fields.All(x => x.Value.ValueKind != JsonValueKind.String ||
                 x.Name is "Step" or "Reuse" or "Endpoint" or "Incoming" or "Signal" or "User" or "Initial"
-                    or "GroupRequest" or "Owner" or "Firewall"));
+                    or "GroupRequest" or "Owner" or "Firewall" or "EarlyCallback"));
             var alternative = new ChannelProgress(log, true);
             alternative.Start();
             alternative.Record(SharingEvent.InitialVerified);
@@ -305,6 +366,21 @@ internal static class ChannelTests
             That(log.Events.Count == 13);
             That(alternative.Timeout() is { Fault: Fault.SignalTimeout, Channel: { Initial: ChannelPath.Bluetooth,
                 BluetoothInner: true, InitialAccepted: false, Signal: ChannelPath.None } });
+        });
+        Case("Channel / only the first post-handshake close sets the diagnostic lifetime", async () =>
+        {
+            var log = new Observer();
+            var progress = new ChannelProgress(log);
+            progress.Start();
+            progress.Record(SharingEvent.InitialVerified);
+            progress.Record(SharingEvent.InitialClosed);
+            var first = log.Events.Last().Channel;
+            That(first is { SilentClose: true, InitialLifetimeMs: >= 0 });
+            await Task.Delay(15);
+            progress.Record(SharingEvent.InitialClosed);
+            var final = progress.Timeout();
+            That(log.Events.Count == 3 && final.Channel?.InitialLifetimeMs == first?.InitialLifetimeMs);
+            That(Timeout(SharingEvent.InitialClosed).Channel?.InitialLifetimeMs == null);
         });
         Case("Channel / initial close does not restart the hard deadline or admit late callbacks", async () =>
         {
@@ -380,12 +456,28 @@ internal static class ChannelTests
                 callbacks.ExpectListener();
                 early = callbacks.AwaitListenerAsync(station.Task, token.Token).AsTask();
                 That(!early.IsCompleted);
-                using var scope = callbacks.Register(lease, link, listener, 501, new(new Observer()), token.Token);
+                var progress = new ChannelProgress(new Observer());
+                using var scope = callbacks.Register(lease, link, listener, 501, progress, token.Token);
+                That(progress.Timeout().Channel?.EarlyCallback == ListenerWait.Ready);
                 scope.Dispose();
                 That(callbacks.AwaitListenerAsync(station.Task, token.Token).IsCompletedSuccessfully);
                 That(callbacks.Reuse(Link()) == null && !station.Task.IsCompleted);
             });
             await early.WaitAsync(TimeSpan.FromSeconds(1));
+        });
+        Case("Channel / expired listener wait does not publish or stall later BR requests", async () =>
+        {
+            var early = new PhoneCallbacks();
+            var station = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            early.ExpectListener();
+            await early.AwaitListenerAsync(station.Task, default).AsTask().WaitAsync(TimeSpan.FromSeconds(3));
+            That(early.AwaitListenerAsync(station.Task, default).IsCompletedSuccessfully && early.Reuse(Link()) == null);
+            await WithLink((_, lease, link, _, listener, token) =>
+            {
+                var progress = new ChannelProgress(new Observer());
+                using var scope = early.Register(lease, link, listener, 501, progress, token.Token);
+                That(progress.Timeout().Channel?.EarlyCallback == ListenerWait.Expired);
+            });
         });
         Test("Channel / simultaneous releases consume only owned uses and close the group exactly once", () =>
         {

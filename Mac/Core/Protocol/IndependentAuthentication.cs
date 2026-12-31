@@ -10,9 +10,9 @@ internal static class IndependentAuthentication
     internal static async Task<bool> RunAsync(IRfcommTransport transport,
         LocalIdentity identity, IndependentBinding binding, CancellationToken cancellationToken,
         Func<AuthenticatedSessionContext, CancellationToken, Task>? continuation = null, Action<AuthDetails>? observed = null,
-        string? preparedClientMac = null)
+        ClientAdvertisement? client = null)
     {
-        if (preparedClientMac != null && (continuation == null || !WifiFacts.ValidMac(preparedClientMac)))
+        if (client.HasValue && (continuation == null || !WifiFacts.ValidMac(client.Value.Mac)))
             throw new ShareException(Fault.WifiIdentity);
         IndependentBindingStore.ValidateBinding(binding);
         if (binding.OwnDeviceId != identity.DeviceId)
@@ -161,7 +161,7 @@ internal static class IndependentAuthentication
                     // interface. Pair verification has no group or listener.
                     var ownInfo = BrNodeInfoCodec.CreateOwnNodeInfo(identity.DeviceId,
                         ownBluetoothAddress: localRadio, supportInfoCompression: true,
-                        preparedClientMac: preparedClientMac);
+                        client: client);
                     ownNodeInfoPayload = ownInfo.Payload;
                     await Write(AuthConversation.CreateEncryptedDeviceInfo(authSequence, NextSequence(),
                         peer.EncryptNode(key, authSequence, ownInfo.Payload), compressed: peer.Compress));

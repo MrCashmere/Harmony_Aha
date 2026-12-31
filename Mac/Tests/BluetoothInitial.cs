@@ -11,7 +11,9 @@ internal sealed class BluetoothInitial(SyntheticPeer peer, TestRadio radio, stri
     internal int Opens { get; private set; }
     internal int Resets { get; private set; }
     internal bool Crossed => mode is "open-br-early" or "open-br-crossed-wrong";
-    internal bool NoStatus => mode is "open-br-no-status" or "open-br-silent" or "open-br-owner-br" or "open-br-owner-wifi";
+    private bool ChangedStation => mode is "open-br-live-br" or "open-br-live-wifi" or "open-br-fresh-br" or "open-br-fresh-wifi"
+        or "open-br-verified-silent" or "open-br-live-reuse-wifi";
+    internal bool NoStatus => ChangedStation || mode is "open-br-no-status" or "open-br-silent" or "open-br-owner-br" or "open-br-owner-wifi";
     internal bool Closes => NoStatus || mode is "open-br-wifi" or "open-br-early" or "open-br-late-ack";
 
     internal bool Post(ConnectionFrame frame)
@@ -72,6 +74,23 @@ internal sealed class BluetoothInitial(SyntheticPeer peer, TestRadio radio, stri
                     peer.Key, peer.Sequence, "{\"ERR_CODE\":23}\0"u8)]);
                 return false;
             }
+            if (mode.StartsWith("open-br-reset-", StringComparison.Ordinal))
+            {
+                var fields = new Dictionary<string, object>
+                {
+                    ["IDENTITY"] = mode == "open-br-reset-other" ? "another open" : received.Identity
+                };
+                if (mode != "open-br-reset-empty")
+                    fields[mode == "open-br-reset-alternate" ? "ERROR_CODE" : "ERR_CODE"] =
+                        mode == "open-br-reset-zero" ? 0 : -37;
+                if (mode == "open-br-reset-conflict") fields["ERROR_CODE"] = -38;
+                var reset = AuthenticatedProxyProtocol.CreateControl(3, Local, received.PeerChannelId, received.Identity,
+                    peer.Key, peer.Sequence);
+                Send([.. reset[..DeviceManagerProtocol.HeaderLength], .. SoftBusSessionCipher.Encrypt(
+                    peer.Key, peer.Sequence, [.. JsonSerializer.SerializeToUtf8Bytes(fields), 0])]);
+                return false;
+            }
+            if (ChangedStation) await Task.Delay(112, token);
             Send(ack);
             if (mode == "open-br-wrong") return false;
             if (mode == "open-br-crossed-wrong")
@@ -97,9 +116,9 @@ internal sealed class BluetoothInitial(SyntheticPeer peer, TestRadio radio, stri
             That(pong.RootElement.GetProperty("IDENTITY").GetString() == received.Identity);
             if (NoStatus)
             {
-                await Task.Delay(480, token);
+                await Task.Delay(ChangedStation ? 719 : 480, token);
                 Control(3);
-                return mode != "open-br-silent";
+                return mode is not ("open-br-silent" or "open-br-verified-silent");
             }
             byte[] status = new byte[38];
             status[16] = 18;

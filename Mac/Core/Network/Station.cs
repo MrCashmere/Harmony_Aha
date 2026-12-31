@@ -263,6 +263,14 @@ internal sealed class StationLink(IStationPlatform platform, Station station, Of
     // before joining. The associated interface can use a per-SSID address.
     // Validate the live interface with Mac, never with the earlier address.
     internal string NegotiatedMac => negotiatedMac.ToLowerInvariant();
+    internal ClientAdvertisement Advertisement(bool bluetoothStart)
+    {
+        if (!OwnsControlAddress())
+            throw new ShareException(IsOwned() ? Fault.AddressLost : Fault.NetworkChanged);
+        if (!WifiFacts.ValidMac(Mac) || WifiFacts.Same(Mac, offer.OwnerMac) || WifiFacts.Same(Mac, offer.Bssid))
+            throw new ShareException(Fault.WifiIdentity);
+        return new(Mac.ToLowerInvariant(), EndpointReuse: !bluetoothStart);
+    }
     internal Offer Offer => offer;
     private IPAddress[] suggestedDns = [];
     private bool dnsApplied;

@@ -17,7 +17,7 @@ internal static class AuthenticationTests
             That(own.GetProperty("FEATURE").GetInt32() == ((1 << 5) | (1 << 1)) && !own.TryGetProperty("ACCOUNT_ID", out _));
             continuations++;
             return Task.CompletedTask;
-        }, default, log, GroupTests.Local.ToUpperInvariant());
+        }, default, log, new(GroupTests.Local.ToUpperInvariant(), EndpointReuse: true));
         That(continuations == 1 && phone.Confirmed && radio.Pending == 0 && radio.Written.Count == 5);
         return log;
     }
@@ -54,9 +54,23 @@ internal static class AuthenticationTests
             foreach (string bad in new[] { "", "03:00:00:00:00:01", "00:00:00:00:00:00", "abc", GroupTests.Local })
             {
                 var error = await RejectAsync<ShareException>(() => new PairedProtocol().VerifyAsync(radio, phone.Client,
-                    bad == GroupTests.Local ? null : (_, _) => Task.CompletedTask, default, preparedClientMac: bad));
+                    bad == GroupTests.Local ? null : (_, _) => Task.CompletedTask, default, client: new(bad, EndpointReuse: false)));
                 That(error.Fault == Fault.WifiIdentity && radio.Written.Count == 0);
             }
+        });
+        Case("Auth / BR start advertises an available P2P lane without promising a cached direct endpoint", async () =>
+        {
+            using var phone = new SyntheticPeer().Modern();
+            using var radio = phone.Attach();
+            var prepared = new ClientAdvertisement(GroupTests.Local, EndpointReuse: false);
+            await new PairedProtocol().VerifyAsync(radio, phone.Client, (_, _) => Task.CompletedTask, default, client: prepared);
+            var node = phone.ClientNode;
+            That(node.GetProperty("FEATURE").GetInt32() == 1 << 5);
+            That(node.GetProperty("TRANSPORT_PROTOCOL").GetInt32() == 5 && node.GetProperty("P2P_ROLE").GetInt32() == 0);
+            foreach (var field in new[] { "CONN_CAP", "NEW_CONN_CAP", "STATIC_NET_CAP" })
+                That(node.GetProperty(field).GetInt32() == ((1 << 1) | (1 << 3)));
+            That(!node.TryGetProperty("AUTH_PORT", out _) && !node.TryGetProperty("SESSION_PORT", out _));
+            That(!prepared.ToString().Contains(GroupTests.Local));
         });
         Case("Auth / pair-only verification leaves P2P unadvertised", async () =>
         {

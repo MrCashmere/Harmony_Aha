@@ -9,7 +9,10 @@ static CSTask jobs[32];
 static unsigned readAt, writeAt;
 // Managed continuations may enqueue cancellation from a thread-pool thread.
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
-void CSEnqueue(void *queue,CSTask block) {
+// The caller owns the block for the duration of each call. Only the strong
+// queue or timer slot needs to copy it. With optimized ARM64 code, libobjc2
+// can otherwise copy a stack block once more while retaining the parameter.
+void CSEnqueue(void *queue,CSTask __unsafe_unretained block) {
     pthread_mutex_lock(&lock);
     assert(writeAt-readAt<32);
     jobs[writeAt++%32]=block;
@@ -35,7 +38,7 @@ static void drain(void) {
 // The same deadlines as the production bridge, driven by a virtual clock.
 static CSTask timers[64];
 static uint64_t deadlines[64], now;
-void CSRadioAfter(unsigned milliseconds,CSTask block) {
+void CSRadioAfter(unsigned milliseconds,CSTask __unsafe_unretained block) {
     for (int i=0;i<64;i++) if (!timers[i]) {
         timers[i]=block;
         deadlines[i]=now+milliseconds;

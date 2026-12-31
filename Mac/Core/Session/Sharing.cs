@@ -119,7 +119,11 @@ internal sealed class LinkSession(int uid, CellularSession cellular, IFeedback u
 
         using var business = new TcpListener(local.Address, 0);
         business.Start(4);
-        var services = LocalP2pServiceProfile.FromClientConnection(client, business, link.NegotiatedMac);
+        // Like PeerGoProbe, use the associated station for the connected
+        // client's NodeInfo and CMD 13. The original V1 reservation remains
+        // indexed by the address accepted on BR, even on a private SSID.
+        var live = link.Advertisement(bluetoothStart);
+        var services = LocalP2pServiceProfile.FromClientConnection(client, business, live.Mac);
         ReadOnlyMemory<byte> original = br.OwnNodeInfo;
         if (original.Span[^1] == 0)
             original = original[..^1];
@@ -127,18 +131,22 @@ internal sealed class LinkSession(int uid, CellularSession cellular, IFeedback u
         string networkId = node.RootElement.GetProperty("NETWORK_ID").GetString() ?? throw new ShareException(Fault.Authentication);
         var ownInfo = BrNodeInfoCodec.CreateOwnNodeInfo(profile.Identity.DeviceId, ownNetworkId: networkId,
             ownBluetoothAddress: br.Transport.LocalBluetoothAddress, p2pServices: services,
-            supportInfoCompression: true, preparedClientMac: link.NegotiatedMac);
+            supportInfoCompression: true, client: live);
         try
         {
             bool continued = false;
             var result = await P2pTcpAuthenticationClient.RunAsync(client.GetStream(), profile.Identity, profile.Binding, br.PeerUuid,
-                ownInfo.Payload, local.Address, offer.OwnerIp, link.NegotiatedMac, offer.OwnerMac, token, async (authenticated, ct) =>
+                ownInfo.Payload, local.Address, offer.OwnerIp, live.Mac, offer.OwnerMac, token, async (authenticated, ct) =>
                 {
                     continued = true;
                     return await RunBusinessAsync(br, inbox, business, authenticated, link, ct);
                 }, details =>
                 {
-                    if (details.Step == AuthStep.Verified)
+                    // After the bound proof, NodeInfo can prompt a BR
+                    // callback even before the final Wi-Fi close ACK.
+                    // Arm the wait here. RegisterLink below still requires
+                    // full Wi-Fi verification and a completed CMD 13.
+                    if (details.Step == AuthStep.NodeInfo)
                         group?.Callbacks.ExpectListener();
                     ui.Report(new(Phase.LinkAuthentication, Auth: details));
                 });
@@ -183,11 +191,15 @@ internal sealed class LinkSession(int uid, CellularSession cellular, IFeedback u
             StopOnMobileFailure = true,
             WaitForApproval = true,
             BluetoothStart = bluetoothStart,
-            CheckGroup = group == null ? null : request =>
+            AssociatedClientMac = link.Mac,
+            CheckGroup = group == null ? null : (request, clientMac) =>
             {
-                if (!GroupCodec.MatchesGroup(request, link.Offer, link.NegotiatedMac, link.ControlAddress))
+                if (!GroupCodec.MatchesGroup(request, link.Offer, clientMac, link.ControlAddress))
                     return null;
-                return PhoneCallbacks.CheckListener(link, business, life.Token).Address;
+                var point = PhoneCallbacks.CheckListener(link, business, life.Token);
+                if (!WifiFacts.Same(clientMac, link.NegotiatedMac))
+                    progress.Record(SharingEvent.AssociatedClientSelected);
+                return point.Address;
             },
             RegisterLink = group == null ? null : lease =>
                 group.Callbacks.Register(lease, link, business, uid, progress, life.Token)

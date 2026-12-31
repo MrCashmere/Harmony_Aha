@@ -162,13 +162,17 @@ internal sealed class SyntheticPeer : IDisposable
         r.Sent = frame => { foreach (var item in Reply(frame)) That(r.Incoming.Writer.TryWrite(item)); };
         return r;
     }
-    internal async Task CompleteAsync(NetworkStream stream, CancellationToken token)
+    internal async Task CompleteAsync(NetworkStream stream, CancellationToken token, Func<Task>? beforeCloseAck = null)
     {
         while (!Confirmed)
         {
             var item = await P2pTcpAuthenticationServer.ReadAsync(stream, token);
             foreach (var reply in Reply(item))
+            {
+                if (beforeCloseAck != null && SoftBusFrames.DecodeAuthentication(reply.Payload).DataType == AuthConversation.CloseAckDataType)
+                    await beforeCloseAck();
                 await P2pTcpAuthenticationServer.WriteAsync(stream, reply, token);
+            }
         }
         var request = await P2pTcpAuthenticationServer.ReadAsync(stream, token);
         var payload = SoftBusFrames.DecodeAuthentication(request.Payload);
@@ -214,9 +218,9 @@ internal sealed class ScriptPair(bool failVerify, MemoryVault vault) : ITrustPro
             OwnEd25519Seed = Candidate
         });
     }
-    public Task VerifyAsync(IRfcommTransport transport, PairProfile profile, Func<AuthenticatedSessionContext, CancellationToken, Task>? next, CancellationToken token, IFeedback? feedback = null, string? preparedClientMac = null)
+    public Task VerifyAsync(IRfcommTransport transport, PairProfile profile, Func<AuthenticatedSessionContext, CancellationToken, Task>? next, CancellationToken token, IFeedback? feedback = null, ClientAdvertisement? client = null)
     {
-        That(next == null && preparedClientMac == null && !vault.Data.ContainsKey(Slot.Profile));
+        That(next == null && client == null && !vault.Data.ContainsKey(Slot.Profile));
         if (failVerify)
             throw new ShareException(Fault.Authentication);
         return Task.CompletedTask;

@@ -16,6 +16,7 @@ internal sealed class CallbackPhone(SyntheticPeer paired, TestRadio radio, strin
     internal bool Decline => mode is "decline" or "crossed-decline" or "br-both-decline" or "open-br-decline";
     internal bool ExpireUser => mode == "expire-user";
     internal bool CrossedInitial => mode == "crossed-initial";
+    internal bool CloseAfterSignal => mode is "signal-close" or "br-signal-close";
     internal bool CrossedUser => mode is "crossed-user" or "crossed-br" or "crossed-decline" || ExpireUser;
     internal bool LateRefusal => mode is "late-refusal" or "late-br-refusal";
     internal bool UserFirst => mode == "user-first" || Silence?.Step == ChannelStep.Configuration;
@@ -28,7 +29,8 @@ internal sealed class CallbackPhone(SyntheticPeer paired, TestRadio radio, strin
         "no-endpoint" => new(ChannelStep.Endpoint, Fault.ChannelOpenTimeout, 10),
         "no-initial" => new(ChannelStep.InitialReply, Fault.ChannelOpenTimeout, 60),
         "open-br-no-reply" => new(ChannelStep.InitialReply, Fault.ChannelOpenTimeout, 10),
-        "no-return-close" or "silent-close" or "other-close" or "open-br-silent" => new(ChannelStep.Signal, Fault.SignalTimeout, 25),
+        "no-return-close" or "silent-close" or "other-close" or "open-br-silent" or "open-br-verified-silent" =>
+            new(ChannelStep.Signal, Fault.SignalTimeout, 25),
         "no-return" => new(ChannelStep.Signal, Fault.SignalTimeout, 30),
         "no-modem" => new(ChannelStep.Modem, Fault.MobileTimeout, 60),
         "no-service" => new(ChannelStep.Availability, Fault.MobileUnavailable, 60),
@@ -38,11 +40,22 @@ internal sealed class CallbackPhone(SyntheticPeer paired, TestRadio radio, strin
         _ => null
     };
     internal bool PartialInitial => mode == "partial-initial";
-    internal bool Rejected => Force || Hotspot || LateRefusal || Decline || InvalidConfig || PartialInitial || OwnerChanged ||
+    internal bool ResetBeforeReply => mode.StartsWith("open-br-reset-", StringComparison.Ordinal);
+    internal bool Rejected => Force || Hotspot || LateRefusal || Decline || InvalidConfig || PartialInitial || OwnerChanged || ResetBeforeReply ||
         Silence != null || mode is "open-br-refuse" or "open-br-wrong" or "open-br-crossed-wrong" or "open-br-changed";
     internal bool Force => mode is "force" or "force-wifi";
     internal bool TwoUses => mode == "two-uses";
     internal bool Early => mode == "immediate";
+    internal bool BeforeCloseAck => mode is "before-reuse" or "before-port" or "open-br-before-reuse";
+    internal bool PortOnly => mode == "before-port";
+    private int answers;
+    internal async Task HoldCloseAck(CancellationToken token)
+    {
+        while (radio.Incoming.Reader.Count != 0)
+            await Task.Delay(2, token);
+        await Task.Delay(80, token);
+        That(Volatile.Read(ref answers) == 0);
+    }
     internal bool SelectFromLedger => mode is "ledger" or "ledger-reuse" or "ledger-no-bt-address";
     internal SyntheticPeer? CachedAuth => mode == "ledger-reuse" ? paired : null;
 
@@ -56,7 +69,10 @@ internal sealed class CallbackPhone(SyntheticPeer paired, TestRadio radio, strin
             (ledger.GetProperty("TRANSPORT_PROTOCOL").GetInt32() & 4) != 0 &&
             (CachedAuth == null || (ledger.GetProperty("FEATURE").GetInt32() & (1 << 1)) != 0);
     }
-    internal bool OwnerReturn => mode is "owner-br" or "owner-wifi" or "open-br-owner-br" or "open-br-owner-wifi";
+    internal bool FollowupReuse => mode is "live-reuse-br" or "open-br-live-reuse-wifi";
+    internal bool LiveInvitation => FollowupReuse || mode is "live-br" or "live-wifi" or "open-br-live-br" or "open-br-live-wifi";
+    internal bool FreshEndpoint => mode is "open-br-fresh-br" or "open-br-fresh-wifi";
+    internal bool OwnerReturn => LiveInvitation || mode is "owner-br" or "owner-wifi" or "open-br-owner-br" or "open-br-owner-wifi";
     internal int AuthPort { get; set; }
     internal bool LateMismatch => mode is "owner-late-wrong" or "open-br-owner-late-wrong";
     internal bool OwnerChanged => LateMismatch || mode is "owner-other-address" or "owner-other-mac";
@@ -85,8 +101,10 @@ internal sealed class CallbackPhone(SyntheticPeer paired, TestRadio radio, strin
             }
         }, 403);
     }
-    internal bool Bluetooth => mode is "darwin-br" or "force" or "query-br" or "owner-br" or "open-br-owner-br" || Early || TwoUses;
-    internal bool Wifi => mode is "reuse-wifi" or "force-wifi" or "query-wifi" or "owner-wifi" or "open-br-owner-wifi";
+    internal bool Bluetooth => mode is "darwin-br" or "force" or "query-br" or "owner-br" or "open-br-owner-br"
+        or "live-br" or "open-br-live-br" or "open-br-fresh-br" or "live-reuse-br" || Early || BeforeCloseAck || TwoUses;
+    internal bool Wifi => mode is "reuse-wifi" or "force-wifi" or "query-wifi" or "owner-wifi" or "open-br-owner-wifi"
+        or "live-wifi" or "open-br-live-wifi" or "open-br-fresh-wifi" or "open-br-live-reuse-wifi";
     internal bool Query => mode is "query-br" or "query-wifi";
     internal bool Close => OwnerReturn || SelectFromLedger || Force || TwoUses || Query || mode is "no-return-close" or "silent-close" or "other-close"
         or "slow-close" or "darwin-br" or "reuse-wifi";
@@ -96,6 +114,7 @@ internal sealed class CallbackPhone(SyntheticPeer paired, TestRadio radio, strin
     {
         if (response.Module != 16 && root.GetProperty("KEY_COMMAND_TYPE").GetInt32() is not (9 or 19 or 31))
             return false;
+        Interlocked.Increment(ref answers);
         That(Bluetooth && replies.Writer.TryWrite(response with { Payload = response.Payload.ToArray() }));
         return true;
     }
@@ -162,6 +181,23 @@ internal sealed class CallbackPhone(SyntheticPeer paired, TestRadio radio, strin
 
         using var reuse = CancellationTokenSource.CreateLinkedTokenSource(token);
         reuse.CancelAfter(TimeSpan.FromSeconds(2));
+        async Task<TcpDirectProtocol.EndpointReply> RequestPort()
+        {
+            long seq = FollowupReuse ? 1032 : 1024;
+            await Send(16, seq, TcpDirectProtocol.CreateEndpointRequest(Sample.OwnerIp, remotePort, Client, 100), reuse.Token);
+            var answer = await Read(reuse.Token);
+            That(answer.Module == 16 && answer.Flag == 1 && answer.Sequence == seq);
+            var endpoint = TcpDirectProtocol.ParseEndpointReply(Plain(answer), Client);
+            That(endpoint.Uid == 501);
+            return endpoint;
+        }
+        if (PortOnly)
+            return await RequestPort();
+        if (FreshEndpoint)
+        {
+            That(CanReturn());
+            That((paired.ClientNode.GetProperty("FEATURE").GetInt32() & (1 << 1)) == 0);
+        }
         if (Query)
         {
             await Send(15, 1020, JsonSerializer.SerializeToUtf8Bytes(new
@@ -175,6 +211,14 @@ internal sealed class CallbackPhone(SyntheticPeer paired, TestRadio radio, strin
         if (OwnerReturn)
         {
             var request = OwnerRequest();
+            if (LiveInvitation)
+            {
+                // Model an owner addressing the station actually associated
+                // with its group, not the client's earlier Wi-Fi network.
+                That(direct.ClientNode.GetProperty("P2P_MAC_ADDR").ValueEquals(TestStation.Active.Mac));
+                That(direct.LinkHandshake.GetProperty("KEY_MAC").ValueEquals(TestStation.Active.Mac));
+                request["KEY_GC_MAC"] = TestStation.Active.Mac;
+            }
             request["KEY_GO_PORT"] = AuthPort;
             request["KEY_GROUP_CONFIG"] = request["KEY_GROUP_CONFIG"]!.ToString()[..^1] + "0";
             // An obsolete address has to be ignored, without aborting the
@@ -195,8 +239,23 @@ internal sealed class CallbackPhone(SyntheticPeer paired, TestRadio radio, strin
             That(ack.GetProperty("KEY_CONTENT_TYPE").GetInt32() == 3 && ack.GetProperty("KEY_IP").ValueEquals(Client.ToString()));
             That(ack.GetProperty("KEY_GC_IP").ValueEquals(Client.ToString()) && !ack.TryGetProperty("KEY_GROUP_CONFIG", out _));
         }
-        That(ack.GetProperty("KEY_MAC").GetString() == Local && Local != TestStation.Active.Mac);
+        That(ack.GetProperty("KEY_MAC").ValueEquals(LiveInvitation ? TestStation.Active.Mac : Local));
 
+        if (FollowupReuse)
+        {
+            await Send(15, 1028, JsonSerializer.SerializeToUtf8Bytes(new
+                { KEY_COMMAND_TYPE = 30, KEY_INTERFACE_NAME = "p2p0" }), reuse.Token);
+            var query = await Read(reuse.Token);
+            That(query.Module == 15 && query.Flag == 0);
+            var current = WifiDirectNegotiation.ParseInterfaceResponse(Plain(query));
+            await Send(15, 1030, Link(12), reuse.Token);
+            var answer = await Read(reuse.Token);
+            That(answer.Module == 15 && answer.Flag == 0);
+            var reuseReply = SyntheticPeer.Read(Plain(answer));
+            That(reuseReply.GetProperty("KEY_COMMAND_TYPE").GetInt32() == 19 && reuseReply.GetProperty("KEY_RESULT").GetInt32() == 0);
+            That(reuseReply.GetProperty("KEY_MAC").ValueEquals(TestStation.Active.Mac));
+            That(current.Mac == TestStation.Active.Mac.ToUpperInvariant() && current.Ip == Client.ToString());
+        }
         if (TwoUses)
         {
             // A second application can retain the same group on the other
@@ -209,15 +268,11 @@ internal sealed class CallbackPhone(SyntheticPeer paired, TestRadio radio, strin
             That(second.GetProperty("KEY_COMMAND_TYPE").GetInt32() == 19 && second.GetProperty("KEY_MAC").GetString() == Local);
         }
 
-        await Send(16, 1024, TcpDirectProtocol.CreateEndpointRequest(Sample.OwnerIp, remotePort, Client, 100), token);
-        var answer = await Read(token);
-        That(answer.Module == 16 && answer.Flag == 1 && answer.Sequence == 1024);
-        var endpoint = TcpDirectProtocol.ParseEndpointReply(Plain(answer), Client);
-        That(endpoint.Uid == 501);
+        var endpoint = await RequestPort();
         // V1 KEY_COMMAND_TYPE = 32 (force), 5 (release).
-        await Send(15, 1026, Link(Force ? 32 : 5), token);
-        if (TwoUses)
-            await Send(15, 1028, Link(5), token);
+        await Send(15, 1034, Link(Force ? 32 : 5), token);
+        if (TwoUses || FollowupReuse)
+            await Send(15, 1036, Link(5), token);
         return endpoint;
     }
 }

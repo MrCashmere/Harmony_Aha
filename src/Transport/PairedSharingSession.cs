@@ -9,6 +9,7 @@ namespace HwCommShare.Independent;
 // cross this interface. Only the current owner of the session can subscribe.
 internal enum SharingEvent
 {
+    ReuseAdvertised, EarlyCallback, EarlyCallbackExpired, AssociatedClientSelected,
     WifiGroup, BluetoothGroup, GroupMismatch, CheckingOwner, OwnerConfirmed, OwnerNoAddress,
     OwnerNoReply, OwnerChanged,
     EndpointAgreed, InitialConnected, InitialVerified, InitialData, InitialAccepted, InitialClosed, EndpointReused,
@@ -39,7 +40,8 @@ public sealed class PairedSharingSession
     private readonly ConcurrentQueue<object> events=new();private int started;
     internal Action<SharingEvent>? Progress { get; init; }
     internal Func<OwnedP2pLinkLease, IDisposable>? RegisterLink { get; init; }
-    internal Func<System.Text.Json.JsonElement, IPAddress?>? CheckGroup { get; init; }
+    internal string? AssociatedClientMac { get; init; }
+    internal Func<System.Text.Json.JsonElement, string, IPAddress?>? CheckGroup { get; init; }
     internal TimeSpan? SignalLimit { get; init; }
     internal TimeSpan? SignalAfterClose { get; init; }
     internal bool StopOnMobileFailure { get; init; }
@@ -83,12 +85,16 @@ public sealed class PairedSharingSession
             if(p2p.PeerAddress.Equals(local.Address))throw new InvalidDataException("Invalid owned P2P address pair.");
             ReadOnlyMemory<byte> ownNode=br.OwnNodeInfo;if(ownNode.Span[^1]==0)ownNode=ownNode[..^1];using var node=System.Text.Json.JsonDocument.Parse(ownNode);
             string localNetworkId=node.RootElement.GetProperty("NETWORK_ID").GetString()??throw new InvalidDataException("Missing own LNN network ID.");
+            if (Progress != null && node.RootElement.TryGetProperty("FEATURE", out var feature) &&
+                (feature.GetInt64() & LocalP2pServiceProfile.EndpointReuseBit) != 0)
+                Progress(SharingEvent.ReuseAdvertised);
             modem=new(br.Own.DeviceId,br.PeerDeviceId,requestNetwork,handleUser,localNetworkId,observeUser)
                 { Progress = Progress, StopOnMobileFailure = StopOnMobileFailure };
             if (ownLinkMac != null && linkAlive != null)
                 lease = new(p2p, ownLinkMac, linkAlive)
                 {
                     PeerDisconnected = RegisterLink == null ? null : Disconnect,
+                    AssociatedClientMac = AssociatedClientMac,
                     CheckGroup = CheckGroup
                 };
             control=new(p2p,businessListener,uid,life.Token,lease,Progress);

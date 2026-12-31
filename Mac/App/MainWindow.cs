@@ -485,7 +485,7 @@ internal sealed partial class MainWindow : Window
             Description("1", "建议先授权再连接", "提前授权本次临时地址，减少手机等待时间。停止后会尝试恢复原网络。"),
             Description("2", "请允许定位和本地网络", "连接后会访问少量站点验证上网。"),
             Rule(), Columns("*,Auto", Stack(4, Text("用蓝牙发起共享", 15, Ink, true),
-                Text("回连超时时可开启。仅本次生效，上网仍使用 Wi‑Fi。", 13, Muted)), mode))));
+                Text("仅本次通过蓝牙发起请求，上网仍使用 Wi‑Fi。", 13, Muted)), mode))));
         void Start(bool early)
         {
             bool useBluetooth = mode.IsChecked == true;

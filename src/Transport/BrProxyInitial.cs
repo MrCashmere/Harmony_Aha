@@ -79,12 +79,25 @@ public sealed partial class BrProxyApplicationService
                 }
                 if (packet.ReceiverChannelId != local)
                     continue;
-                if (packet.Type != 2)
+                if (packet.Type is not (2 or 3))
                     throw new InvalidDataException("Expected a Bluetooth session reply.");
                 using var reply = AuthenticatedProxyProtocol.DecryptControl(packet, key.Span, authSequence);
                 var root = reply.RootElement;
+                // An authenticated reset during the handshake can carry
+                // a failure code. Match this open's identity first. After
+                // the ACK a reset closes only the initial application.
+                if (packet.Type == 3 && (!root.TryGetProperty("IDENTITY", out var channel) ||
+                    channel.ValueKind != JsonValueKind.String || !channel.ValueEquals(identity)))
+                    throw new InvalidDataException("Bluetooth reset identity mismatch.");
                 if (AuthenticatedProxyProtocol.TryGetHandshakeError(root, out int error))
+                {
+                    if (error == 0 || root.TryGetProperty("ERROR_CODE", out var other) &&
+                        (!other.TryGetInt32(out int alternate) || alternate != error))
+                        throw new InvalidDataException("Ambiguous Bluetooth error reply.");
                     throw new OpenRejected(error);
+                }
+                if (packet.Type == 3)
+                    throw new InvalidDataException("Bluetooth session closed before its reply.");
                 short remote = AuthenticatedProxyProtocol.ValidateHandshakeAck(packet, root, local, identity, peerUuid);
                 int mtu = InitialMtu(root);
                 var metadata = new AuthenticatedProxyProtocol.IncomingHandshake(remote, identity, SessionProbe.AutoSession,

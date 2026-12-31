@@ -14,8 +14,9 @@ internal sealed class PhoneCallbacks
     private readonly object gate = new();
     private Active? active;
     private TaskCompletionSource? registering;
+    private bool waited, expired;
 
-    // Once the proof is verified, the peer can act on the final GC handshake
+    // Once the proof is verified, the peer can act on the GC NodeInfo
     // before the TCP continuation has published its listener. Let a single
     // in-flight BR request await that publication, within the peer's 2 s timer.
     internal void ExpectListener()
@@ -28,9 +29,12 @@ internal sealed class PhoneCallbacks
     {
         Task? pending;
         lock (gate)
+        {
             pending = registering?.Task;
-        if (pending is not { IsCompleted: false })
-            return;
+            if (pending is not { IsCompleted: false })
+                return;
+            waited = true;
+        }
         try
         {
             await Task.WhenAny(pending, station).WaitAsync(TimeSpan.FromMilliseconds(1200), token);
@@ -40,7 +44,7 @@ internal sealed class PhoneCallbacks
             // Do not hold up the sole BR reader for more requests. The
             // callback itself still requires a live authenticated registration.
             lock (gate)
-                registering?.TrySetResult();
+                expired |= registering?.TrySetResult() == true;
         }
     }
 
@@ -86,6 +90,8 @@ internal sealed class PhoneCallbacks
         {
             if (active != null)
                 throw new InvalidOperationException("Business listener already registered.");
+            if (waited)
+                progress.Record(expired ? SharingEvent.EarlyCallbackExpired : SharingEvent.EarlyCallback);
             active = new(this, lease, link, listener, uid, progress, token);
             registering?.TrySetResult();
             return active;

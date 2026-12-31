@@ -31,9 +31,25 @@ internal static class Integration
         Case("Isolated / Bluetooth system messages are distinguished from app approvals and never answered", () => RunIsolated("open-br-inner"));
         Case("Isolated / Bluetooth signal arriving before its initial reply waits for verification", () => RunIsolated("open-br-early"));
         Case("Isolated / a silent Bluetooth close still permits a verified callback", () => RunIsolated("open-br-no-status"));
+        Case("Isolated / BR opens once and the owner addresses the live station over BR", () => RunIsolated("open-br-live-br"));
+        Case("Isolated / BR opens once and the owner addresses the live station over Wi-Fi", () => RunIsolated("open-br-live-wifi"));
+        Case("Isolated / BR opens without a direct cache entry and the phone requests an endpoint over BR", () => RunIsolated("open-br-fresh-br"));
+        Case("Isolated / BR opens without a direct cache entry and the phone requests an endpoint over Wi-Fi", () => RunIsolated("open-br-fresh-wifi"));
+        Case("Isolated / Wi-Fi starts, owner uses the live client address in a BR invitation", () => RunIsolated("live-br"));
+        Case("Isolated / Wi-Fi starts, owner uses the live client address in a Wi-Fi invitation", () => RunIsolated("live-wifi"));
+        Case("Isolated / owner queries and reuses the confirmed station over BR", () => RunIsolated("live-reuse-br"));
+        Case("Isolated / owner queries and reuses the confirmed station over Wi-Fi", () => RunIsolated("open-br-live-reuse-wifi"));
+        Case("Isolated / Wi-Fi signal survives a subsequent silent initial EOF", () => RunIsolated("signal-close"));
+        Case("Isolated / BR signal survives a subsequent silent initial EOF", () => RunIsolated("br-signal-close"));
+        Case("Isolated / the adapter address remains unchanged across association", () => RunIsolated("same-address"));
+        Case("Isolated / phone asks for the listener before the final Wi-Fi authentication ACK", () => RunIsolated("before-port"));
+        Case("Isolated / phone requests BR reuse before the final Wi-Fi authentication ACK", () => RunIsolated("before-reuse"));
+        Case("Isolated / early reuse followed by one Bluetooth initial open", () => RunIsolated("open-br-before-reuse"));
         Case("Isolated / an early signal receives no reply after the wrong initial identity", () => RunIsolated("open-br-crossed-wrong"));
         Case("Isolated / a changed acknowledgement on an active Bluetooth session stops admission", () => RunIsolated("open-br-changed"));
         Case("Isolated / Bluetooth start does not retry a peer refusal on TCP", () => RunIsolated("open-br-refuse"));
+        foreach (string reason in new[] { "code", "alternate", "other", "empty", "conflict", "zero" })
+            Case("Isolated / Bluetooth reset before initial ACK, " + reason, () => RunIsolated("open-br-reset-" + reason));
         Case("Isolated / Bluetooth start rejects the wrong phone on a matching channel number", () => RunIsolated("open-br-wrong"));
         Case("Isolated / Bluetooth start honors a negative initial status and cleans up", () => RunIsolated("open-br-status"));
         Case("Isolated / Bluetooth start stops on mobile activation refusal", () => RunIsolated("open-br-decline"));
@@ -92,6 +108,7 @@ internal static class Integration
     {
         Case("SlowChannel / Bluetooth start reply expiry restores without a second request", () => RunIsolated("open-br-no-reply"));
         Case("SlowChannel / silent Bluetooth close waits for an independent callback then restores", () => RunIsolated("open-br-silent"));
+        Case("SlowChannel / changed station, confirmed owner and silent BR close never count as approval", () => RunIsolated("open-br-verified-silent"));
         // Use real production timers, so an early EOF or cancellation race
         // cannot pass just because a unit-test clock skipped ahead.
         foreach (string mode in new[] { "no-endpoint", "no-initial", "no-return-close", "no-return",
@@ -122,7 +139,7 @@ internal static class Integration
         using var radio = mode is "ledger-no-bt-address" or "open-br-redacted" ?
             new TestRadio { LocalBluetoothAddress = null } : new TestRadio();
         using var proxy = mode is "open-br-early" or "open-br-both" or "open-br-late-ack" or "open-br-inner" or "open-br-redacted" or "open-br-crossed-wrong"
-            or "br-signal" or "crossed-br" or "late-br-refusal" or "br-both" or "br-both-early" or "br-retry" or "br-both-decline"
+            or "br-signal" or "br-signal-close" or "crossed-br" or "late-br-refusal" or "br-both" or "br-both-early" or "br-retry" or "br-both-decline"
             ? new BluetoothSignal(paired, radio) : null;
         using var data = mode is "open-br-both" or "br-both" or "br-retry" or "br-early-data" or "br-both-early" or "br-both-decline" ? new BluetoothSignal(paired, radio, true) : null;
         var callback = new CallbackPhone(paired, radio, mode, proxy, data);
@@ -133,6 +150,8 @@ internal static class Integration
         bool early = bluetoothStart && mode != "open-br-owner-br" || mode is "early" or "darwin-early" or "ledger-reuse" or "silent-close", late = mode == "late";
         bool darwin = bluetoothStart || mode is "darwin" or "darwin-early" or "darwin-br" or "silent-close" || callback.SelectFromLedger || callback.Query || callback.OwnerReturn;
         var wifi = darwin ? RouteTests.StaticPhone() : new TestStation { Addresses = early || late ? [] : [Client] };
+        if (mode == "same-address")
+            wifi.Joined = Active with { Mac = Previous.Mac };
         var permission = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var prompt = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         wifi.OnAuthorize = async token =>
@@ -205,7 +224,7 @@ internal static class Integration
         {
             ct.ThrowIfCancellationRequested();
             That(++lookups == 1 && radio.Disposed && wifi.Now == Previous && wifi.Disposals == wifi.ApplyCount);
-            return Task.FromResult(InboundPolicy.Unknown);
+            return Task.FromResult(mode == "open-br-verified-silent" ? InboundPolicy.Off : InboundPolicy.Unknown);
         });
         var app = client.ConnectAsync(false, log, stop.Token, authorizeAhead: early, bluetoothStart: bluetoothStart);
         try
@@ -247,13 +266,13 @@ internal static class Integration
                     That(detailsAtEnd.ElapsedMs >= expiry.Seconds * 1000 - 100 && detailsAtEnd.ElapsedMs < expiry.Seconds * 1000 + 9000);
                     if (expiry.Step == ChannelStep.Signal)
                     {
-                        That(detailsAtEnd.Firewall == InboundPolicy.Unknown);
+                        That(detailsAtEnd.Firewall == (mode == "open-br-verified-silent" ? InboundPolicy.Off : InboundPolicy.Unknown));
                         That(detailsAtEnd.InitialClosed == (callback.Close || callback.Initial?.Closes == true) &&
                             detailsAtEnd.Signal == ChannelPath.None);
                         That(detailsAtEnd.InitialAccepted == (mode == "no-return-close"));
                         That(detailsAtEnd.InitialDataReceived == (mode is "no-return-close" or "other-close"));
                         That(detailsAtEnd.Incoming == IncomingOpen.None && !detailsAtEnd.ReusedEndpoint);
-                        if (mode is "silent-close" or "open-br-silent")
+                        if (mode is "silent-close" or "open-br-silent" or "open-br-verified-silent")
                         {
                             var start = log.Events.First(x => x.Channel?.Step == ChannelStep.Signal).Channel!.Value;
                             var close = log.Events.First(x => x.Channel?.InitialClosed == true).Channel!.Value;
@@ -262,6 +281,14 @@ internal static class Integration
                             That(detailsAtEnd.Initial == (bluetoothStart ? ChannelPath.Bluetooth : ChannelPath.Wifi));
                             That(detailsAtEnd is { Reuse: ChannelPath.None, Endpoint: ChannelPath.None,
                                 User: ChannelPath.None, BluetoothInner: false, Refusal: null });
+                            That(detailsAtEnd is { SilentClose: true, InitialLifetimeMs: >= 450 and < 2200 });
+                            if (mode == "open-br-verified-silent")
+                            {
+                                That(detailsAtEnd is { InitialLifetimeMs: >= 690, WifiMacChanged: true, Owner: OwnerCheck.Confirmed,
+                                    Initial: ChannelPath.Bluetooth, EndpointReuseAdvertised: false, GroupRequest: ChannelPath.None,
+                                    EarlyCallback: ListenerWait.None, ConfigurationReceived: false, AssociatedClientSelected: false });
+                                That(detailsAtEnd.ElapsedMs - close.ElapsedMs >= 24900);
+                            }
                             That(wifi.Addresses.Count == 0 && wifi.Disposals == wifi.ApplyCount);
                             Console.WriteLine($"Silent {detailsAtEnd.Initial} initial closed {close.ElapsedMs - start.ElapsedMs} ms after open");
                         }
@@ -281,7 +308,10 @@ internal static class Integration
                 else if (mode == "open-br-refuse")
                     That(error is { Fault: Fault.MobileDeclined, PeerCode: 23, Channel: { Step: ChannelStep.InitialReply,
                         Initial: ChannelPath.Bluetooth, Refusal: RefusalSource.BluetoothOpen } });
-                else if (mode is "open-br-wrong" or "open-br-crossed-wrong")
+                else if (mode is "open-br-reset-code" or "open-br-reset-alternate")
+                    That(error is { Fault: Fault.MobileDeclined, PeerCode: -37, Channel: { Step: ChannelStep.InitialReply,
+                        Initial: ChannelPath.Bluetooth, Refusal: RefusalSource.BluetoothOpen, InitialClosed: false } });
+                else if (callback.ResetBeforeReply || mode is "open-br-wrong" or "open-br-crossed-wrong")
                 {
                     That(error is { Fault: Fault.DataChannel, Channel: { Step: ChannelStep.InitialReply, Signal: ChannelPath.None } });
                     That(proxy?.HasReply != true);
@@ -319,7 +349,14 @@ internal static class Integration
             That(wifi.Now == Previous && vault.Data.Count == 1 && vault.Data[Slot.Profile].SequenceEqual(original));
             That(p2p.LinkHandshake.GetProperty("KEY_IP").GetString() == Client.ToString());
             That(p2p.LinkHandshake.GetProperty("KEY_GC_IP").GetString() == Client.ToString());
-            That(p2p.LinkHandshake.GetProperty("KEY_MAC").GetString() == Local);
+            That(p2p.LinkHandshake.GetProperty("KEY_MAC").GetString() == wifi.Joined.Mac);
+            That(paired.ClientNode.GetProperty("P2P_MAC_ADDR").GetString() == Previous.Mac);
+            That(p2p.ClientNode.GetProperty("P2P_MAC_ADDR").GetString() == wifi.Joined.Mac);
+            foreach (var node in new[] { paired.ClientNode, p2p.ClientNode })
+            {
+                That(((node.GetProperty("FEATURE").GetInt32() & (1 << 1)) != 0) == !bluetoothStart);
+                That((node.GetProperty("NEW_CONN_CAP").GetInt32() & (1 << 3)) != 0);
+            }
             if (callback.OwnerChanged || callback.OwnerCancelled)
             {
                 var finalStep = callback.LateMismatch ? ChannelStep.InitialReply : ChannelStep.Endpoint;
@@ -332,7 +369,7 @@ internal static class Integration
             {
                 That(initial.Opens == 1);
                 That(initial.Resets == (mode is "open-br-both" or "open-br-decline" or "open-br-status"
-                    or "open-br-redacted" or "open-br-inner" or "open-br-changed" ? 1 : 0));
+                    or "open-br-redacted" or "open-br-inner" or "open-br-changed" or "open-br-before-reuse" ? 1 : 0));
                 That(log.Events.Where(x => x.Channel.HasValue).All(x => x.Channel!.Value.Initial == ChannelPath.Bluetooth));
                 if (callback.Rejected || callback.CancelCallback)
                 {
@@ -348,7 +385,12 @@ internal static class Integration
             That(details is { Step: ChannelStep.Route, MobileReady: true, ConfigurationReceived: true });
             That(details?.BluetoothAdvertised == radio.LocalBluetoothAddress.HasValue);
             That(details?.BluetoothInner == (mode == "open-br-inner"));
-            That(details?.WifiMacChanged == (Active.Mac != Previous.Mac));
+            That(details?.WifiMacChanged == (wifi.Joined.Mac != Previous.Mac));
+            That(details?.EndpointReuseAdvertised == !bluetoothStart);
+            That(details?.AssociatedClientSelected == callback.LiveInvitation);
+            That(details?.InitialLifetimeMs.HasValue == details?.InitialClosed);
+            if (callback.BeforeCloseAck)
+                That(details?.EarlyCallback == ListenerWait.Ready);
             That(details?.Owner == callback.ExpectedOwner);
             if (mode == "open-br-redacted")
                 That(!paired.ClientNode.TryGetProperty("BT_MAC", out _) && !p2p.ClientNode.TryGetProperty("BT_MAC", out _));
@@ -367,22 +409,30 @@ internal static class Integration
                 That(details?.Endpoint == path);
                 if (callback.OwnerReturn)
                 {
-                    That(details is { Reuse: ChannelPath.None, GroupMismatch: true, InitialDataReceived: false } &&
+                    That(details is { GroupMismatch: true, InitialDataReceived: false } &&
+                        details.Value.Reuse == (callback.FollowupReuse ? path : ChannelPath.None) &&
                         details.Value.GroupRequest == path);
                 }
+                else if (callback.PortOnly)
+                    That(details?.Reuse == ChannelPath.None);
                 else
                     That(details?.Reuse == (callback.TwoUses ? ChannelPath.Both : path));
             }
             if (callback.Close || callback.DelayMs > 0)
                 That(details?.InitialAccepted == !(callback.SelectFromLedger || callback.OwnerReturn) && details?.InitialClosed == callback.Close);
+            if (callback.CloseAfterSignal)
+            {
+                var signal = log.Events.FindIndex(x => x.Channel?.Step == ChannelStep.Capability);
+                var closed = log.Events.FindIndex(x => x.Channel?.InitialClosed == true);
+                That(signal >= 0 && closed > signal);
+                That(details is { InitialAccepted: false, InitialClosed: true, InitialDataReceived: false });
+            }
             if (callback.SelectFromLedger)
             {
                 That(details is { Incoming: IncomingOpen.Tcp, Endpoint: ChannelPath.None, Reuse: ChannelPath.None, InitialDataReceived: false });
                 That(details?.ReusedEndpoint == (callback.CachedAuth != null));
                 That(paired.ClientNode.GetProperty("P2P_ROLE").GetInt32() == 0);
                 That(p2p.ClientNode.GetProperty("P2P_ROLE").GetInt32() == 8);
-                That(paired.ClientNode.GetProperty("P2P_MAC_ADDR").GetString() == Local);
-                That(p2p.ClientNode.GetProperty("P2P_MAC_ADDR").GetString() == Local);
                 if (radio.LocalBluetoothAddress == null)
                 {
                     That(!paired.ClientNode.TryGetProperty("BT_MAC", out _) && !p2p.ClientNode.TryGetProperty("BT_MAC", out _));
@@ -516,11 +566,17 @@ internal static class Integration
         using var control = await auth.AcceptTcpClientAsync(token);
         control.NoDelay = true;
         var stream = control.GetStream();
-        await p.CompleteAsync(stream, token);
         using var service = new TcpListener(peer, 0);
         service.Start(1);
         int remotePort = ((IPEndPoint)service.LocalEndpoint).Port;
-        var early = callback?.Early == true ? await callback.NegotiateAsync(p, stream, remotePort, token) : null;
+        Task<TcpDirectProtocol.EndpointReply>? queued = null;
+        await p.CompleteAsync(stream, token, callback?.BeforeCloseAck != true ? null : async () =>
+        {
+            queued = callback.NegotiateAsync(p, stream, remotePort, token);
+            await callback.HoldCloseAck(token);
+        });
+        var early = queued != null ? await queued :
+            callback?.Early == true ? await callback.NegotiateAsync(p, stream, remotePort, token) : null;
         if (callback != null)
         {
             var owner = SoftBusFrames.DecodeAuthentication((await P2pTcpAuthenticationServer.ReadAsync(stream, token)).Payload);
@@ -557,6 +613,19 @@ internal static class Integration
             ? await OpenBeforeReply(sender, peer, endpoint, p, SessionProbe.SignalSession, token) : null;
         using var first = callback?.Initial == null ? await service.AcceptTcpClientAsync(token) : null;
         DirectByteSession? initial = null;
+        // A TCP half-close and a callback on a different connection have
+        // independent readers. Observe the specific order under test before
+        // allowing the simulated phone to advance to its next operation.
+        async Task Observe(ChannelStep step, bool closed)
+        {
+            while (true)
+            {
+                lock (log.Events)
+                    if (log.Events.Any(x => x.Channel is { } c && c.Step == step && c.InitialClosed == closed))
+                        return;
+                await Task.Delay(5, token);
+            }
+        }
         if (callback?.Initial is { } bluetooth)
         {
             var proceed = await bluetooth.OpenAsync(callback.Proxy, stop, token);
@@ -575,18 +644,8 @@ internal static class Integration
                 return;
             }
             if (bluetooth.Closes && callback.Proxy == null)
-            {
-                // Wi-Fi and BR readers run independently. Ensure the specific
-                // close-before-callback sequence is actually exercised.
-                while (true)
-                {
-                    lock (log.Events)
-                        if (log.Events.Any(x => x.Channel is { Step: ChannelStep.Signal, InitialClosed: true }))
-                            break;
-                    await Task.Delay(5, token);
-                }
-            }
-            if (callback.OwnerReturn)
+                await Observe(ChannelStep.Signal, true);
+            if (callback.OwnerReturn || callback.FreshEndpoint)
                 That(await callback.NegotiateAsync(p, stream, remotePort, token) == endpoint);
         }
         else
@@ -622,6 +681,8 @@ internal static class Integration
                 var confirmed = await callback.PrepareAsync(p, stream, endpoint, remotePort, first, initial, token);
                 That(confirmed == endpoint);
                 endpoint = confirmed;
+                if (callback.Close && !callback.Rejected)
+                    await Observe(ChannelStep.Signal, true);
             }
             if (callback?.CancelCallback == true)
             {
@@ -648,6 +709,12 @@ internal static class Integration
         if (callback?.Proxy is { } proxy && callback.Initial?.Crossed != true)
             await proxy.OpenAsync(token, callback.RetryOpen);
         IApplicationByteSession signal = direct ?? (IApplicationByteSession)callback!.Proxy!;
+        if (callback?.CloseAfterSignal == true)
+        {
+            await Observe(ChannelStep.Capability, false);
+            first!.Client.Shutdown(SocketShutdown.Send);
+            await Observe(ChannelStep.Capability, true);
+        }
         // Synthetic capability packet with modem zero, followed by RIL v201.
         byte[] cap = Convert.FromHexString("0000000000000000000000000100000040000000" +
             "003E013C000000000E0000000000000000000000010000000100000000000000" +

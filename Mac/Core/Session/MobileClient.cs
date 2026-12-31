@@ -10,7 +10,7 @@ internal interface ITrustProtocol
     Task<IndependentBinding> PairAsync(IRfcommTransport transport, LocalIdentity identity, IFeedback ui, CancellationToken token);
     Task VerifyAsync(IRfcommTransport transport, PairProfile profile,
         Func<AuthenticatedSessionContext, CancellationToken, Task>? next, CancellationToken token, IFeedback? feedback = null,
-        string? preparedClientMac = null);
+        ClientAdvertisement? client = null);
 }
 internal sealed class PairedProtocol : ITrustProtocol
 {
@@ -61,7 +61,7 @@ internal sealed class PairedProtocol : ITrustProtocol
 
     public async Task VerifyAsync(IRfcommTransport transport, PairProfile profile,
         Func<AuthenticatedSessionContext, CancellationToken, Task>? next, CancellationToken token, IFeedback? feedback = null,
-        string? preparedClientMac = null)
+        ClientAdvertisement? client = null)
     {
         bool continued = false;
         async Task Continue(AuthenticatedSessionContext context, CancellationToken ct)
@@ -73,7 +73,7 @@ internal sealed class PairedProtocol : ITrustProtocol
         {
             var phase = next == null ? Phase.VerifyPairing : Phase.Authenticate;
             bool verified = await IndependentAuthentication.RunAsync(transport, profile.Identity, profile.Binding, token,
-                next == null ? null : Continue, details => feedback?.Report(new(phase, Auth: details)), preparedClientMac);
+                next == null ? null : Continue, details => feedback?.Report(new(phase, Auth: details)), client);
             token.ThrowIfCancellationRequested();
             if (!verified || next != null && !continued)
                 throw new ShareException(Fault.Authentication);
@@ -221,7 +221,7 @@ internal sealed class MobileClient(Registry registry, IRadio radio, ITrustProtoc
                     }
                     catch (ShareException error) when (error.Fault == Fault.Restore) { cleanup = error; throw; }
                 }, ct);
-            }, token, ui, station.Mac);
+            }, token, ui, new(station.Mac, EndpointReuse: !bluetoothStart));
         }
         finally
         {

@@ -129,9 +129,9 @@ internal static class PairingTests
         }
         public Task VerifyAsync(IRfcommTransport transport, PairProfile profile,
             Func<AuthenticatedSessionContext, CancellationToken, Task>? next, CancellationToken token, IFeedback? feedback = null,
-            string? preparedClientMac = null)
+            ClientAdvertisement? client = null)
         {
-            That(transport == second && first.Disposed && next == null && preparedClientMac == null);
+            That(transport == second && first.Disposed && next == null && client == null);
             return protocol.VerifyAsync(transport, profile, next, token, feedback);
         }
         public void Dispose()

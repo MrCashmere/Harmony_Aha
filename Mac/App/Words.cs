@@ -90,7 +90,8 @@ internal static class Words
     internal static bool SuggestBluetooth(ProgressInfo state) =>
         state is { Fault: Fault.SignalTimeout, Channel: { Step: ChannelStep.Signal, Initial: ChannelPath.Wifi,
             InitialClosed: true, InitialAccepted: false, InitialDataReceived: false, Incoming: IncomingOpen.None,
-            GroupRequest: ChannelPath.None, GroupMismatch: false, Owner: not OwnerCheck.Changed,
+            GroupRequest: ChannelPath.None, GroupMismatch: false, Owner: not (OwnerCheck.Changed or OwnerCheck.Confirmed),
+            EarlyCallback: ListenerWait.None,
             Firewall: not (InboundPolicy.BlockAll or InboundPolicy.AppBlocked),
             Endpoint: ChannelPath.None, Reuse: ChannelPath.None, Signal: ChannelPath.None, Refusal: null } };
 
@@ -149,8 +150,10 @@ internal static class Words
             _ when details.Endpoint != ChannelPath.None => "收到回连端口请求",
             _ when details.GroupRequest != ChannelPath.None => "已回应直连请求",
             _ when details.GroupMismatch => "直连请求不匹配",
+            _ when details.EarlyCallback == ListenerWait.Expired => "回连请求早于监听就绪",
             _ when details.InitialClosed && details.InitialAccepted => "初始确认后关闭",
             _ when details.InitialClosed && details.InitialDataReceived => "收到数据后关闭",
+            _ when details.SilentClose && details.InitialLifetimeMs is long ms => $"初始通道 {ms} 毫秒后关闭",
             _ when details.InitialClosed => "初始通道关闭，未收到数据",
             _ when details.Owner == OwnerCheck.Confirmed => "直连接口已确认",
             _ when details.Owner == OwnerCheck.NoAddress => "未返回直连地址",
@@ -213,6 +216,13 @@ internal static class Words
                 return "手机已确认初始请求，Mac 未收到后续连接。请核对本地网络和入站连接权限。";
             if (state.Fault == Fault.SignalTimeout && channel.InitialDataReceived)
                 return "收到手机数据，但未识别到共享确认，也未等到回连。请保留配对并导出诊断。";
+            if (state.Fault == Fault.SignalTimeout && channel.EarlyCallback == ListenerWait.Expired)
+                return "手机请求回连时，Mac 还未完成直连验证。等待监听端口就绪超时，原有配对已保留。";
+            if (state.Fault == Fault.SignalTimeout && channel is { Owner: OwnerCheck.Confirmed, SilentClose: true })
+            {
+                string path = channel.Initial == ChannelPath.Bluetooth ? "蓝牙" : "Wi‑Fi";
+                return $"手机已确认直连地址。{path} 初始通道关闭后，未收到共享确认或回连。原有配对已保留。";
+            }
             if (SuggestBluetooth(state))
                 return "初始通道已关闭，未收到手机确认或回连。可改用蓝牙发起共享，无需重新配对。";
             if (state.Fault == Fault.SignalTimeout && channel.Initial == ChannelPath.Bluetooth)

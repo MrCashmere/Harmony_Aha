@@ -9,6 +9,7 @@ internal sealed class TestStation : IStationPlatform
     internal static readonly Station Other = Previous with { Ssid = "New WiFi", Bssid = "02:22:33:aa:bb:cc" };
     internal static readonly IPAddress Resolver = IPAddress.Parse("223.5.5.5");
     internal Station Now = Previous;
+    internal Station Joined = Active;
     internal List<IPAddress> Addresses = [Client];
     internal IPAddress[] Servers = [Resolver];
     internal IPAddress? Source = Client;
@@ -42,7 +43,7 @@ internal sealed class TestStation : IStationPlatform
             Now = Empty;
             throw new ShareException(Fault.Associate);
         }
-        Now = Active;
+        Now = Joined;
         return Task.CompletedTask;
     }
     public void Leave(StationRecovery record)
