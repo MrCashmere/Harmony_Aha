@@ -62,7 +62,15 @@ internal sealed class TestStation : IStationPlatform
     }
     public bool SubnetInUseElsewhere(string name, IPAddress target) => Conflict;
     public IReadOnlyList<IPAddress> Assigned(string name) => Now.Is(Active.Name, Active.Ssid, Active.Bssid) ? Addresses : PreviousAddresses;
-    public IPAddress? SourceTo(IPAddress ip) => ip.Equals(Sample.OwnerIp) || Route != null ? Source : null;
+    internal Func<IPAddress, IPAddress?>? SelectSource;
+    internal IPAddress? Primary;
+    public Task<IPAddress?> PrimaryAddressAsync(string name, CancellationToken token)
+    {
+        That(name == Now.Name);
+        return Task.FromResult(Primary);
+    }
+    public IPAddress? SourceTo(IPAddress ip) => SelectSource != null ? SelectSource(ip) :
+        ip.Equals(Sample.OwnerIp) || Route != null ? Source : null;
     public Task<PathInfo?> RouteAsync(IPAddress? ip, CancellationToken token, RouteTarget target)
     {
         OnLookup?.Invoke(target);
@@ -184,10 +192,12 @@ internal sealed class SyntheticInternet : IInternetTransport
 {
     internal int DnsCalls, TlsCalls;
     internal IPAddress? ObservedSource, OnlyResolver;
-    internal bool DnsFail, SameAnswer, PrivateAnswer, TlsFail, OneSiteOnly;
+    internal bool DnsFail, SameAnswer, PrivateAnswer, TlsFail, OneSiteOnly, SystemDnsFail;
     internal Action? AfterTls;
     internal readonly HashSet<string> Sites = [];
-    public Task<IPAddress[]> LookupAsync(string host, IPAddress resolver, IPAddress source, CancellationToken token)
+    public Task<IPAddress[]> LookupAsync(string host, IPAddress resolver, IPAddress source, CancellationToken token,
+        LinkTrace? trace = null) => SystemDnsFail ? throw new SocketException() : QueryAsync(host, resolver, source, token);
+    public Task<IPAddress[]> QueryAsync(string host, IPAddress resolver, IPAddress source, CancellationToken token)
     {
         DnsCalls++;
         ObservedSource = source;

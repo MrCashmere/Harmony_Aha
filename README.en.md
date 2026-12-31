@@ -1,17 +1,19 @@
 <h1 align="center">
   <img src="https://raw.githubusercontent.com/flypigJ/commshare/main/src/Desktop/Assets/Firmware/communicationshare.png" width="60" alt=""><br>
-  CommShare
+  Aha
 </h1>
 
 <p align="center">Use your Huawei phone’s mobile data on macOS or Windows without turning on its hotspot.</p>
 
-## Huapple Connect for Mac
+## Aha for Mac · 「Harmony」
 
-**Apple Silicon · macOS 15 or later**　[Install and build](Mac/README.md) · [First connection](Mac/GUIDE.txt) · [Offline validation](Mac/VALIDATION.md) (Chinese)
+**Apple Silicon · macOS 15 or later**　[Install and build](Mac/README.md) · [User guide](Mac/GUIDE.txt) · [Protocol and validation](Mac/VALIDATION.md) (Chinese)
 
-The Mac client targets the Mate 90 Pro Max running HarmonyOS 7. It supports Bluetooth pairing, joining a temporary phone-hosted Wi-Fi group, mobile data authorization, connectivity checks, Wi-Fi restoration and menu bar controls. The arm64 build and offline tests ran on Linux. Compatibility with the actual devices still needs verification.
+Aha connects a Mac to a compatible Huawei phone’s mobile data. Enable WLAN, Bluetooth, mobile data and communication sharing on the phone. Leave the personal hotspot off. After pairing, select **开始共享**, keep **用蓝牙发起共享** enabled and choose **先授权再连接**. Stopping a session releases its network changes and attempts to restore the previous Wi-Fi connection.
 
-**Mac 1.0.11** handles early callback requests and changes to the Mac’s Wi-Fi address when joining the phone’s group. A Bluetooth start advertises only the return paths available to that session. Quit the old app and replace the entire bundle. Keep your pairing, firewall and private Wi-Fi address settings. See the [version comparison and test limits](Mac/VALIDATION.md).
+**1.0.12** starts manual requests over the authenticated Bluetooth link. The phone can grant access and negotiate a data group. Aha verifies the Wi-Fi peer and the system’s IPv4 path. If name resolution fails, Aha can request separate approval to use a verified phone DNS server temporarily. Existing CommShare for Mac pairings are retained.
+
+See the [scope of the new code license](LICENSING.md) and [MIT + No Capture 1.1](LICENSE). The original Windows instructions and download link follow.
 
 ## Windows version
 

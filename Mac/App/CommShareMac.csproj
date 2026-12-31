@@ -1,7 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <AssemblyName>CommShareMac</AssemblyName>
+    <AssemblyName>Aha</AssemblyName>
+    <Product>Aha</Product>
+    <AssemblyTitle>Aha</AssemblyTitle>
     <RootNamespace>CommShare.Mac.App</RootNamespace>
     <UseAppHost>true</UseAppHost>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>

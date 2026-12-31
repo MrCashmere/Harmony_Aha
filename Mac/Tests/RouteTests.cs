@@ -61,6 +61,102 @@ internal static class RouteTests
 
     internal static void Add()
     {
+        Test("Route / Wi-Fi service address must be a single canonical IPv4 and not self-assigned", () =>
+        {
+            That(Client.Equals(MacStation.ReadPrimaryAddress(new(0, Client + "\n"))));
+            That(MacStation.ReadPrimaryAddress(new(1, "")) == null);
+            That(MacStation.ReadPrimaryAddress(new(0, "169.254.11.42")) == null);
+            foreach (var bad in new[] { new CommandResult(1, Client.ToString()), new(0, "192.168.049.2"),
+                new(0, Client + "\n" + Resolver), new(0, "::1"), new(2, ""), new(0, "unavailable") })
+                That(Reject<ShareException>(() => MacStation.ReadPrimaryAddress(bad)).Fault == Fault.RouteUnreadable);
+        });
+        Case("Route / no router, use only a current assigned service lease, never a stale or alien address", async () =>
+        {
+            var lease = IPAddress.Parse("192.168.49.123");
+            foreach (string mode in new[] { "current", "old", "missing", "off-subnet" })
+            {
+                var wifi = StaticPhone();
+                if (mode == "old") wifi.PreviousAddresses = [lease];
+                wifi.Primary = mode == "off-subnet" ? IPAddress.Parse("192.168.22.23") : lease;
+                if (mode != "missing") wifi.Addresses.Add(wifi.Primary);
+                var run = Use(wifi, async (link, token) =>
+                {
+                    var source = await link.SelectSourceAsync(token);
+                    That(mode == "current" && source.Address.Equals(lease) && link.ControlAddress.Equals(Client));
+                });
+                if (mode == "current") await run;
+                else That((await RejectAsync<ShareException>(() => run)).Fault == Fault.AddressConflict);
+                That(wifi.Now == Previous && wifi.Activations == 1 && !wifi.Addresses.Contains(Client));
+            }
+        });
+        Case("Route / the first egress snapshot can change as macOS publishes a primary service", async () =>
+        {
+            var wifi = StaticPhone();
+            var data = IPAddress.Parse("192.168.49.94");
+            var observed = new List<LinkEvent>();
+            await Use(wifi, async (link, token) =>
+            {
+                wifi.Addresses.Add(data);
+                wifi.Route = new(Active.Name, Sample.OwnerIp);
+                int checks = 0;
+                wifi.SelectSource = dest => dest.Equals(Sample.OwnerIp) || ++checks == 1 ? Client : data;
+                var selected = await link.SelectSourceAsync(token, (k, _) => observed.Add(k));
+                That(checks == 3 && selected.Address.Equals(data));
+                That(observed.SequenceEqual(new[] { LinkEvent.SystemRouteSelected, LinkEvent.DistinctSource }));
+            });
+            That(wifi.Now == Previous && wifi.Addresses.Single().Equals(data));
+        });
+        Case("Route / late DHCP on a static invitation selects the public source before asking the phone once", async () =>
+        {
+            var data = IPAddress.Parse("192.168.49.112");
+            var wifi = StaticPhone();
+            var log = new Observer();
+            var modem = new Modem();
+            var internet = new SyntheticInternet();
+            wifi.SelectSource = target => target.Equals(Sample.OwnerIp) ? Client : wifi.Route != null ? data : null;
+            wifi.OnWait = () =>
+            {
+                if (wifi.Waited < 1350 || wifi.Route != null) return;
+                That(modem.Source == null && wifi.ApplyCount == 1);
+                wifi.Addresses.Add(data);
+                wifi.Servers = [Resolver];
+                wifi.Route = new(Active.Name, Sample.OwnerIp);
+            };
+            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            var run = Use(wifi, (link, _) => new CellularSession(new(internet), log).RunAsync(link, modem, stop.Token));
+            try
+            {
+                if (run.IsCompleted) await run;
+                That(log.Events.Last().Phase == Phase.Online && internet.Sites.Count == 2);
+                That(data.Equals(modem.Source?.Address) && data.Equals(internet.ObservedSource));
+            }
+            finally { stop.Cancel(); }
+            await RejectAsync<OperationCanceledException>(() => run);
+            That(wifi.Actions.SequenceEqual(new[] { "join", "add Address", "remove Address", "leave", "rejoin" }));
+            That(wifi.Addresses.SequenceEqual(new[] { data }) && wifi.Route != null && wifi.Servers.Length == 1);
+        });
+        Case("Route / reject a competing gateway or changed network while waiting for the system data source", async () =>
+        {
+            foreach (string mode in new[] { "tunnel", "owner", "alias", "network" })
+            {
+                var wifi = StaticPhone();
+                var modem = new Modem();
+                wifi.OnWait = () =>
+                {
+                    if (mode == "tunnel") wifi.RouteCommand = (_, _) => new(0, Gateway.Replace("en0", "utun2"));
+                    if (mode == "owner") wifi.RouteCommand = (_, _) => new(0, Gateway.Replace("192.168.49.1", "192.168.49.200"));
+                    if (mode == "alias") wifi.Addresses.Clear();
+                    if (mode == "network") wifi.Now = Other;
+                };
+                var error = await RejectAsync<ShareException>(() => Use(wifi, (link, ct) =>
+                    new CellularSession(new(new SyntheticInternet()), new Observer()).RunAsync(link, modem, ct)));
+                That(error.Fault == mode switch
+                {
+                    "alias" => Fault.AddressLost, "network" => Fault.NetworkChanged, _ => Fault.OtherRoute
+                });
+                That(modem.Source == null && wifi.Activations == 1);
+            }
+        });
         Case("Route / actual zero process exit with a no-entry warning only on stderr", async () =>
         {
             var command = await MacTool.RunAsync("/bin/sh", ["-c", "echo 'route: writing to routing socket: not in table' >&2; exit 0"],

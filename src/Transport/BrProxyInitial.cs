@@ -4,6 +4,84 @@ using HwCommShare.Independent.Protocol;
 
 namespace HwCommShare.Independent;
 
+// A phone choosing its return lane may need to negotiate the group itself.
+// Own exactly one initial BR application across that negotiation. Its
+// authenticated signal and approval can precede the phone's Wi-Fi invitation.
+// The user session and routing require the actual verified data link.
+internal sealed class BluetoothOpening : IAsyncDisposable
+{
+    private readonly CancellationTokenSource stop;
+    private int disposed;
+    private readonly TaskCompletionSource<P2pAuthenticatedContext> ready =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private Func<UserApplicationInfo, ISharedNetworkControl, CancellationToken, Task>? user;
+    internal SharedModemRuntime Modem { get; }
+    internal BrProxyApplicationService Proxy { get; }
+    internal Task<string?> Decision { get; }
+    internal bool Attached => ready.Task.IsCompletedSuccessfully;
+    internal bool Available => Volatile.Read(ref disposed) == 0 && !stop.IsCancellationRequested &&
+        Proxy.InitialOpen.IsCompletedSuccessfully && !Proxy.Completion.IsCompleted && !Modem.Completion.IsCompleted &&
+        (!Decision.IsCompleted || Decision.IsCompletedSuccessfully && Decision.Result == null);
+
+    internal BluetoothOpening(AuthenticatedSessionContext br, BrSessionInbox inbox, int uid, Action<SharingEvent> progress,
+        LinkTrace? trace, TimeSpan signalLimit, TimeSpan grace, CancellationToken token)
+    {
+        ReadOnlyMemory<byte> node = br.OwnNodeInfo;
+        if (node.Span[^1] == 0) node = node[..^1];
+        using var document = JsonDocument.Parse(node);
+        string networkId = document.RootElement.GetProperty("NETWORK_ID").GetString() ?? throw new InvalidDataException();
+        Modem = new(br.Own.DeviceId, br.PeerDeviceId, true, (session, network, ct) =>
+            (user ?? throw new InvalidOperationException("No verified data link."))(session, network, ct), networkId)
+            {
+                Progress = progress,
+                UserLinkReady = ready.Task,
+                Trace = trace,
+                StopOnMobileFailure = true
+            };
+        Proxy = new(inbox, br.Key, br.AuthSequence, br.Own.SoftBusUuid, br.PeerUuid, Environment.ProcessId, uid,
+            Modem.CanAdmit, Modem.HandleSessionAsync, token, progress: progress, waitForActivation: Modem.WaitForActivationAsync,
+            initialModem: Modem, trace: trace, linkReady: ready.Task);
+        stop = CancellationTokenSource.CreateLinkedTokenSource(token);
+        Decision = DecideAsync(signalLimit, grace, stop.Token);
+    }
+
+    private async Task<string?> DecideAsync(TimeSpan signalLimit, TimeSpan grace, CancellationToken token)
+    {
+        await Proxy.InitialOpen;
+        return await Modem.Handshake.WaitAsync(token, signalLimit, grace);
+    }
+
+    internal void Attach(P2pAuthenticatedContext link, Func<UserApplicationInfo, ISharedNetworkControl, CancellationToken, Task> handler)
+    {
+        if (!Available || Interlocked.CompareExchange(ref user, handler, null) != null)
+            throw new InvalidOperationException("Bluetooth application is unavailable.");
+        ready.SetResult(link);
+    }
+
+    internal void CancelDecision() => stop.Cancel();
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref disposed, 1) != 0) return;
+        CancelDecision();
+        try
+        {
+            await Modem.DisposeAsync();
+            await Modem.Completion.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+        finally
+        {
+            try { await Proxy.DisposeAsync(); }
+            finally
+            {
+                await ((Task)Decision).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                user = null;
+                stop.Dispose();
+            }
+        }
+    }
+}
+
 public sealed partial class BrProxyApplicationService
 {
     // Use the normal byte-session open from SessionProbe, on the current
@@ -75,6 +153,7 @@ public sealed partial class BrProxyApplicationService
                     if (beforeInitialAck.Count >= BrSessionInbox.Capacity)
                         throw new InvalidDataException("Too many early BR opens.");
                     beforeInitialAck.Enqueue(frame);
+                    trace?.Invoke(LinkEvent.ProxyBuffered);
                     continue;
                 }
                 if (packet.ReceiverChannelId != local)
@@ -116,6 +195,27 @@ public sealed partial class BrProxyApplicationService
             if (!transferred)
                 CryptographicOperations.ZeroMemory(applicationKey);
         }
+    }
+
+    // After a verified ACK, a reset only closes this application. Record
+    // unambiguous numeric details without converting them to mobile consent
+    // or disrupting an independent late signal. The caller has already
+    // matched the channel pair, authenticated the message and checked IDENTITY.
+    internal static void ObserveInitialReset(JsonElement root, LinkTrace trace)
+    {
+        int? code = null;
+        foreach (string field in new[] { "ERR_CODE", "ERROR_CODE" })
+        {
+            if (!root.TryGetProperty(field, out var value)) continue;
+            if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out int parsed) ||
+                code.HasValue && code != parsed)
+            {
+                trace(LinkEvent.InitialResetInvalidCode);
+                return;
+            }
+            code = parsed;
+        }
+        trace(code.HasValue ? LinkEvent.InitialResetWithCode : LinkEvent.InitialReset, code);
     }
 
     private static int InitialMtu(JsonElement root)

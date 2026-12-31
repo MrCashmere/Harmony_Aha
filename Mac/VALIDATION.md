@@ -2,7 +2,18 @@
 
 [安装与构建](README.md) · [真机测试指南](GUIDE.txt)
 
-## 已完成的验证
+## Aha 的回归范围
+
+手动蓝牙发起和 Wi-Fi 兼容模式有不同的先后顺序。调试时应区分已认证的信令、移动数据批准、数据通道、手机路由批准和系统联网验证。只有最后一项通过，界面才显示正在使用手机网络。
+
+- **认证与角色协商**　[PhoneInvitationTests.cs](Tests/PhoneInvitationTests.cs) 覆盖重复询问、邀请早到、身份不符、拒绝和取消。参考 OpenHarmony 的 [V1 协商流程](https://github.com/openharmony/communication_dsoftbus/blob/7aa1de055a281d0a1279a6f76f3cf397e1ec9b4a/core/connection/wifi_direct_cpp/processor/p2p_v1_processor.cpp#L933-L1015)。接到客户端能力询问时回复客户端信息，只有相符的组主邀请才触发入组。应用不主动再创建一条竞争链路。
+- **信令和数据**　[Integration.cs](Tests/Integration.cs) 用合成对端覆盖先信令、后建组，以及先邀请、后信令。接纳数据通道需要明确的激活成功答复和经过验证的 Wi-Fi 链路。初始应用结束与移动数据拒绝分别处理。
+- **路由与 DNS**　[RouteTests.cs](Tests/RouteTests.cs) 和 [NetworkTests.cs](Tests/NetworkTests.cs) 验证临时控制地址、迟到的 DHCP 租约、出口变化、DNS 失效、授权竞争和逆序恢复。候选 DNS 的单独验证不能替代系统解析与两站点 HTTPS 检查。
+- **界面和打包**　[界面测试](UiTests/Program.cs) 检查标题、默认发起方式、取消、重试与权限提示。[打包校验](Build/verify.py) 核对程序集、架构、签名资源与许可文件。构建输出和测试截图保留在忽略目录。
+
+下文为历史版本的验证说明。历史用例和旧版默认选项不代表当前版本的操作步骤。
+
+## 旧版验证记录
 
 1.0.11（构建 12）在 Linux x86-64 上构建并测试，输出目标为 `osx-arm64`。还原仅使用空源和已缓存的锁定包。完整构建在独立网络命名空间内执行，仅有回环接口，无外网路由。
 

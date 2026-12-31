@@ -101,7 +101,7 @@ internal interface IMobileClient
 }
 internal sealed class MobileClient(Registry registry, IRadio radio, ITrustProtocol protocol,
     IStationPlatform platform, InternetCheck check, int uid, int settleMs = 1300,
-    Func<CancellationToken, Task<InboundPolicy>>? readInboundPolicy = null) : IMobileClient
+    Func<CancellationToken, Task<InboundPolicy>>? readInboundPolicy = null, bool phoneNegotiates = true) : IMobileClient
 {
     private readonly StationManager stations = new(platform, registry);
     private CellularSession? live;
@@ -201,14 +201,14 @@ internal sealed class MobileClient(Registry registry, IRadio radio, ITrustProtoc
         // Never introduce a stale interface to the paired phone.
         await stations.ConfirmOriginalAsync(station, token);
         ui.Report(new(Phase.Authenticate));
-        var cell = new CellularSession(check, ui);
+        using var cell = new CellularSession(check, ui, checkPhoneDns: !automatic);
         Volatile.Write(ref live, cell);
         ShareException? cleanup = null;
         try
         {
             await protocol.VerifyAsync(connection, profile, async (context, ct) =>
             {
-                var group = new PhoneGroup(context, ui);
+                var group = new PhoneGroup(context, ui, bluetoothStart && phoneNegotiates ? uid : null);
                 int frequency = station.Frequency > 5885 ? 0 : station.Frequency;
                 await group.RunAsync(station.Mac, frequency, async (offer, inbox, life) =>
                 {

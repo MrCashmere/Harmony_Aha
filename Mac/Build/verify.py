@@ -8,10 +8,21 @@ contents=app/'Contents'
 binaries=contents/'MacOS'
 info=plistlib.loads((contents/'Info.plist').read_bytes())
 assert info['LSMinimumSystemVersion']=='15.0'
+assert info['CFBundleName']==info['CFBundleDisplayName']==info['CFBundleExecutable']=='Aha'
+assert info['CFBundleIdentifier']=='org.commshare.mac.HuappleConnect'
+for name in ('LICENSE', 'LICENSING.md'):
+    assert (contents/'Resources'/'Notices'/name).read_bytes()==(Path(__file__).resolve().parents[2]/name).read_bytes()
+assert b'LicenseRef-MITNC-1.1' in (contents/'Resources/Notices/LICENSE').read_bytes()
+assert (contents/'Resources/Guide.txt').read_text().startswith('Aha '+info['CFBundleShortVersionString'])
+assert {item.name for item in contents.iterdir()} == {'Info.plist', 'Resources', 'MacOS', '_CodeSignature'}
+assert {item.name for item in (contents/'Resources').iterdir()} == {'AppIcon.icns', 'Guide.txt', 'Notices'}
+assert {item.name for item in (contents/'Resources/Notices').iterdir()} == {
+    'Avalonia.txt','Dotnet-ThirdParty.txt','Dotnet.txt','HarfBuzzSharp.txt','MicroCom.txt',
+    'SkiaSharp-ThirdParty.txt','SkiaSharp.txt','BouncyCastle-LICENSE.md','LICENSE','LICENSING.md'}
 for k in ('NSBluetoothAlwaysUsageDescription','NSLocalNetworkUsageDescription',
           'NSLocationUsageDescription','NSLocationWhenInUseUsageDescription'): assert info[k]
 assert (contents/'Resources'/(info['CFBundleIconFile']+'.icns')).read_bytes().startswith(b'icns')
-required={'CommShareMac','libCommShareNative.dylib','libAvaloniaNative.dylib','libSkiaSharp.dylib','libHarfBuzzSharp.dylib'}
+required={'Aha','libCommShareNative.dylib','libAvaloniaNative.dylib','libSkiaSharp.dylib','libHarfBuzzSharp.dylib'}
 assert {p.name for p in binaries.iterdir()}==required
 def unpack(fmt,b,off):return struct.unpack_from(fmt,b,off)
 def text(b,off):
@@ -33,7 +44,7 @@ def managed(b):
     _,i=text(b,p+12)
     deps,dl,conf,cl,flags=unpack('<qqqqq',b,i); i+=40
     metadata=json.loads(b[deps:deps+dl])
-    assert 'CommShareMac/'+info['CFBundleShortVersionString'] in metadata['libraries']
+    assert 'Aha/'+info['CFBundleShortVersionString'] in metadata['libraries']
     target=metadata['runtimeTarget']['name']
     opts=json.loads(b[conf:conf+cl])['runtimeOptions']
     assert target.endswith('/osx-arm64') and 'framework' not in opts and 'frameworks' not in opts
@@ -45,7 +56,7 @@ def managed(b):
         assert not name.startswith('/') and '..' not in name.split('/')
         if kind==1 and not compressed:assert b[off:off+2]==b'MZ',name
         files.add(name)
-    for dll in ('System.Private.CoreLib','CommShareMac','CommShare.Core','Avalonia.Native','Avalonia.Skia',
+    for dll in ('System.Private.CoreLib','Aha','CommShare.Core','Avalonia.Native','Avalonia.Skia',
                 'Avalonia.Themes.Fluent','BouncyCastle.Cryptography','System.Net.Security','System.IO.Compression','SkiaSharp','HarfBuzzSharp'):
         assert dll+'.dll' in files,dll
     assert not files.intersection({'CommShare.UiTests.dll','CommShare.Tests.dll','Avalonia.Headless.dll','Avalonia.Win32.dll','Avalonia.X11.dll'})

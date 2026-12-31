@@ -48,14 +48,14 @@ internal sealed partial class MainWindow : Window
     {
         this.model = model;
         this.quit = quit;
-        Title = "CommShare";
+        Title = "「Harmony」";
         Width = 684;
         Height = 660;
         MinWidth = 575;
         MinHeight = 605;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         FontFamily = SystemFont;
-        using var stream = AssetLoader.Open(new Uri("avares://CommShareMac/Assets/Mark.png"));
+        using var stream = AssetLoader.Open(new Uri("avares://Aha/Assets/Mark.png"));
         logo = new Bitmap(stream);
         Icon = DesktopApp.Icon("Mark");
         var root = new Grid { RowDefinitions = new("Auto,*,Auto,Auto"), Margin = new(27, 20, 27, 12) };
@@ -246,7 +246,8 @@ internal sealed partial class MainWindow : Window
     {
         if (model.Saved != null && !model.Busy && page != Panel.Confirm)
         {
-            bluetoothStart = Words.SuggestBluetooth(model.State);
+            // Establish the authenticated Bluetooth signal before negotiating the data lane.
+            bluetoothStart = true;
             Navigate(Panel.Confirm);
         }
     }
@@ -261,7 +262,7 @@ internal sealed partial class MainWindow : Window
             pin.Text = "";
         pin = null;
         received = sent = elapsed = null;
-        var brand = Row(10, new Image { Source = logo, Width = 45, Height = 45 }, Stack(0, Text("通信共享", 19, Ink, true), Text("CommShare  ·  Mac", 11, Muted)));
+        var brand = Row(10, new Image { Source = logo, Width = 45, Height = 45 }, Stack(0, Text("「Harmony」", 19, Ink, true), Text("Aha  ·  Mac", 11, Muted)));
         var nav = page == Panel.Home ? Row(3, Flat("使用帮助", "help", () => Navigate(Panel.Help)), Flat("设置", "settings", () => Navigate(Panel.Preferences)))
             : Row(4, Flat("返回主界面", "home", () => Navigate(Panel.Home)));
         top.Child = Columns("*,Auto", brand, nav);
@@ -455,6 +456,18 @@ internal sealed partial class MainWindow : Window
                 _ => "手机授权移动数据"
             };
             string[] steps = ["蓝牙身份验证", "加入临时 Wi‑Fi", third, "验证上网连接"];
+            if (model.StartsWithBluetooth)
+            {
+                // Signal and mobile approval can precede Wi-Fi. Do not
+                // present an association as complete while still on BR.
+                current = phase switch
+                {
+                    <= Phase.Authenticate => 0,
+                    Phase.AuthorizeRoute or Phase.ConfigureRoute or Phase.VerifyInternet => 3,
+                    _ => model.JoiningStarted ? 2 : 1
+                };
+                steps = ["蓝牙身份验证", "共享授权与直连协商", "加入 Wi‑Fi 并建立数据通道", "验证上网连接"];
+            }
             var stack = Stack(12);
             for (int i = 0; i < 4; i++)
             {
@@ -483,9 +496,9 @@ internal sealed partial class MainWindow : Window
         mode.IsCheckedChanged += (_, _) => bluetoothStart = mode.IsChecked == true;
         content.Children.Add(Card(Stack(11,
             Description("1", "建议先授权再连接", "提前授权本次临时地址，减少手机等待时间。停止后会尝试恢复原网络。"),
-            Description("2", "请允许定位和本地网络", "连接后会访问少量站点验证上网。"),
+            Description("2", "请允许定位和本地网络", "若系统解析失败，验证手机 DNS 后会单独申请临时授权。"),
             Rule(), Columns("*,Auto", Stack(4, Text("用蓝牙发起共享", 15, Ink, true),
-                Text("仅本次通过蓝牙发起请求，上网仍使用 Wi‑Fi。", 13, Muted)), mode))));
+                Text("先通过蓝牙请求手机授权，再用 Wi‑Fi 传输数据。", 13, Muted)), mode))));
         void Start(bool early)
         {
             bool useBluetooth = mode.IsChecked == true;

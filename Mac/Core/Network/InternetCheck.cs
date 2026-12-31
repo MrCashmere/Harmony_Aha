@@ -11,7 +11,9 @@ namespace CommShare.Mac;
 
 internal interface IInternetTransport
 {
-    Task<IPAddress[]> LookupAsync(string host, IPAddress resolver, IPAddress expectedSource, CancellationToken token);
+    Task<IPAddress[]> QueryAsync(string host, IPAddress resolver, IPAddress expectedSource, CancellationToken token);
+    Task<IPAddress[]> LookupAsync(string host, IPAddress resolver, IPAddress expectedSource, CancellationToken token,
+        LinkTrace? trace = null);
     Task<bool> HttpsAsync(string host, IPAddress remote, IPAddress expectedSource, CancellationToken token);
 }
 internal sealed class DirectInternet : IInternetTransport
@@ -21,7 +23,7 @@ internal sealed class DirectInternet : IInternetTransport
         if (socket.LocalEndPoint is not IPEndPoint point || !expected.Equals(point.Address))
             throw new RouteDetails(target, RouteState.OtherSource).Failure(Fault.OtherRoute);
     }
-    public async Task<IPAddress[]> LookupAsync(string host, IPAddress resolver, IPAddress source, CancellationToken token)
+    public async Task<IPAddress[]> QueryAsync(string host, IPAddress resolver, IPAddress source, CancellationToken token)
     {
         using var udp = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
         await udp.ConnectAsync(resolver, 53, token);
@@ -36,6 +38,13 @@ internal sealed class DirectInternet : IInternetTransport
         var fresh = DnsWire.ParseDns(reply.AsSpan(0, n), id).Addresses;
         if (!fresh.Any(InternetCheck.PublicDestination))
             throw new InvalidDataException("No public DNS answer.");
+        return fresh.Where(InternetCheck.PublicDestination).ToArray();
+    }
+    public async Task<IPAddress[]> LookupAsync(string host, IPAddress resolver, IPAddress source, CancellationToken token,
+        LinkTrace? trace = null)
+    {
+        _ = await QueryAsync(host, resolver, source, token);
+        trace?.Invoke(LinkEvent.ResolverAnswered);
         // Also exercise the resolver ordinary applications will use. CDN answers
         // can differ, so each TLS connection verifies the hostname independently.
         var system = await Dns.GetHostAddressesAsync(host, AddressFamily.InterNetwork, token);
@@ -99,7 +108,46 @@ internal sealed class InternetCheck(IInternetTransport transport)
     private static bool Retryable(Exception e, CancellationToken token) => !token.IsCancellationRequested &&
         (e is SocketException or AuthenticationException or InvalidDataException or TimeoutException or OperationCanceledException ||
          e is IOException && e is not ShareException);
-    internal async Task<Fault> VerifyAsync(StationLink link, CancellationToken token)
+
+    // A direct reply from a carrier resolver is only a candidate for a
+    // temporary change. Require valid HTTPS via that answer on the owned
+    // route. Only VerifyAsync, including the system resolver, can report Online.
+    internal async Task<IPAddress?> CheckPhoneDnsAsync(StationLink link, IReadOnlyList<IPAddress> candidates,
+        CancellationToken token, LinkTrace? trace = null)
+    {
+        IPAddress source = link.DataSource ?? throw new ShareException(Fault.AddressLost);
+        foreach (var server in candidates)
+        {
+            if (!UsableResolver(server)) continue;
+            foreach (string host in Hosts.Take(2))
+            {
+                try
+                {
+                    await link.ConfirmPathAsync(StationLink.Sentinel, token);
+                    await link.ConfirmPathAsync(server, token, RouteTarget.Dns);
+                    using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    deadline.CancelAfter(TimeSpan.FromSeconds(4));
+                    var addresses = await transport.QueryAsync(host, server, source, deadline.Token);
+                    trace?.Invoke(LinkEvent.PhoneResolverAnswered);
+                    foreach (var address in addresses.Where(PublicDestination).Distinct().Take(2))
+                    {
+                        await link.ConfirmPathAsync(address, deadline.Token, RouteTarget.Website);
+                        if (!await transport.HttpsAsync(host, address, source, deadline.Token)) continue;
+                        await link.ConfirmPathAsync(address, token, RouteTarget.Website);
+                        trace?.Invoke(LinkEvent.PhoneResolverVerified);
+                        return server;
+                    }
+                }
+                catch (Exception e) when (Retryable(e, token))
+                {
+                    trace?.Invoke(LinkEvent.PhoneResolverFailed);
+                }
+            }
+        }
+        token.ThrowIfCancellationRequested();
+        return null;
+    }
+    internal async Task<Fault> VerifyAsync(StationLink link, CancellationToken token, LinkTrace? trace = null)
     {
         IPAddress source = link.DataSource ?? throw new ShareException(Fault.AddressConflict);
         var dns = (await link.DnsAsync(token)).Where(UsableResolver).Distinct().Take(2).ToArray();
@@ -116,14 +164,23 @@ internal sealed class InternetCheck(IInternetTransport transport)
                     await link.ConfirmPathAsync(server, token, RouteTarget.Dns);
                     using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
                     deadline.CancelAfter(TimeSpan.FromSeconds(4));
-                    addresses = await transport.LookupAsync(host, server, source, deadline.Token);
+                    addresses = await transport.LookupAsync(host, server, source, deadline.Token, trace);
                     if (addresses.Any(PublicDestination))
                     {
                         resolved = true;
+                        trace?.Invoke(LinkEvent.DnsVerified);
                         break;
                     }
                 }
-                catch (Exception e) when (Retryable(e, token)) { }
+                catch (Exception e) when (Retryable(e, token))
+                {
+                    trace?.Invoke(e switch
+                    {
+                        OperationCanceledException or TimeoutException => LinkEvent.DnsTimeout,
+                        SocketException => LinkEvent.DnsSocketError,
+                        _ => LinkEvent.DnsReplyInvalid
+                    }, (e as SocketException)?.NativeErrorCode);
+                }
             }
             foreach (var address in addresses.Where(PublicDestination).Distinct().Except(verified).Take(2))
             {
@@ -136,6 +193,7 @@ internal sealed class InternetCheck(IInternetTransport transport)
                         continue;
                     await link.ConfirmPathAsync(address, token, RouteTarget.Website);
                     verified.Add(address);
+                    trace?.Invoke(LinkEvent.HttpsVerified);
                     break;
                 }
                 catch (Exception e) when (Retryable(e, token)) { }

@@ -190,6 +190,24 @@ internal sealed class MacStation : IStationPlatform
     }
     public Task<PathInfo?> RouteAsync(IPAddress? destination, CancellationToken token, RouteTarget target)
         => MacRoute.QueryAsync(destination, target, token);
+    public async Task<IPAddress?> PrimaryAddressAsync(string name, CancellationToken token)
+    {
+        if (!WifiFacts.ValidInterface(name)) throw new ShareException(Fault.WifiIdentity);
+        var reply = await MacTool.RunAsync("/usr/sbin/ipconfig", ["getifaddr", name], token, timeoutSeconds: 2);
+        return ReadPrimaryAddress(reply);
+    }
+    internal static IPAddress? ReadPrimaryAddress(CommandResult reply)
+    {
+        var text = reply.Output.Trim();
+        if (text.Length == 0 && reply.ExitCode is 0 or 1) return null;
+        if (reply.ExitCode != 0 || !IPAddress.TryParse(text, out var address) || address.ToString() != text)
+            throw new RouteDetails(RouteTarget.Internet, RouteState.Unreadable).Failure(Fault.RouteUnreadable);
+        // A self-assigned link-local address isn't a DHCP lease.
+        var b = address.GetAddressBytes();
+        if (b.Length != 4)
+            throw new RouteDetails(RouteTarget.Internet, RouteState.Unreadable).Failure(Fault.RouteUnreadable);
+        return b[0] == 169 && b[1] == 254 ? null : address;
+    }
     internal static IPAddress[] ParseDns(string text)
     {
         // Only global resolvers. Per-domain and interface-scoped records are

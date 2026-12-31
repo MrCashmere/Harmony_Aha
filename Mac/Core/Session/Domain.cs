@@ -89,6 +89,7 @@ internal readonly record struct ProgressInfo(Phase Phase, Fault Fault = Fault.No
 internal readonly record struct Traffic(long Received, long Sent);
 internal interface IFeedback
 {
+    LinkTrace? Trace => null;
     void Report(ProgressInfo change);
     void Traffic(Traffic counters);
     Task<byte[]> EnterPinAsync(CancellationToken token);

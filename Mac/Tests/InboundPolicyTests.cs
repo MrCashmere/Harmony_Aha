@@ -1,7 +1,7 @@
 internal static class InboundPolicyTests
 {
-    private const string Bundle = "/示例 files/CommShare is blocked.app";
-    private const string Exe = Bundle + "/Contents/MacOS/CommShareMac";
+    private const string Bundle = "/示例 files/Aha is blocked.app";
+    private const string Exe = Bundle + "/Contents/MacOS/Aha";
     private const string Enabled = "Firewall is enabled. (State = 1)";
     private const string Regular = "Firewall has block all state set to disabled.";
 

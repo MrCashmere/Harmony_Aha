@@ -138,7 +138,7 @@
           "BouncyCastle.Cryptography": "[2.6.2, 2.6.2]"
         }
       },
-      "commsharemac": {
+      "aha": {
         "type": "Project",
         "dependencies": {
           "Avalonia": "[11.3.24, )",

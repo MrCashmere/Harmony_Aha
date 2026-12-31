@@ -216,6 +216,9 @@ internal static class TemporaryChangeTests
                 var dns = await Run(Adjustment.Dns, mode);
                 var keys = dns.Output.Split('\n').Where(x => x.StartsWith("set ") || x.StartsWith("remove ")).ToArray();
                 That(dns.ExitCode == 0 && dns.Output.Contains("d.add ServerAddresses * 223.5.5.5"));
+                That(dns.Output.Contains("d.add InterfaceName en0") && dns.Output.Contains("d.add SearchOrder # 1"));
+                That(dns.Output.Contains("d.add SupplementalMatchDomains * \"\"") &&
+                    dns.Output.Contains("d.add SupplementalMatchOrders * # 1"));
                 That(keys.Length == 2 && keys[0].StartsWith("set State:/Network/Service/CommShare-") && keys[1] == "remove " + keys[0][4..]);
             }
         });

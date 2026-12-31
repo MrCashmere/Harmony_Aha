@@ -47,7 +47,11 @@ internal sealed class CallbackPhone(SyntheticPeer paired, TestRadio radio, strin
     internal bool TwoUses => mode == "two-uses";
     internal bool Early => mode == "immediate";
     internal bool BeforeCloseAck => mode is "before-reuse" or "before-port" or "open-br-before-reuse";
-    internal bool PortOnly => mode == "before-port";
+    internal bool PhoneInitiated => mode.StartsWith("open-br-invite-", StringComparison.Ordinal);
+    internal byte[]? EarlySetup { get; set; }
+    internal bool SignalFirst => mode.StartsWith("open-br-signal-first", StringComparison.Ordinal);
+    internal bool BeforeGroup => PhoneInitiated || SignalFirst;
+    internal bool PortOnly => BeforeGroup || mode == "before-port";
     private int answers;
     internal async Task HoldCloseAck(CancellationToken token)
     {
@@ -101,9 +105,9 @@ internal sealed class CallbackPhone(SyntheticPeer paired, TestRadio radio, strin
             }
         }, 403);
     }
-    internal bool Bluetooth => mode is "darwin-br" or "force" or "query-br" or "owner-br" or "open-br-owner-br"
+    internal bool Bluetooth => mode is "open-br-invite-br" or "darwin-br" or "force" or "query-br" or "owner-br" or "open-br-owner-br"
         or "live-br" or "open-br-live-br" or "open-br-fresh-br" or "live-reuse-br" || Early || BeforeCloseAck || TwoUses;
-    internal bool Wifi => mode is "reuse-wifi" or "force-wifi" or "query-wifi" or "owner-wifi" or "open-br-owner-wifi"
+    internal bool Wifi => SignalFirst || mode is "open-br-invite-wifi" or "open-br-invite-both" or "reuse-wifi" or "force-wifi" or "query-wifi" or "owner-wifi" or "open-br-owner-wifi"
         or "live-wifi" or "open-br-live-wifi" or "open-br-fresh-wifi" or "open-br-live-reuse-wifi";
     internal bool Query => mode is "query-br" or "query-wifi";
     internal bool Close => OwnerReturn || SelectFromLedger || Force || TwoUses || Query || mode is "no-return-close" or "silent-close" or "other-close"

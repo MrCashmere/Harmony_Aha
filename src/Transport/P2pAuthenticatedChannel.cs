@@ -18,25 +18,27 @@ public sealed class P2pAuthenticatedChannel : IAsyncDisposable
     public IReadOnlyList<object> Events=>events.ToArray();
     public Task Completion=>pump;
     private readonly Action<SharingEvent>? progress;
+    private readonly LinkTrace? trace;
     private TaskCompletionSource<SharingEvent>? ownerCheck;
     public P2pAuthenticatedChannel(P2pAuthenticatedContext context,TcpListener boundBusinessListener,int uid,CancellationToken token,OwnedP2pLinkLease? linkLease=null)
         :this(context,boundBusinessListener,uid,token,linkLease,null){}
     internal P2pAuthenticatedChannel(P2pAuthenticatedContext context,TcpListener boundBusinessListener,int uid,CancellationToken token,
-        OwnedP2pLinkLease? linkLease,Action<SharingEvent>? progress)
-        :this(context.Stream,context.Key,context.AuthSequence,context.LocalRole,context.NextOuterSequence,BoundAddress(boundBusinessListener),context.PeerAddress,((IPEndPoint)boundBusinessListener.LocalEndpoint).Port,uid,token,linkLease,progress){}
+        OwnedP2pLinkLease? linkLease,Action<SharingEvent>? progress,LinkTrace? trace=null)
+        :this(context.Stream,context.Key,context.AuthSequence,context.LocalRole,context.NextOuterSequence,BoundAddress(boundBusinessListener),context.PeerAddress,((IPEndPoint)boundBusinessListener.LocalEndpoint).Port,uid,token,linkLease,progress,trace){}
     private static IPAddress BoundAddress(TcpListener listener)
     {
         if(!listener.Server.IsBound||listener.LocalEndpoint is not IPEndPoint endpoint)throw new InvalidOperationException("A real business listener must be bound before P2P endpoint service.");
         TcpDirectProtocol.ValidateAddress(endpoint.Address);return endpoint.Address;
     }
     // Trusted core constructor also permits linked in-memory validation, without opening a real device.
-    internal P2pAuthenticatedChannel(Stream stream,ReadOnlyMemory<byte> key,long authSequence,P2pAuthRole role,long nextOuter,IPAddress local,IPAddress peer,int businessPort,int uid,CancellationToken token,OwnedP2pLinkLease? linkLease=null,Action<SharingEvent>? progress=null)
+    internal P2pAuthenticatedChannel(Stream stream,ReadOnlyMemory<byte> key,long authSequence,P2pAuthRole role,long nextOuter,IPAddress local,IPAddress peer,int businessPort,int uid,CancellationToken token,OwnedP2pLinkLease? linkLease=null,Action<SharingEvent>? progress=null,LinkTrace? trace=null)
     {
         if(key.Length is not(16 or 32)||authSequence==0||!P2pAuthSequence.IsOwn(role,nextOuter)||businessPort is <1 or >65535||uid<0)throw new ArgumentException("Invalid authenticated P2P context.");
         TcpDirectProtocol.ValidateAddress(local);TcpDirectProtocol.ValidateAddress(peer);if(local.Equals(peer))throw new InvalidDataException("P2P peers cannot share an address.");
         this.stream=stream;this.key=key;this.authSequence=authSequence;this.role=role;this.nextOuter=nextOuter;this.local=local;this.peer=peer;this.businessPort=businessPort;this.uid=uid;this.linkLease=linkLease;
         // A buffered peer request can complete synchronously in PumpAsync.
         this.progress=progress;
+        this.trace=trace;
         life=CancellationTokenSource.CreateLinkedTokenSource(token);pump=PumpAsync();
     }
     private async Task SendAsync(int module,long transfer,int flag,byte[] json,CancellationToken token)
@@ -67,6 +69,7 @@ public sealed class P2pAuthenticatedChannel : IAsyncDisposable
         progress?.Invoke(SharingEvent.CheckingOwner);
         await SendAsync(WifiDirectNegotiation.P2pModule, Interlocked.Increment(ref linkTransfer), 0,
             WifiDirectNegotiation.InterfaceRequest.ToArray(), request.Token);
+        trace?.Invoke(LinkEvent.OwnerQuerySent);
         try
         {
             await Task.WhenAny(check.Task, pump).WaitAsync(TimeSpan.FromMilliseconds(1200), request.Token);
@@ -94,6 +97,7 @@ public sealed class P2pAuthenticatedChannel : IAsyncDisposable
             owned=new(transfer,new(TaskCreationOptions.RunContinuationsAsynchronously));
             if(Interlocked.CompareExchange(ref pending,owned,null)is not null)throw new InvalidOperationException("An endpoint request is already pending.");
             await SendAsync(16,transfer,0,TcpDirectProtocol.CreateEndpointRequest(local,businessPort,peer,uid),deadline.Token);
+            trace?.Invoke(LinkEvent.EndpointSent);
             return await owned.Completion.Task.WaitAsync(deadline.Token);
         }
         finally{if(owned is not null)Interlocked.CompareExchange(ref pending,null,owned);requestGate.Release();}
@@ -105,6 +109,7 @@ public sealed class P2pAuthenticatedChannel : IAsyncDisposable
             for(int count=0;count<256;count++)
             {
                 var outer=await P2pTcpAuthenticationServer.ReadAsync(stream,life.Token);
+                trace?.Invoke(LinkEvent.WifiControl);
                 if(outer.Module!=14||outer.Flag!=3||!P2pAuthSequence.IsPeer(role,outer.Sequence))throw new InvalidDataException("Invalid post-auth P2P transport role.");
                 var inner=SoftBusFrames.DecodeAuthentication(outer.Payload);
                 if(inner.DataType!=0xFFFF0004||inner.Sequence<0||inner.Flag is <0 or >1)throw new InvalidDataException("Invalid post-auth P2P control frame.");
@@ -120,6 +125,7 @@ public sealed class P2pAuthenticatedChannel : IAsyncDisposable
                         // request first, just like the BR callback path.
                         progress?.Invoke(SharingEvent.WifiEndpoint);
                         await SendAsync(16,inner.Sequence,1,TcpDirectProtocol.CreateEndpointReply(local,businessPort,uid),life.Token);
+                        trace?.Invoke(LinkEvent.WifiEndpointSent);
                         events.Enqueue(new{kind="PeerEndpointRequestServed",module=16,actualBusinessPort=businessPort});
                     }
                     else if(inner.Module==16&&inner.Flag==1)
@@ -158,15 +164,23 @@ public sealed class P2pAuthenticatedChannel : IAsyncDisposable
                         }
                         else if (command == OwnedP2pLinkLease.InterfaceQuery && linkLease?.PeerDisconnected != null)
                         {
+                            trace?.Invoke(LinkEvent.WifiInterfaceQuery);
                             if (linkLease.InterfaceReply(root, local) is { } info)
+                            {
                                 await SendAsync(15,Interlocked.Increment(ref linkTransfer),0,info,life.Token);
+                                trace?.Invoke(LinkEvent.WifiInterfaceSent);
+                            }
+                            else trace?.Invoke(LinkEvent.WifiInterfaceIgnored);
                         }
                         else if (command == OwnedP2pLinkLease.Connect && linkLease?.CheckGroup != null)
                         {
                             var reply = linkLease.ConfirmGroup(root);
                             progress?.Invoke(reply == null ? SharingEvent.GroupMismatch : SharingEvent.WifiGroup);
                             if (reply != null)
+                            {
                                 await SendAsync(15, Interlocked.Increment(ref linkTransfer), 0, reply, life.Token);
+                                trace?.Invoke(LinkEvent.WifiGroupReply);
+                            }
                         }
                         else if (command is OwnedP2pLinkLease.Reuse or OwnedP2pLinkLease.Disconnect ||
                             command == OwnedP2pLinkLease.ForceDisconnect && linkLease?.PeerDisconnected != null)
@@ -175,6 +189,7 @@ public sealed class P2pAuthenticatedChannel : IAsyncDisposable
                             byte[]? reply=linkLease.Handle(root);
                             if (command == OwnedP2pLinkLease.Reuse) progress?.Invoke(SharingEvent.WifiReuse);
                             if(reply is not null)await SendAsync(15,Interlocked.Increment(ref linkTransfer),0,reply,life.Token);
+                            if (reply != null) trace?.Invoke(LinkEvent.WifiReuseSent);
                             events.Enqueue(new{kind="OwnedGroupLeaseUpdated",command,remoteUseRetained=linkLease.RemoteUseRetained});
                         }
                         else throw new NotSupportedException("Unsupported post-auth P2P link message.");
@@ -185,7 +200,13 @@ public sealed class P2pAuthenticatedChannel : IAsyncDisposable
             }
             throw new InvalidDataException("P2P control event limit reached.");
         }
-        catch(Exception e){Volatile.Read(ref pending)?.Completion.TrySetException(e);throw;}
+        catch(Exception e)
+        {
+            if (!life.IsCancellationRequested)
+                trace?.Invoke(LinkEvent.ControlStopped, (e as SocketException ?? e.InnerException as SocketException)?.NativeErrorCode);
+            Volatile.Read(ref pending)?.Completion.TrySetException(e);
+            throw;
+        }
     }
     public async ValueTask DisposeAsync()
     {

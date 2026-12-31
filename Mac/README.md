@@ -1,21 +1,17 @@
-# CommShare for Mac
+# Aha for Mac · 「Harmony」
 
-[返回项目首页](../README.md) · [真机测试指南](GUIDE.txt) · [离线验证记录](VALIDATION.md)
+[项目首页](../README.md) · [使用指南](GUIDE.txt) · [协议与验证](VALIDATION.md) · [许可范围](../LICENSING.md)
 
-在 Apple Silicon Mac 上，通过已配对的华为手机使用移动数据。此版本面向 **macOS 15 及以上、Mate 90 Pro Max、HarmonyOS 7**。应用自带 .NET 运行时，无需安装驱动或在手机端安装软件。
+Aha 让 Apple Silicon Mac 使用已配对华为手机的移动数据。系统要求为 macOS 15 或更新版本，目标手机为搭载 HarmonyOS 7 的 Mate 90 Pro Max。应用自带 .NET 运行时，手机无需另装客户端。
 
-**1.0.11（构建 12）**　加入手机临时 Wi-Fi 后，Mac 可能换用这个网络的私有地址。应用会核对实际网卡和接入点，按手机确认的地址回复后续请求。若手机在 Wi-Fi 认证结束前通过蓝牙索要回连端口，应用会短暂等待，直到确认身份并准备好监听端口才答复。蓝牙发起时不会向手机声明尚未建立的直连端口映射。
+**1.0.12（构建 13）** 手动连接默认先建立蓝牙信令。手机可以在批准移动数据后再协商 Wi-Fi 直连。Aha 保留认证用的控制地址，另行确认系统访问公网时实际使用的数据地址。解析失败时会先验证手机提供的 DNS，再单独申请临时授权。
 
-**从旧版升级**　在菜单栏退出旧版，替换整个应用。在“诊断”顶部确认版本为 1.0.11。保留原配对和私有 Wi-Fi 地址设置。解锁手机后点“开始共享 → 先授权再连接”，保持默认发起方式即可。管理员密码只输入 macOS 系统窗口。无需单独运行脚本、切换网络或关闭防火墙。
-
-**验证范围**　在 Linux 上完成 Apple Silicon 交叉构建、[五轮离线验证](VALIDATION.md)及 OpenHarmony 7 消息格式对照。已用模拟手机验证蓝牙与 Wi-Fi 两种回连、拒绝、无响应和网络恢复。商业版 HarmonyOS 7 是否接受这项请求、macOS 权限与无线网卡表现仍需真机验证。
-
-<img src="Images/home.png" width="540" alt="CommShare for Mac 首次连接界面，来自离线界面测试">
+**升级** 从菜单栏退出旧版 CommShare for Mac，再打开 Aha。窗口标题为「Harmony」。保留原配对、登录钥匙串和私有 Wi-Fi 地址设置。新签名可能触发 macOS 重新询问权限。只在系统授权窗口输入密码。
 
 ## 安装与连接
 
-1. 解压 `CommShare-Mac-1.0.11-arm64.zip`，将整个 `CommShare.app` 拖入“应用程序”。下载仓库的源码 ZIP 只包含源码，需要按下方步骤构建。
-2. 这份测试包使用本地临时签名，未经 Apple 公证。若 macOS 阻止打开，请先核对来源与校验值。确认可信后可在“系统设置 → 隐私与安全性”中选择“仍要打开”。[Apple 的相关说明](https://support.apple.com/zh-cn/102445)
+1. 解压 `Aha-Mac-1.0.12-arm64.zip`，将整个 `Aha.app` 拖入“应用程序”。下载仓库的源码 ZIP 只包含源码，需要按下方步骤构建。
+2. 安装包使用本地临时签名，未经 Apple 公证。若 macOS 阻止打开，请先核对来源与校验值。确认可信后可在“系统设置 → 隐私与安全性”中选择“仍要打开”。[Apple 的相关说明](https://support.apple.com/zh-cn/102445)
 3. 手机开启蓝牙、WLAN、移动数据和“通信共享”，关闭个人热点。解锁并打开手机的蓝牙设置页。Mac 开启蓝牙和 Wi-Fi。
 4. 点“搜索附近手机”。若手机已在 Mac 的“系统设置 → 蓝牙”中配对，可直接点“系统已配对设备”。选中手机后点“开始配对”，核对两端提示，在 Mac 中输入手机显示的六位应用配对码。应用重新连接验证身份后才会保存配对。
 5. 点“开始共享 → 先授权再连接”。Mac 会暂时离开原 Wi-Fi。允许必要的系统权限，等面板显示“正在使用手机网络”后，打开新网页验证。
@@ -25,9 +21,7 @@
 
 ## 选择发起方式和授权时间
 
-<img src="Images/confirm.png" width="540" alt="共享确认页下方有用蓝牙发起共享开关和两种授权按钮。截图来自离线界面测试">
-
-**用蓝牙发起共享**默认关闭，打开后只影响本次手动连接。一次连接只发起一次请求，拒绝或超时后不会换另一种方式重复请求。若 Wi-Fi 发起后未收到确认、数据或回连，也未核实直连接口，应用可能显示“改用蓝牙发起”。此按钮只预选开关，须在确认页选择授权方式才会连接。
+**用蓝牙发起共享** 默认开启。Aha 先认证已配对手机，发出一次应用请求。收到手机的角色询问时，Aha 回复自身的客户端能力，等待手机给出经过核验的邀请。蓝牙保持信令，数据使用临时 Wi-Fi。若关闭开关，本次手动连接将沿用先加入 Wi-Fi 再发起的兼容方式。取消、拒绝或超时后不会切换方式重发。
 
 如果已开启“无网时自动连接”，手动选择蓝牙发起但未能建立共享时，后台会暂停自动连接。手机已确认直连地址、初始通道无数据关闭且没有建立回连时也会暂停。下次手动开始共享即可恢复。已联网后的意外中断沿用原来的重连策略。
 
@@ -40,7 +34,7 @@
 
 ## 打开共享通道
 
-已配对的手机请直接点“开始共享”。保持手机解锁，打开移动数据、蓝牙、WLAN 和通信共享。使用本应用时无需手动连接个人热点。Mac 收到提示时允许 CommShare 访问本地网络并接收入站连接。无需关闭防火墙。
+已配对的手机请直接点“开始共享”。保持手机解锁，打开移动数据、蓝牙、WLAN 和通信共享。使用本应用时无需手动连接个人热点。Mac 收到提示时允许 Aha 访问本地网络并接收入站连接。无需关闭防火墙。
 
 | 提示 | 可以核对的内容 |
 | --- | --- |
@@ -78,12 +72,12 @@
 | 蓝牙 | 搜索附近设备，通过 IOBluetooth 的 SDP 和 RFCOMM 与选中手机配对、认证并协商直连。 |
 | 定位服务 | macOS 用这一权限保护 Wi-Fi 标识。CoreWLAN 需要读取网络名称和接入点地址。应用不请求经纬度。 |
 | 本地网络及入站连接 | 与手机在临时网络内双向通信。业务端口绑定本机协商地址，并验证已配对对端。 |
-| 系统防火墙 | 回连超时且没有收到入站连接时，在网络清理结束后只读查询系统开关和 CommShare 的规则。不会更改设置或列出其他应用。 |
+| 系统防火墙 | 回连超时且没有收到入站连接时，在网络清理结束后只读查询系统开关和 Aha 的规则。不会更改设置或列出其他应用。 |
 | 登录钥匙串 | 保存这一台手机的配对记录和必要的网络恢复记录。配对码不写入文件。设置中可“忘记手机”。 |
 | 临时管理员授权 | 仅手动连接可按需添加协商地址、缺失的默认网关或临时 DNS。应用不接收管理员密码。不会替换其他网卡的默认路由。 |
 | 联网检查 | 核对系统默认 IPv4 出口与源地址，通过 DNS 和 HTTPS 检查百度、Apple、Microsoft 中的两个站点。正常时约 120 秒一次，失败后约 30 秒一次。 |
 
-“已连接，上网尚未验证”表示手机链路已建立，尚未通过上网检查。可重新验证。若现有 DNS 解析失败且手机提供了不同的可用服务器，可手动选择“临时使用手机 DNS”。应用仅写入当前会话专属的动态配置。停止、失败或退出时，按 DNS、网关、地址的顺序释放本次更改，再尝试恢复原 Wi-Fi。
+“已连接，上网尚未验证”表示手机链路已建立，尚未通过上网检查。可重新验证。手动连接期间，若系统 DNS 解析失败，Aha 会通过手机链路验证候选服务器能否解析公网地址并完成 HTTPS 验证。通过后单独申请系统授权，重新核对当前 DNS，临时使用已验证的服务器。也可在面板提供该选项时手动选择“临时使用手机 DNS”。应用仅写入当前会话专属的动态配置。停止、失败或退出时，按 DNS、网关、地址的顺序释放本次更改，再尝试恢复原 Wi-Fi。
 
 “诊断”保留本次运行最近 96 条阶段记录。手动导出时生成 JSON，不会自动上传。格式 11 中 `paired` 表示已保存应用配对记录，`selectedSystemPaired` 表示所选设备在列表中是否标为系统已配对，未选择时为 `null`。`NativeCode` 记录可用的 macOS 返回码，`Result` 保留给手机协议返回码。
 
@@ -99,7 +93,7 @@
 
 ## 与 Windows 版的差异
 
-- 本版请求手机担任 Wi-Fi Direct 组主机（GO），Mac 通过 CoreWLAN 作为普通无线客户端加入。支持协商的 2.4 GHz / 5 GHz、WPA2 Personal 和同一私有 IPv4 /24 网段。手机若只允许原生 Wi-Fi Direct 成员，应用会停止并给出错误。
+- 手机作为 Wi-Fi Direct 组主机（GO），Mac 通过 CoreWLAN 作为普通无线客户端加入。支持协商的 2.4 GHz / 5 GHz、WPA2 Personal 和同一私有 IPv4 /24 网段。手机若只允许原生 Wi-Fi Direct 成员，应用会停止并给出错误。
 - 当前 Wi-Fi 会临时断开。自动连接默认关闭，只在未关联无线网络且没有 IPv4 出口时尝试。手动点停止会暂停本次运行的自动连接。这里不提供 Windows 版的双链路待命和无缝切换。
 - 使用手机确认的独立配对。未接入 HMS 同账号登录。系统控制入口为 Mac 菜单栏，无需 Win+A 扩展、Npcap、Wintun 或 Windows 服务。
 - 上网验证范围为默认 IPv4 连接，不能证明所有应用、IPv6 或代理流量都走手机。
@@ -124,15 +118,15 @@ bash Mac/Build/build.sh --offline
 
 ```bash
 cd ~/Downloads
-shasum -a 256 -c CommShare-Mac-1.0.11-arm64.zip.sha256
-codesign --verify --deep --strict --verbose=2 /Applications/CommShare.app
-/Applications/CommShare.app/Contents/MacOS/CommShareMac --self-check
+shasum -a 256 -c Aha-Mac-1.0.12-arm64.zip.sha256
+codesign --verify --deep --strict --verbose=2 /Applications/Aha.app
+/Applications/Aha.app/Contents/MacOS/Aha --self-check
 ```
 
 Linux 交叉编译、额外联调、文件结构和实测边界见 [VALIDATION.md](VALIDATION.md)。
 
 ## 来源
 
-本移植基于 [flypigJ/commshare](https://github.com/flypigJ/commshare) 的 v1.0 协议代码以及本仓库的 [4906834](https://github.com/MrCashmere/Huapple_Connect/commit/4906834406aadac195937849d564a86b079ae90c)。协议、加密和共享业务中可跨平台的文件由 [Core/CommShare.Core.csproj](Core/CommShare.Core.csproj) 直接引用，平台适配位于本目录。保留 Windows 版与构建工具。共享的身份消息和设备信息编码新增可选压缩参数，Windows 版调用仍使用原默认值。
+Aha 的 macOS 移植基于 [flypigJ/commshare](https://github.com/flypigJ/commshare) 的 v1.0 协议代码以及本仓库的 [4906834](https://github.com/MrCashmere/Harmony_Aha/commit/4906834406aadac195937849d564a86b079ae90c)。协议、加密和共享业务中可跨平台的文件由 [Core/CommShare.Core.csproj](Core/CommShare.Core.csproj) 直接引用，平台适配位于本目录。保留 Windows 版与构建工具。共享的身份消息和设备信息编码新增可选压缩参数，Windows 版调用仍使用原默认值。
 
-第三方声明见 [Notices](Notices) 和 [Bouncy Castle 许可](../notices/BouncyCastle-LICENSE.md)，随应用一并分发。本项目与华为、Apple 均无隶属关系。
+新增代码采用 [MITNC-1.1](../LICENSE) 源码可用许可，详见[适用范围](../LICENSING.md)。第三方声明见 [Notices](Notices) 和 [Bouncy Castle 许可](../notices/BouncyCastle-LICENSE.md)，随应用一并分发。本项目与华为、Apple 均无隶属关系。

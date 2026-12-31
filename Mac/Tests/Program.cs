@@ -39,6 +39,9 @@ internal static class Check
         RadioTests.Add();
         GroupTests.Add();
         ChannelTests.Add();
+        ObservationTests.Add();
+        PhoneInvitationTests.Add();
+        Integration.AddSignalGate();
         InboundPolicyTests.Add();
         NetworkTests.Add();
         HandoffTests.Add();

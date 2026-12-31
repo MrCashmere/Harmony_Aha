@@ -7,3 +7,7 @@ out/
 .avalonia-build-tasks/
 __pycache__/
 *.pyc
+*.jsonl
+*.nettrace
+*.dSYM/
+*.app/

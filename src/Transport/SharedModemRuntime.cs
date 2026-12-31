@@ -22,6 +22,11 @@ public sealed class SharedModemRuntime : IAsyncDisposable, ISharedNetworkControl
     internal MobileHandshake Handshake { get; } = new();
     internal Action<SharingEvent>? Progress { get; init; }
     internal bool StopOnMobileFailure { get; init; }
+    // On a phone-led return, the phone first authorizes the BR activation
+    // and then negotiates its data lane. Both proofs are required for user.
+    internal Task? UserLinkReady { get; init; }
+    internal LinkTrace? Trace { get; init; }
+    private bool activationAttempted;
     internal int? ActivationRefusal => state.ActivationRefusal;
     private bool stopping,userActive;private long nextId;private int initialized,proofObserved,userObserved,tcpUserObserved,userMessages;
     public SharedModemRuntime(string ownDeviceId,string peerDeviceId,bool requestNetwork,Func<UserApplicationInfo,ISharedNetworkControl,CancellationToken,Task> userHandler,string? localNetworkId=null,Action<ReadOnlyMemory<byte>>? observeUser=null)
@@ -42,7 +47,8 @@ public sealed class SharedModemRuntime : IAsyncDisposable, ISharedNetworkControl
         lock (ownership)
             return !stopping && !completed.Task.IsCompleted &&
                 (name == SessionProbe.SignalSession ? Handshake.Pending :
-                 name == SessionProbe.UserSession && !userActive && state.CanAdmitUser);
+                 name == SessionProbe.UserSession && !userActive && state.CanAdmitUser &&
+                 (UserLinkReady == null || UserLinkReady.IsCompletedSuccessfully));
     }
     internal void ObserveInitialStatus(ReadOnlySpan<byte> bytes)
     {
@@ -58,11 +64,19 @@ public sealed class SharedModemRuntime : IAsyncDisposable, ISharedNetworkControl
         // An incoming TCP open can overtake an in-flight activation reply
         // on either transport. Do not wait for unsolicited opens or ever
         // treat expiry as admission. The caller rechecks the live state.
-        if (!state.ActivationRequested || state.CanAdmitUser || completed.Task.IsCompleted)
+        if (!state.ActivationRequested || completed.Task.IsCompleted)
             return;
         try
         {
-            await activationFinished.Task.WaitAsync(TimeSpan.FromMilliseconds(1200), token);
+            if (!state.CanAdmitUser)
+                await activationFinished.Task.WaitAsync(TimeSpan.FromMilliseconds(1200), token);
+            if (state.CanAdmitUser && UserLinkReady is { IsCompleted: false } link && !completed.Task.IsCompleted)
+            {
+                // An early BR data open must never block receipt of the
+                // invitation or be acknowledged on an unverified network.
+                Trace?.Invoke(LinkEvent.DataWaitingForLink);
+                await Task.WhenAny(link, completed.Task).WaitAsync(TimeSpan.FromSeconds(10), token);
+            }
         }
         catch (TimeoutException) { }
     }
@@ -77,7 +91,34 @@ public sealed class SharedModemRuntime : IAsyncDisposable, ISharedNetworkControl
     private async Task SendEffects(IApplicationByteSession session,IEnumerable<PreparedModemSend> initial,CancellationToken token)
     {
         var sends=new Queue<PreparedModemSend>(initial);
-        try{while(sends.TryDequeue(out var send)){using(send){await session.SendAsync(send.Payload,token);foreach(var next in state.MarkWritten(send))sends.Enqueue(next);Record(new{kind="ModemEffectWritten",purpose=send.Purpose.ToString(),bytes=send.Payload.Length});}}}
+        try
+        {
+            while (sends.TryDequeue(out var send))
+            using (send)
+            {
+                if (send.Purpose == ModemSendPurpose.ActivateNetwork)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (Handshake.Result is > 0 || completed.Task.IsCompleted)
+                        throw new InvalidOperationException("The mobile request has already ended.");
+                    activationAttempted = true;
+                }
+                await session.SendAsync(send.Payload,token);
+                foreach (var next in state.MarkWritten(send)) sends.Enqueue(next);
+                if (Trace != null && send.Purpose != ModemSendPurpose.ConfigurePeerRoute)
+                    Trace(send.Purpose switch
+                    {
+                        ModemSendPurpose.Capability => LinkEvent.CapabilityWritten,
+                        ModemSendPurpose.RilSupport => LinkEvent.RilSupportWritten,
+                        ModemSendPurpose.RilHandshake => LinkEvent.RilHandshakeWritten,
+                        ModemSendPurpose.ActivateNetwork => LinkEvent.ActivationWritten,
+                        ModemSendPurpose.SetupDataCall => LinkEvent.SetupWritten,
+                        ModemSendPurpose.DeactivateNetwork => LinkEvent.DeactivationWritten,
+                        _ => LinkEvent.ModemStopped
+                    });
+                Record(new { kind="ModemEffectWritten", purpose=send.Purpose.ToString(), bytes=send.Payload.Length });
+            }
+        }
         finally{while(sends.TryDequeue(out var remaining))remaining.Dispose();}
     }
     private async Task HandleControl(IApplicationByteSession session,ReadOnlyMemory<byte> message,CancellationToken token)
@@ -97,7 +138,11 @@ public sealed class SharedModemRuntime : IAsyncDisposable, ISharedNetworkControl
         if (!activeBefore && state.CanAdmitUser) Progress?.Invoke(SharingEvent.ActivationAccepted);
         if (state.CanAdmitUser || state.ActivationRefusal.HasValue)
             activationFinished.TrySetResult();
-        if (configuration == null && state.Configuration != null) Progress?.Invoke(SharingEvent.ConfigurationReceived);
+        if (configuration == null && state.Configuration != null)
+        {
+            if (!state.Configuration.ConfigurationCandidate) Trace?.Invoke(LinkEvent.ConfigurationInvalid);
+            Progress?.Invoke(SharingEvent.ConfigurationReceived);
+        }
         if(state.Configuration is {} cfg) configurationReady.TrySetResult(cfg);
         if (StopOnMobileFailure && (ActivationRefusal.HasValue || state.Configuration is { ConfigurationCandidate: false }))
             completed.TrySetResult();
@@ -163,7 +208,18 @@ public sealed class SharedModemRuntime : IAsyncDisposable, ISharedNetworkControl
             }
         }
         catch(OperationCanceledException)when(life.IsCancellationRequested){}
-        catch(Exception e){completed.TrySetException(e);Record(new{kind="ModemSessionFailed",reason=e.GetType().Name,method=e.TargetSite?.Name,protocolReason=e.TargetSite?.DeclaringType==typeof(PeerRouteConfiguration)?e.Message:null,routeDecision=e.Data["RouteDecision"],unboundSocketSourceMatches=e.Data["UnboundSocketSourceMatches"],socketNativeError=e.Data["SocketNativeError"],socketSourceMatchesAfterFailure=e.Data["SocketSourceMatchesAfterFailure"]});throw;}
+        catch(Exception e)
+        {
+            Trace?.Invoke(e switch
+            {
+                NotSupportedException => LinkEvent.ModemUnsupported,
+                InvalidDataException => LinkEvent.ModemInvalidData,
+                _ => LinkEvent.ModemStopped
+            });
+            completed.TrySetException(e);
+            Record(new{kind="ModemSessionFailed",reason=e.GetType().Name,method=e.TargetSite?.Name,protocolReason=e.TargetSite?.DeclaringType==typeof(PeerRouteConfiguration)?e.Message:null,routeDecision=e.Data["RouteDecision"],unboundSocketSourceMatches=e.Data["UnboundSocketSourceMatches"],socketNativeError=e.Data["SocketNativeError"],socketSourceMatchesAfterFailure=e.Data["SocketSourceMatchesAfterFailure"]});
+            throw;
+        }
         finally
         {
             life.Cancel();
@@ -174,7 +230,13 @@ public sealed class SharedModemRuntime : IAsyncDisposable, ISharedNetworkControl
                 if(localReady is not null){try{await localReady;}catch{}}
                 var ended=new IOException("Signal ended before local control completion.");routeRequest?.Done.TrySetException(ended);
                 while(commands.Reader.TryRead(out var queued)){if(queued is UserControl user){CryptographicOperations.ZeroMemory(user.Payload);user.Done.TrySetException(ended);}else if(queued is RouteRequest route)route.Done.TrySetException(ended);}
-                try{using var cleanup=new CancellationTokenSource(TimeSpan.FromSeconds(2));var send=state.PrepareCleanup();if(send is not null)await SendEffects(session,new[]{send},cleanup.Token);}catch(Exception e){Record(new{kind="ModemCleanupFailed",reason=e.GetType().Name});}
+                try
+                {
+                    using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                    if (activationAttempted && state.PrepareCleanup() is { } send)
+                        await SendEffects(session, [send], cleanup.Token);
+                }
+                catch(Exception e){Record(new{kind="ModemCleanupFailed",reason=e.GetType().Name});}
                 completed.TrySetResult();
             }
             else{foreach(var task in new[]{userRead,userOperation})if(task is not null){try{await task;}catch{}}}

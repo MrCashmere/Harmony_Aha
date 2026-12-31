@@ -59,6 +59,7 @@ internal interface IStationPlatform
     IReadOnlyList<IPAddress> Assigned(string name);
     bool SubnetInUseElsewhere(string name, IPAddress target);
     IPAddress? SourceTo(IPAddress destination);
+    Task<IPAddress?> PrimaryAddressAsync(string name, CancellationToken token) => Task.FromResult<IPAddress?>(null);
     Task<PathInfo?> RouteAsync(IPAddress? destination, CancellationToken token, RouteTarget target);
     Task<IReadOnlyList<IPAddress>> DnsAsync(CancellationToken token);
     // A null plan allows a single temporary private IPv4 alias on this
@@ -129,7 +130,7 @@ internal sealed class StationManager(IStationPlatform platform, Registry registr
         await platform.AuthorizeAsync(true, token);
         await RestoreAsync(existing, token);
     }
-    private async Task RestoreAsync(StationRecovery record, CancellationToken token)
+    private async Task RestoreAsync(StationRecovery record, CancellationToken token, LinkTrace? trace = null)
     {
         var now = await ReadAssociationAsync(token);
         if (now.Name != record.Iface || !now.Powered)
@@ -172,6 +173,8 @@ internal sealed class StationManager(IStationPlatform platform, Registry registr
                 throw new ShareException(Fault.Restore);
         }
         registry.Restored();
+        trace?.Invoke(!now.Associated ? LinkEvent.OriginalIdle :
+            now.Ssid == record.Original ? LinkEvent.OriginalRestored : LinkEvent.OtherNetworkPreserved);
     }
     private async Task<Station> JoinedAsync(Station original, Offer offer, CancellationToken token)
     {
@@ -244,11 +247,12 @@ internal sealed class StationManager(IStationPlatform platform, Registry registr
             try
             {
                 using var finish = new CancellationTokenSource(TimeSpan.FromSeconds(23));
-                await RestoreAsync(record, finish.Token);
+                await RestoreAsync(record, finish.Token, feedback.Trace);
             }
             catch (Exception e) { throw new ShareException(Fault.Restore, inner: e); }
             if (!clean)
                 throw new ShareException(Fault.Restore);
+            feedback.Trace?.Invoke(LinkEvent.RecoveryCompleted);
         }
     }
 }
@@ -279,6 +283,8 @@ internal sealed class StationLink(IStationPlatform platform, Station station, Of
         get; private set;
     }
     private IPAddress? control;
+    private bool temporaryControl;
+    private IPAddress[] previousAddresses = [];
     internal IPAddress ControlAddress => control ?? throw new ShareException(Fault.AddressSetup);
     // Synchronous transport lease validation must fail closed. Never block
     // its I/O thread or reuse an old observation for a new operation.
@@ -336,7 +342,7 @@ internal sealed class StationLink(IStationPlatform platform, Station station, Of
     internal bool OwnsControlAddress() => control != null && IsOwned() && Contains(control);
     internal Traffic Counters() => platform.Counters(Name);
     private async Task ApplyAsync(Adjustment kind, CancellationToken token, IPAddress[]? dns = null,
-        bool onlyIfDnsMissing = false)
+        bool onlyIfDnsMissing = false, IPAddress[]? observedDns = null)
     {
         await RequireOwnedAsync(token);
         if (automatic)
@@ -354,7 +360,7 @@ internal sealed class StationLink(IStationPlatform platform, Station station, Of
                 throw new ShareException(Fault.AddressLost);
             if (kind == Adjustment.Dns)
             {
-                if (!await NeedsDnsChangeAsync(change.Dns, onlyIfDnsMissing, token))
+                if (!await NeedsDnsChangeAsync(change.Dns, onlyIfDnsMissing, token, observedDns))
                     return;
             }
             else
@@ -523,6 +529,8 @@ internal sealed class StationLink(IStationPlatform platform, Station station, Of
             {
                 await RequireOwnedAsync(token);
                 control = address;
+                temporaryControl = temporary;
+                previousAddresses = previous;
                 return;
             }
             if (i == 12)
@@ -597,29 +605,82 @@ internal sealed class StationLink(IStationPlatform platform, Station station, Of
             throw new ShareException(Fault.TcpUnreachable);
         }
     }
-    internal async Task<AssignedSharingSource> SelectSourceAsync(CancellationToken token)
+    internal async Task<AssignedSharingSource> SelectSourceAsync(CancellationToken token, LinkTrace? trace = null)
     {
-        await RequireOwnedAsync(token);
-        RequireAddresses();
-        var route = await platform.RouteAsync(null, token, RouteTarget.Default);
-        var egress = await platform.RouteAsync(Sentinel, token, RouteTarget.Internet);
-        CheckEgress(route, egress);
-        var target = egress == null ? RouteTarget.Phone : RouteTarget.Internet;
-        if (egress == null)
+        // On macOS a static GC invitation and an actual DHCP lease can
+        // coexist on the same interface. The TCP control socket must keep
+        // its address, but the phone must approve the source the kernel
+        // will actually use for unbound Internet sockets. Do this once,
+        // before submitting the route, not as a retry after approval.
+        int limit = temporaryControl ? 32 : 0;
+        IPAddress? candidate = null;
+        bool sawGateway = false;
+        for (int attempt = 0; ; attempt++)
         {
-            var phone = await PhonePathAsync(token);
-            if (phone is not (RouteState.Direct or RouteState.ViaPhone))
-                throw PhonePathError(phone);
+            if (attempt > 0) await platform.WaitAsync(150, token);
+            await RequireOwnedAsync(token);
+            RequireAddresses();
+            if (Contains(offer.OwnerIp) || platform.SubnetInUseElsewhere(Name, offer.OwnerIp))
+                throw new ShareException(Fault.AddressConflict);
+            var route = await platform.RouteAsync(null, token, RouteTarget.Default);
+            var egress = await platform.RouteAsync(Sentinel, token, RouteTarget.Internet);
+            CheckEgress(route, egress);
+            sawGateway |= route != null || egress != null;
+            IPAddress? source;
+            RouteTarget target;
+            if (route != null && egress != null)
+            {
+                target = RouteTarget.Internet;
+                source = platform.SourceTo(Sentinel);
+                if (temporaryControl && source != null && !source.Equals(candidate))
+                {
+                    if (attempt > limit)
+                        throw new RouteDetails(target, RouteState.OtherSource).Failure(Fault.OtherRoute);
+                    candidate = source;
+                    continue; // Require two matching snapshots of the new path.
+                }
+            }
+            else
+            {
+                candidate = null;
+                var phone = await PhonePathAsync(token);
+                if (phone is not (RouteState.Direct or RouteState.ViaPhone))
+                    throw PhonePathError(phone);
+                if (attempt < limit)
+                {
+                    if (attempt == 0) trace?.Invoke(LinkEvent.WaitingForSystemRoute);
+                    continue;
+                }
+                if (sawGateway)
+                    throw new RouteDetails(route == null ? RouteTarget.Default : RouteTarget.Internet,
+                        RouteState.Missing).Failure(Fault.RouteMissing);
+                target = RouteTarget.Phone;
+                // No system default. Prefer the current Wi-Fi service's
+                // assigned address if DHCP published one without a router.
+                // A manual gateway still needs the phone and macOS approvals.
+                source = temporaryControl ? await platform.PrimaryAddressAsync(Name, token) : null;
+                if (source != null) trace?.Invoke(LinkEvent.ServiceSource);
+                else
+                {
+                    source = platform.SourceTo(offer.OwnerIp);
+                    trace?.Invoke(LinkEvent.DirectSource);
+                }
+            }
+            if (source == null)
+                throw new RouteDetails(target, RouteState.Missing).Failure(Fault.RouteMissing);
+            if (!WifiFacts.SameSubnet(source, offer.OwnerIp) || source.Equals(offer.OwnerIp) || !Contains(source) ||
+                temporaryControl && !source.Equals(control) && previousAddresses.Contains(source))
+                throw new RouteDetails(target, RouteState.OtherSource).Failure(Fault.AddressConflict);
+            await RequireOwnedAsync(token);
+            RequireAddresses();
+            if (!Contains(source))
+                throw new ShareException(Fault.AddressLost);
+            if (target == RouteTarget.Internet)
+                trace?.Invoke(LinkEvent.SystemRouteSelected);
+            trace?.Invoke(source.Equals(control) ? LinkEvent.SharedSource : LinkEvent.DistinctSource);
+            DataSource = source;
+            return new(Name, source, station.Index);
         }
-        var source = platform.SourceTo(egress == null ? offer.OwnerIp : Sentinel);
-        if (source == null)
-            throw new RouteDetails(target, RouteState.Missing).Failure(Fault.RouteMissing);
-        if (!WifiFacts.SameSubnet(source, offer.OwnerIp) || source.Equals(offer.OwnerIp) || !Contains(source))
-            throw new RouteDetails(target, RouteState.OtherSource).Failure(Fault.AddressConflict);
-        await RequireOwnedAsync(token);
-        RequireAddresses();
-        DataSource = source;
-        return new(Name, source, station.Index);
     }
     internal async Task ConfigureAsync(DataCallSetup.Response config, CancellationToken token)
     {
@@ -645,6 +706,22 @@ internal sealed class StationLink(IStationPlatform platform, Station station, Of
             return false;
         return suggestedDns.Except(await platform.DnsAsync(token)).Any();
     }
+    internal async Task<bool> TryVerifiedDnsAsync(InternetCheck check, CancellationToken token, LinkTrace? trace)
+    {
+        if (automatic || dnsApplied || suggestedDns.Length == 0) return false;
+        var before = (await platform.DnsAsync(token)).ToArray();
+        var candidates = suggestedDns.Except(before).ToArray();
+        if (candidates.Length == 0) return false;
+        trace?.Invoke(LinkEvent.CheckingPhoneDns);
+        var verified = await check.CheckPhoneDnsAsync(this, candidates, token, trace);
+        if (verified == null) return false;
+        // Never infer permission to replace a new DHCP or user resolver
+        // from a failure on an earlier snapshot.
+        if (await NeedsDnsChangeAsync([verified], false, token, before))
+            await ApplyAsync(Adjustment.Dns, token, [verified], observedDns: before);
+        trace?.Invoke(dnsApplied ? LinkEvent.DnsActivated : LinkEvent.DnsChangedDuringProbe);
+        return true; // Recheck both system resolution and HTTPS, even after a race.
+    }
     internal async Task UsePhoneDnsAsync(CancellationToken token, bool onlyIfMissing = false)
     {
         if (dnsApplied)
@@ -654,9 +731,11 @@ internal sealed class StationLink(IStationPlatform platform, Station station, Of
         if (await NeedsDnsChangeAsync(suggestedDns, onlyIfMissing, token))
             await ApplyAsync(Adjustment.Dns, token, suggestedDns, onlyIfMissing);
     }
-    private async Task<bool> NeedsDnsChangeAsync(IPAddress[] proposed, bool onlyIfMissing, CancellationToken token)
+    private async Task<bool> NeedsDnsChangeAsync(IPAddress[] proposed, bool onlyIfMissing, CancellationToken token,
+        IPAddress[]? observedDns = null)
     {
         bool Needed(IReadOnlyList<IPAddress> active) =>
+            (observedDns == null || active.SequenceEqual(observedDns)) &&
             (!onlyIfMissing || active.Count == 0) && !proposed.All(active.Contains);
 
         if (!Needed(await platform.DnsAsync(token)))

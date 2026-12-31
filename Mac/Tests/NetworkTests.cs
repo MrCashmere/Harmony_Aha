@@ -25,6 +25,104 @@ internal static class NetworkTests
     }
     internal static void Add()
     {
+        Test("Station / concurrent menu refresh and close do not revive a previous session", () =>
+        {
+            var cell = new CellularSession(new(new SyntheticInternet()), new Observer());
+            Parallel.For(0, 256, i =>
+            {
+                if (i % 31 == 0) cell.Dispose();
+                else cell.Recheck(i % 2 == 0);
+            });
+            cell.Recheck(true);
+            cell.Dispose();
+        });
+        Case("DNS / only a verified phone resolver is installed, rechecked and restored", async () =>
+        {
+            var old = IPAddress.Parse("9.9.9.9");
+            var wifi = new TestStation { Servers = [old] };
+            var net = new SyntheticInternet { OnlyResolver = Resolver };
+            List<LinkEvent> trace = [];
+            var log = new Observer { Trace = (kind, _) => trace.Add(kind) };
+            var modem = new Modem();
+            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            var session = Use(wifi, (link, ct) => new CellularSession(new(net), log, true)
+                .RunAsync(link, modem, ct), token: stop.Token);
+            try
+            {
+                if (session.IsCompleted) await session;
+                That(log.Events.Last().Phase == Phase.Online && wifi.Servers.SequenceEqual(new[] { Resolver }));
+                That(wifi.ApplyCount == 1 && wifi.Activations == 1 && net.TlsCalls == 3);
+                That(trace.Count(k => k == LinkEvent.PhoneResolverVerified) == 1 &&
+                    trace.Count(k => k == LinkEvent.DnsVerified) == 2 && trace.Count(k => k == LinkEvent.HttpsVerified) == 2);
+                That(trace.IndexOf(LinkEvent.PhoneResolverVerified) < trace.IndexOf(LinkEvent.DnsActivated));
+                That(trace.IndexOf(LinkEvent.DnsActivated) < trace.IndexOf(LinkEvent.DnsVerified));
+                That(log.Events.Count(x => x.Phase == Phase.AuthorizeRoute) == 1);
+            }
+            finally { stop.Cancel(); }
+            await RejectAsync<OperationCanceledException>(() => session);
+            That(wifi.Now == Previous && wifi.Servers.SequenceEqual(new[] { old }) &&
+                wifi.Actions.SequenceEqual(new[] { "join", "add Dns", "remove Dns", "leave", "rejoin" }));
+        });
+        Case("DNS / an answer outside the public Internet, failed TLS or missing system resolution is not Online", async () =>
+        {
+            foreach (string kind in new[] { "private", "timeout", "tls", "system" })
+            {
+                var old = IPAddress.Parse("9.9.9.9");
+                var wifi = new TestStation { Servers = [old] };
+                var net = new SyntheticInternet { OnlyResolver = Resolver, DnsFail = kind == "timeout",
+                    PrivateAnswer = kind == "private", TlsFail = kind == "tls", SystemDnsFail = kind == "system" };
+                var log = new Observer();
+                using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                var cell = new CellularSession(new(net), log, true);
+                var session = Use(wifi, (link, ct) => cell.RunAsync(link, new Modem(), ct), token: stop.Token);
+                try
+                {
+                    if (session.IsCompleted) await session;
+                    That(log.Events.Last() is { Phase: Phase.LinkOnly, Fault: Fault.Dns });
+                    That(wifi.ApplyCount == (kind == "system" ? 1 : 0));
+                    That(!log.Events.Any(x => x.Phase == Phase.Online));
+                }
+                finally { stop.Cancel(); }
+                await RejectAsync<OperationCanceledException>(() => session);
+                That(wifi.Servers.SequenceEqual(new[] { old }) && wifi.Now == Previous);
+            }
+        });
+        Case("DNS / another resolver winning the probe or consent race is never replaced", async () =>
+        {
+            foreach (bool duringApproval in new[] { false, true })
+            {
+                var previous = IPAddress.Parse("9.9.9.9");
+                var installed = IPAddress.Parse("8.8.8.8");
+                var wifi = new TestStation { Servers = [previous] };
+                var net = new SyntheticInternet { OnlyResolver = Resolver };
+                void Change() => wifi.Servers = [installed];
+                if (duringApproval) wifi.OnAuthorize = _ => { Change(); return Task.CompletedTask; };
+                else net.AfterTls = Change;
+                var log = new Observer();
+                using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                var session = Use(wifi, (link, ct) => new CellularSession(new(net), log, true)
+                    .RunAsync(link, new Modem(), ct), token: stop.Token);
+                try
+                {
+                    if (session.IsCompleted) await session;
+                    That(log.Events.Last().Phase == Phase.LinkOnly && wifi.Activations == 0);
+                    That(wifi.ApplyCount == (duringApproval ? 1 : 0) && wifi.Disposals == wifi.ApplyCount);
+                }
+                finally { stop.Cancel(); }
+                await RejectAsync<OperationCanceledException>(() => session);
+                That(wifi.Servers.SequenceEqual(new[] { installed }) && wifi.Now == Previous);
+            }
+        });
+        Case("DNS / the resolver probe refuses an alternate route before requesting privileges", async () =>
+        {
+            var wifi = new TestStation { Servers = [IPAddress.Parse("9.9.9.9")], Detour = Resolver };
+            var net = new SyntheticInternet { OnlyResolver = Resolver };
+            var log = new Observer();
+            var fail = await RejectAsync<ShareException>(() => Use(wifi, (link, ct) =>
+                new CellularSession(new(net), log, true).RunAsync(link, new Modem(), ct)));
+            That(fail.Route == new RouteDetails(RouteTarget.Dns, RouteState.Tunnel) && wifi.ApplyCount == 0);
+            That(wifi.Now == Previous && !log.Events.Any(e => e.Phase == Phase.Online));
+        });
         Case("Station / DHCP with distinct control and data sources; two verified HTTPS sites", async () =>
         {
             IPAddress data = IPAddress.Parse("192.168.49.128");

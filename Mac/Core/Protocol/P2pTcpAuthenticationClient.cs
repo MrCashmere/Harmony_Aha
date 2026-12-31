@@ -28,7 +28,8 @@ public static class P2pTcpAuthenticationClient
     internal static async Task<P2pTcpClientAuthResult> RunAsync(Stream stream, LocalIdentity own, IndependentBinding binding,
         string expectedPeerUuid, ReadOnlyMemory<byte> ownNodeInfo, IPAddress actualAssignedLocal, IPAddress authenticatedPeerAddress,
         string actualLocalMac, string expectedPeerMac, CancellationToken token,
-        Func<P2pAuthenticatedContext, CancellationToken, Task<object>>? continuation, Action<AuthDetails>? observed)
+        Func<P2pAuthenticatedContext, CancellationToken, Task<object>>? continuation, Action<AuthDetails>? observed,
+        Func<CancellationToken, Task>? beforeHandshake = null)
     {
         if (binding.OwnDeviceId != own.DeviceId || expectedPeerUuid.Length != 64 || !expectedPeerUuid.All(char.IsAsciiHexDigit))
             throw new ArgumentException("Existing binding and authenticated peer UUID required.");
@@ -156,6 +157,9 @@ public static class P2pTcpAuthenticationClient
                 if (proof && ownProof && ownNode && node && ownClose && close)
                 {
                     peer.Report(AuthStep.Verified);
+                    // On an incoming GO invitation only, confirm membership
+                    // on the requesting BR link before sending the IP handshake.
+                    if (beforeHandshake != null) await beforeHandshake(deadline.Token);
                     byte[] json = JsonSerializer.SerializeToUtf8Bytes(new
                     {
                         KEY_COMMAND_TYPE = 13,

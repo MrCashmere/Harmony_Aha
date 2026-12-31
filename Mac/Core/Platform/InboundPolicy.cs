@@ -11,7 +11,7 @@ internal enum InboundPolicy { Unchecked, Unknown, Off, BlockAll, AppBlocked, NoB
 internal static class MacInboundPolicy
 {
     private const string Tool = "/usr/libexec/ApplicationFirewall/socketfilterfw";
-    private const string Executable = "/Contents/MacOS/CommShareMac";
+    private const string Executable = "/Contents/MacOS/Aha";
 
     internal static async Task<InboundPolicy> CurrentAsync(CancellationToken token)
     {

@@ -256,6 +256,9 @@ internal static class Program
         window.Show();
         model.Load();
         await model.Current;
+        Expect(window.Title == "「Harmony」" && PanelModel.ClientName.StartsWith("Aha ", StringComparison.Ordinal));
+        Expect(window.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "「Harmony」"));
+        Expect(window.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "Aha  ·  Mac"));
         await Capture("01-home");
         await Click("help");
         await Capture("02-help");
@@ -392,18 +395,18 @@ internal static class Program
         await Click("connect");
         await Capture("06-confirm");
         var manual = Find<ToggleSwitch>("bluetooth-start");
-        Expect(manual.IsChecked == false && manual.IsEffectivelyEnabled);
-        manual.IsChecked = true;
-        await Capture("47-bluetooth-start");
+        Expect(manual.IsChecked == true && manual.IsEffectivelyEnabled);
+        manual.IsChecked = false;
+        await Capture("47-wifi-start");
         Expect(Find<Button>("confirm-early").Classes.Contains("main") && !Find<Button>("confirm-connect").Classes.Contains("main"));
         Expect(client.EarlyRequests == 0 && client.Shares == 0);
         await Click("back");
         Expect(client.Shares == 0);
         await Click("connect");
-        Expect(Find<ToggleSwitch>("bluetooth-start").IsChecked == false);
+        Expect(Find<ToggleSwitch>("bluetooth-start").IsChecked == true);
         await Click("confirm-connect");
         await Until(() => model.State.Phase == Phase.LinkOnly);
-        Expect(!client.LastBluetoothStart);
+        Expect(client.LastBluetoothStart && model.StartsWithBluetooth && model.JoiningStarted);
         await Capture("07-no-dns");
         await Click("check");
         await Until(() => model.State.Phase == Phase.Online && model.Rate.Received >= 0);
@@ -625,7 +628,7 @@ internal static class Program
             bool suggested = Words.SuggestBluetooth(model.State);
             await Click("retry");
             var mode = Find<ToggleSwitch>("bluetooth-start");
-            Expect(mode.IsChecked == suggested && client.Shares == before);
+            Expect(mode.IsChecked == true && client.Shares == before);
             if (suggested)
             {
                 Expect(details == br);
@@ -638,6 +641,9 @@ internal static class Program
             if (client.CallbackGate != null)
             {
                 await Until(() => model.State.Channel?.Step == details.Step);
+                Expect(model.StartsWithBluetooth == (details.Initial == ChannelPath.Bluetooth));
+                if (model.StartsWithBluetooth)
+                    Expect(window.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "共享授权与直连协商"));
                 await Capture(fault == Fault.GroupChanged ? "61-check-owner" : suggested ? "48-wait-bluetooth" : "32-wait-signal");
                 ExpectInWindow("cancel");
                 client.CallbackGate.SetResult();
@@ -716,7 +722,7 @@ internal static class Program
         client.ChannelProblem = (Fault.MobileDeclined, br with { Refusal = RefusalSource.BluetoothOpen, ElapsedMs = 140 });
         await Click("retry");
         var selection = Find<ToggleSwitch>("bluetooth-start");
-        Expect(selection.IsChecked == false);
+        Expect(selection.IsChecked == true);
         selection.IsChecked = true;
         int grants = client.EarlyRequests;
         await Click("confirm-connect");
@@ -725,7 +731,7 @@ internal static class Program
         Expect(model.State.Fault == Fault.MobileDeclined && Words.Failure(model.State).Contains("蓝牙共享请求"));
         await Capture("51-bluetooth-denied");
         await Click("retry");
-        Expect(Find<ToggleSwitch>("bluetooth-start").IsChecked == false);
+        Expect(Find<ToggleSwitch>("bluetooth-start").IsChecked == true);
         await Click("back");
         foreach (var state in new[] { RouteState.HostUnreachable, RouteState.NetworkUnreachable })
         {

@@ -23,7 +23,7 @@ internal static class Words
         Phase.AuthorizeAhead => "请在 Mac 上确认授权",
         Phase.Authenticate => "正在验证已配对手机",
         Phase.QueryGroup => "正在检查手机的直连状态",
-        Phase.AskGroup => "正在等待手机创建网络",
+        Phase.AskGroup => "正在协商直连方式",
         Phase.Joining => "正在加入手机网络",
         Phase.Addressing => "正在确认本机地址",
         Phase.WaitingAddress => "正在等待手机分配地址",
@@ -118,7 +118,7 @@ internal static class Words
         ChannelStep.Endpoint when details.Owner == OwnerCheck.Waiting =>
             "已连入临时 Wi‑Fi，正在核对手机的直连地址。请保持当前连接。",
         ChannelStep.Connect or ChannelStep.InitialReply when details.Initial == ChannelPath.Bluetooth =>
-            "本次通过蓝牙发起共享。请保持手机解锁，保留当前的临时 Wi‑Fi 连接。",
+            "已用蓝牙发起共享。请保持手机解锁，等待手机回应后再由应用切换 Wi‑Fi。",
         ChannelStep.Signal when details.Incoming == IncomingOpen.Tcp =>
             "已收到手机连接，正在核对通道信息。请保持手机解锁。",
         ChannelStep.Signal when details.Incoming is IncomingOpen.UnsupportedBluetooth or IncomingOpen.UnsupportedTcp =>
@@ -127,7 +127,7 @@ internal static class Words
             "已回应手机的直连请求，正在等待共享确认。请保持手机解锁。",
         ChannelStep.Signal when details.InitialClosed && !details.InitialAccepted =>
             "初始通道已关闭，手机仍可回连。请保持手机解锁，查看是否有共享提示。",
-        ChannelStep.Signal => "请保持手机解锁，查看是否有共享提示。若 Mac 询问，请允许 CommShare 接收入站连接。",
+        ChannelStep.Signal => "请保持手机解锁，查看是否有共享提示。若 Mac 询问，请允许 Aha 接收入站连接。",
         ChannelStep.User => "手机已同意开通共享。请保持 Wi‑Fi 和蓝牙连接。",
         ChannelStep.Availability when details.MobileReady == false =>
             "手机报告移动数据暂不可用。请检查手机的数据开关、信号和通信共享。",
@@ -205,7 +205,7 @@ internal static class Words
             if (state.Fault == Fault.SignalTimeout && channel.Firewall == InboundPolicy.BlockAll)
                 return "未收到回连。系统防火墙已开启“阻止所有传入连接”。请在“网络 → 防火墙 → 选项”中核对。";
             if (state.Fault == Fault.SignalTimeout && channel.Firewall == InboundPolicy.AppBlocked)
-                return "未收到回连。请在“网络 → 防火墙 → 选项”中允许 CommShare 接收入站连接。";
+                return "未收到回连。请在“网络 → 防火墙 → 选项”中允许 Aha 接收入站连接。";
             if (state.Fault == Fault.SignalTimeout && (channel.Endpoint != ChannelPath.None || channel.Reuse != ChannelPath.None))
                 return "手机已联系 Mac 协商回连，但信令通道未建立。请核对本地网络和入站连接权限。";
             if (state.Fault == Fault.SignalTimeout && channel.GroupRequest != ChannelPath.None)
@@ -256,9 +256,9 @@ internal static class Words
     internal static string Error(Fault fault, int? peerCode = null) => fault switch
     {
         Fault.NativeUnavailable => "无法载入系统组件。请将完整应用移到“应用程序”文件夹后重新打开。",
-        Fault.Keychain => "无法读写登录钥匙串。请解锁钥匙串并允许 CommShare 访问自己的配对记录。",
+        Fault.Keychain => "无法读写登录钥匙串。请解锁钥匙串并允许 Aha 访问自己的配对记录。",
         Fault.BadProfile => "本机配对记录不完整。请在设置中忘记手机，然后重新配对。",
-        Fault.RadioPermission => "需要蓝牙权限。请在“隐私与安全性”中的“蓝牙”里允许 CommShare。",
+        Fault.RadioPermission => "需要蓝牙权限。请在“隐私与安全性”中的“蓝牙”里允许 Aha。",
         Fault.RadioOff => "请打开 Mac 的蓝牙，解锁手机并打开手机的蓝牙设置。",
         Fault.Discovery => "无法获取蓝牙设备。请检查蓝牙权限。已在系统中配对的手机可从“系统已配对设备”中选择。",
         Fault.RadioLink => "Mac 未能连接手机蓝牙。请解锁手机，打开手机的蓝牙设置页，确认两端系统配对提示后重试。",
@@ -284,8 +284,8 @@ internal static class Words
         Fault.AuthRuntime => "本机无法完成认证操作。请导出诊断，保留系统版本和连接阶段。",
         Fault.Authentication => "手机未通过已配对身份验证。请确认另一端仍保留配对记录，必要时重新配对。",
         Fault.AuthenticationTimeout => "身份验证超时。请保持手机解锁并靠近 Mac。",
-        Fault.Location => "读取 Wi‑Fi 身份需要定位权限。请在“隐私与安全性”中的“定位服务”里允许 CommShare。",
-        Fault.LocalNetwork => "macOS 拒绝了本地网络访问。请在“系统设置 → 隐私与安全性 → 本地网络”中允许 CommShare。",
+        Fault.Location => "读取 Wi‑Fi 身份需要定位权限。请在“隐私与安全性”中的“定位服务”里允许 Aha。",
+        Fault.LocalNetwork => "macOS 拒绝了本地网络访问。请在“系统设置 → 隐私与安全性 → 本地网络”中允许 Aha。",
         Fault.WifiOff => "请打开 Mac 和手机的 Wi‑Fi。手机无需连接路由器。",
         Fault.WifiIdentity => "无法读取无线网卡的有效地址。请检查 Mac 的 Wi‑Fi 状态和定位权限。",
         Fault.WrongNetwork => "连接前的 Wi‑Fi 已变化。程序已暂停切换，请确认当前网络后重试。",
@@ -302,7 +302,7 @@ internal static class Words
         Fault.GroupChanged => "手机应答中的直连接口与当前连接不符。已停止本次共享，请等 Wi‑Fi 恢复后重新连接。",
         Fault.NetworkChanged => "Mac 的 Wi‑Fi 网卡或接入点已变化。已停止配置，请确认当前网络后重试。",
         Fault.WifiDetached => "Mac 已失去与手机的 Wi‑Fi 连接。请确认手机还在共享，并保持两台设备靠近。",
-        Fault.WifiUnconfirmed => "暂时无法确认手机的 Wi‑Fi 信息。请检查 CommShare 的定位权限，保持应用在前台后重试。",
+        Fault.WifiUnconfirmed => "暂时无法确认手机的 Wi‑Fi 信息。请检查 Aha 的定位权限，保持应用在前台后重试。",
         Fault.HelperExited => "临时网络配置进程提前退出。请重新连接，确认系统允许此操作。",
         Fault.AddressLost => "直连使用的本机地址已失效。请检查 Wi‑Fi 的 IP 设置，再重新连接。",
         Fault.DhcpTimeout => "手机要求自动分配地址，但 Mac 没有及时获得可用地址。请检查 Wi‑Fi 的 IPv4 设置是否为 DHCP。",
@@ -317,7 +317,7 @@ internal static class Words
         Fault.ChannelOpenTimeout => "手机未及时完成共享通道握手。请保持手机解锁，确认通信共享开启后重试。",
         Fault.SignalTimeout => "等待手机回连超时。请确认手机已开启通信共享，检查 Mac 的本地网络和入站连接权限。",
         Fault.SignalProfile => "手机已回连，但请求的信令通道未通过检查。请保留配对并导出诊断。",
-        Fault.UserTimeout => "手机已同意共享，数据通道尚未建立。请检查 CommShare 入站权限。",
+        Fault.UserTimeout => "手机已同意共享，数据通道尚未建立。请检查 Aha 入站权限。",
         Fault.MobileUnavailable => "手机报告移动数据暂不可用。请核对手机的数据开关、信号和通信共享。",
         Fault.MobileTimeout => "手机没有及时完成移动数据协商。请确认通信共享和移动数据已开启。",
         Fault.RouteTimeout => "手机未及时确认本机的上网地址。请保持通信共享开启后重试。",
@@ -346,7 +346,7 @@ internal static class Words
         Phase.ConfirmPhone => "解锁手机，核对电脑名称，然后允许本次配对。",
         Phase.EnterPin => "只使用手机当前显示的六位数字。配对码不会保存。",
         Phase.PairProof or Phase.VerifyPairing => "手机身份验证成功后，配对记录会保存到本机钥匙串。",
-        Phase.QueryGroup or Phase.AskGroup => "手机将创建临时直连网络。个人热点请保持关闭。",
+        Phase.QueryGroup or Phase.AskGroup => "请保持手机解锁，等待手机确认共享请求。个人热点请保持关闭。",
         Phase.AuthorizeAhead => "授权只用于本次连接的临时地址。确认后才会请求手机创建网络。",
         Phase.Joining or Phase.Addressing or Phase.WaitingAddress => "保持 Wi‑Fi 开启。获得可用地址后将自动继续。",
         Phase.AuthorizeAddress => "请在系统窗口确认。若手机在等待时断开，重试时可选“先授权再连接”。",

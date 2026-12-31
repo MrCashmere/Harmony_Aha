@@ -63,6 +63,11 @@ internal sealed class ChannelProgress(IFeedback ui, bool bluetoothStart = false,
             ui.Report(new(Phase.OpenChannel, Channel: Snapshot));
     }
 
+    internal void StationJoined(bool changed)
+    {
+        lock (gate) current = current with { WifiMacChanged = changed };
+    }
+
     private static ChannelPath Include(ChannelPath first, ChannelPath next) =>
         first == ChannelPath.None || first == next ? next : ChannelPath.Both;
 
@@ -72,6 +77,8 @@ internal sealed class ChannelProgress(IFeedback ui, bool bluetoothStart = false,
         {
             if (stopped)
                 return;
+            if (change == SharingEvent.ActivationAccepted)
+                ui.Trace?.Invoke(LinkEvent.ActivationApproved);
             if (change == SharingEvent.InitialVerified)
                 openedAt ??= Environment.TickCount64;
             ChannelDetails Advance(ChannelStep step) => step > current.Step ? current with { Step = step } : current;

@@ -14,6 +14,7 @@ internal static class Program
     private static FileStream? instance;
     private static readonly Lazy<IntPtr> Bridge = new(() => NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, Darwin.Lib)));
     private static readonly string AvaloniaLibrary = Path.Combine(AppContext.BaseDirectory, "libAvaloniaNative.dylib");
+    // Share the original single-instance lock with older installations.
     internal static readonly string Data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
         "Library", "Application Support", "CommShare Mac");
     internal static readonly string Reopen = Path.Combine(Data, "show");
@@ -22,7 +23,7 @@ internal static class Program
     {
         if (!OperatingSystem.IsMacOSVersionAtLeast(15) || RuntimeInformation.ProcessArchitecture != Architecture.Arm64)
         {
-            Console.Error.WriteLine("CommShare requires an Apple Silicon Mac with macOS 15 or newer.");
+            Console.Error.WriteLine("Aha requires an Apple Silicon Mac with macOS 15 or newer.");
             return 2;
         }
         // Finder need not launch us from the executable directory. Resolve
@@ -40,7 +41,7 @@ internal static class Program
             _ = NativeLibrary.GetExport(windowing, "CreateAvaloniaNative");
             foreach (string lib in new[] { "libSkiaSharp.dylib", "libHarfBuzzSharp.dylib" })
                 _ = NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, lib));
-            Console.WriteLine("CommShare arm64: native libraries loaded. ABI and protocol checks passed.");
+            Console.WriteLine("Aha arm64: native libraries loaded. ABI and protocol checks passed.");
             return 0;
         }
         Directory.CreateDirectory(Data, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
@@ -74,12 +75,12 @@ public sealed partial class DesktopApp : Application
     public override void Initialize() => AvaloniaXamlLoader.Load(this);
     internal static WindowIcon Icon(string name)
     {
-        using var stream = AssetLoader.Open(new Uri("avares://CommShareMac/Assets/" + name + ".png"));
+        using var stream = AssetLoader.Open(new Uri("avares://Aha/Assets/" + name + ".png"));
         return new WindowIcon(stream);
     }
     public override void OnFrameworkInitializationCompleted()
     {
-        Name = "CommShare";
+        Name = "Aha";
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             lifetime = desktop;
@@ -141,7 +142,7 @@ public sealed partial class DesktopApp : Application
     }
     private void SetupTray()
     {
-        var open = new NativeMenuItem("打开通信共享");
+        var open = new NativeMenuItem("打开 Aha");
         open.Click += (_, _) => Show();
         var action = new NativeMenuItem("开始共享");
         action.Click += (_, _) =>
@@ -154,20 +155,20 @@ public sealed partial class DesktopApp : Application
                 panel!.ConfirmConnection();
             }
         };
-        var quit = new NativeMenuItem("退出 CommShare");
+        var quit = new NativeMenuItem("退出 Aha");
         quit.Click += (_, _) => Quit();
         var menu = new NativeMenu();
         menu.Add(open);
         menu.Add(action);
         menu.Add(new NativeMenuItemSeparator());
         menu.Add(quit);
-        tray = new TrayIcon { Icon = Icon("Tray"), Menu = menu, IsVisible = true, ToolTipText = "CommShare" };
+        tray = new TrayIcon { Icon = Icon("Tray"), Menu = menu, IsVisible = true, ToolTipText = "Aha" };
         MacOSProperties.SetIsTemplateIcon(tray, true);
         tray.Clicked += (_, _) => Show();
         TrayIcon.SetIcons(this, new TrayIcons { tray });
         void Update()
         {
-            tray.ToolTipText = "CommShare · " + Words.Step(model!.State.Phase);
+            tray.ToolTipText = "Aha · " + Words.Step(model!.State.Phase);
             action.Header = model.Running == Operation.Share ? "停止共享" : "开始共享";
             action.IsEnabled = (!model.Busy && model.Saved != null || model.Running == Operation.Share) && !model.Canceling;
         }

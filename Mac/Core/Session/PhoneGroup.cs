@@ -57,6 +57,79 @@ internal static class GroupCodec
         return ReadGroupInfo(e, peer, local);
     }
 
+    // V1 SendConnectResponseAsNone: the phone asks for a link with GC_INFO.
+    // The Mac can only join a group. Return the real station capabilities so
+    // the initiating phone can decide whether to offer GO_INFO.
+    internal static byte[] ClientResponse(JsonElement request, string peer, string local, int frequency)
+    {
+        RequireInvitation(request, peer, local);
+        if (request.GetProperty("KEY_CONTENT_TYPE").GetInt32() != 2 ||
+            request.GetProperty("KEY_ROLE").GetInt32() != 5 ||
+            request.GetProperty("KEY_EXPECTED_ROLE").GetInt32() is not (1 or 2 or 3 or 5) ||
+            !WifiFacts.Same(request.GetProperty("KEY_GC_MAC").GetString() ?? "", peer) ||
+            request.TryGetProperty("KEY_GO_MAC", out var go) && !go.ValueEquals("") ||
+            request.TryGetProperty("KEY_GROUP_CONFIG", out _) ||
+            frequency != 0 && !Band(frequency))
+            throw new ShareException(Fault.GroupInvalid);
+        return JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            KEY_VERSION = 2, KEY_COMMAND_TYPE = 9, KEY_CONTENT_TYPE = 2,
+            KEY_GC_CHANNEL_LIST = frequency >= 5000 ? ((frequency - 5000) / 5).ToString(CultureInfo.InvariantCulture) : "",
+            KEY_GO_MAC = peer.ToLowerInvariant(), KEY_STATION_FREQUENCY = frequency,
+            KEY_WIDE_BAND_SUPPORTED = false, KEY_SELF_WIFI_CONFIG = "",
+            KEY_MAC = local.ToLowerInvariant(), KEY_IP = "", KEY_GC_MAC = local.ToLowerInvariant()
+        });
+    }
+
+    private static void RequireInvitation(JsonElement request, string peer, string local)
+    {
+        if (!WifiFacts.ValidMac(peer) || !WifiFacts.ValidMac(local) || WifiFacts.Same(peer, local) ||
+            request.GetProperty("KEY_COMMAND_TYPE").GetInt32() != OwnedP2pLinkLease.Connect ||
+            request.GetProperty("KEY_VERSION").GetInt32() != 2 ||
+            !WifiFacts.Same(request.GetProperty("KEY_MAC").GetString() ?? "", peer) ||
+            request.TryGetProperty("KEY_RESULT", out _) ||
+            request.TryGetProperty("KEY_BRIDGE_SUPPORTED", out var bridge) && bridge.ValueKind != JsonValueKind.False)
+            throw new ShareException(Fault.GroupInvalid);
+    }
+
+    // Diagnose only the failed predicate on an authenticated invitation.
+    // Never emit the fields used to make the decision, even when malformed.
+    internal static LinkEvent InvitationFailure(JsonElement request, string peer, string local)
+    {
+        int Number(string name) => request.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number &&
+            v.TryGetInt32(out int n) ? n : -1;
+        bool Matches(string name, string expected) => request.TryGetProperty(name, out var v) &&
+            v.ValueKind == JsonValueKind.String && WifiFacts.Same(expected, v.GetString() ?? "");
+        if (Number("KEY_VERSION") != 2) return LinkEvent.InvitationVersionMismatch;
+        if (!Matches("KEY_MAC", peer)) return LinkEvent.InvitationPeerMismatch;
+        if (request.TryGetProperty("KEY_RESULT", out _)) return LinkEvent.InvitationRejected;
+        if (request.TryGetProperty("KEY_BRIDGE_SUPPORTED", out var b) && b.ValueKind != JsonValueKind.False)
+            return LinkEvent.InvitationBridge;
+        bool owner = Number("KEY_CONTENT_TYPE") == 1;
+        if (Number("KEY_ROLE") != (owner ? 2 : 5) ||
+            (owner ? Number("KEY_EXPECTED_ROLE") != 2 : Number("KEY_EXPECTED_ROLE") is not (1 or 2 or 3 or 5)))
+            return LinkEvent.InvitationRoleMismatch;
+        if (!Matches("KEY_GC_MAC", owner ? local : peer)) return LinkEvent.InvitationTargetMismatch;
+        if (!owner) return LinkEvent.InitialInvitationInvalid;
+        if (!Matches("KEY_GO_MAC", peer)) return LinkEvent.InvitationPeerMismatch;
+        if (Number("KEY_GO_PORT") is < 1 or > 65535) return LinkEvent.InvitationPortInvalid;
+        if (!request.TryGetProperty("KEY_GROUP_CONFIG", out var config) || config.ValueKind != JsonValueKind.String ||
+            config.GetString()!.Split('\n').Length is not (4 or 5)) return LinkEvent.InvitationGroupInvalid;
+        return LinkEvent.InitialInvitationInvalid;
+    }
+
+    internal static Offer ReadInvitation(JsonElement request, string peer, string local)
+    {
+        RequireInvitation(request, peer, local);
+        if (request.GetProperty("KEY_ROLE").GetInt32() != 2 ||
+            request.GetProperty("KEY_EXPECTED_ROLE").GetInt32() != 2)
+            throw new ShareException(Fault.GroupInvalid);
+        var offer = ReadGroupInfo(request, peer, local);
+        if (request.TryGetProperty("KEY_IP", out var address) && !address.ValueEquals(offer.OwnerIp.ToString()))
+            throw new ShareException(Fault.GroupInvalid);
+        return offer;
+    }
+
     // P2pV1Processor::SendConnectRequestAsGo, followed by the already-GC
     // branch of ProcessConnectRequestAsGc. No new association, address,
     // authentication or initial application is started by a return request.
@@ -124,21 +197,80 @@ internal static class GroupCodec
     }
 }
 
-internal sealed class PhoneGroup(AuthenticatedSessionContext context, IFeedback feedback)
+internal sealed class PhoneGroup(AuthenticatedSessionContext context, IFeedback feedback, int? invitationUid = null)
 {
     private readonly IRfcommTransport radio = context.Transport;
     internal PhoneCallbacks Callbacks { get; } = new();
+    internal BluetoothOpening? Opening { get; private set; }
+    internal ChannelProgress? Progress { get; private set; }
+    internal bool PeerInvited { get; private set; }
+    private int membershipSent;
     private long seq = 1000, transfer;
     private async Task Send(byte[] json, CancellationToken token)
     {
         try
         {
-            var frame = WifiDirectNegotiation.CreateControl(context.Key.Span, context.AuthSequence, seq += 2, transfer++, json);
+            var frame = WifiDirectNegotiation.CreateControl(context.Key.Span, context.AuthSequence,
+                Interlocked.Add(ref seq, 2), Interlocked.Increment(ref transfer) - 1, json);
             await radio.WriteFrameAsync(frame, TimeSpan.FromSeconds(3), token);
         }
         finally { CryptographicOperations.ZeroMemory(json); }
     }
     private Task Query(CancellationToken token) => Send(WifiDirectNegotiation.InterfaceRequest.ToArray(), token);
+
+    internal async Task ConfirmMembershipAsync(StationLink link, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (Opening is not { Available: true } || !PeerInvited || !link.OwnsControlAddress() ||
+            Interlocked.Exchange(ref membershipSent, 1) != 0)
+            throw new ShareException(Fault.GroupChanged);
+        string ip = link.ControlAddress.ToString();
+        await Send(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            KEY_VERSION = 2, KEY_COMMAND_TYPE = 9, KEY_CONTENT_TYPE = 3, KEY_RESULT = 0,
+            KEY_MAC = link.NegotiatedMac, KEY_IP = ip, KEY_GC_IP = ip
+        }), token);
+        feedback.Trace?.Invoke(LinkEvent.MembershipSent);
+    }
+
+    private async Task CheckOpeningAsync()
+    {
+        if (Opening == null || Opening.Attached) return;
+        try
+        {
+            if (Opening.Proxy.InitialOpen.IsCompleted) await Opening.Proxy.InitialOpen;
+            if (Opening.Modem.Handshake.Result is > 0)
+            {
+                feedback.Trace?.Invoke(LinkEvent.DeclinedBeforeLink);
+                throw Progress!.Failure(Fault.MobileDeclined, Opening.Modem.Handshake.Result, RefusalSource.Initial);
+            }
+            if (Opening.Modem.Completion.IsCompleted)
+            {
+                if (Opening.Modem.ActivationRefusal is int refused)
+                    throw Progress!.Failure(Fault.MobileDeclined, refused, RefusalSource.Activation);
+                if (Opening.Modem.Configuration is { ConfigurationCandidate: false })
+                    throw Progress!.Failure(Fault.MobileConfiguration);
+                throw Progress!.Failure(Fault.DataChannel);
+            }
+            if (Opening.Decision.IsCompleted && await Opening.Decision == "mobile-timeout")
+                throw Progress!.Timeout();
+            if (Opening.Proxy.Completion.IsCompleted)
+            {
+                await Opening.Proxy.Completion;
+                throw Progress!.Failure(Fault.DataChannel);
+            }
+        }
+        catch (BrProxyApplicationService.OpenRejected e)
+        {
+            throw Progress!.Failure(Fault.MobileDeclined, e.Result, RefusalSource.BluetoothOpen);
+        }
+        catch (TimeoutException) { throw Progress!.Timeout(); }
+        catch (Exception e) when (e is InvalidDataException or JsonException or InvalidOperationException or
+            CryptographicException or KeyNotFoundException or NotSupportedException or FormatException or ArgumentException)
+        {
+            throw Progress!.Failure(Fault.DataChannel);
+        }
+    }
     internal async Task RunAsync(string localMac, int frequency, Func<Offer, BrSessionInbox, CancellationToken, Task> runStation,
         CancellationToken token, int queryLimitMs = 10000, int offerLimitMs = 30000, int repeatMs = 3000)
     {
@@ -147,6 +279,9 @@ internal sealed class PhoneGroup(AuthenticatedSessionContext context, IFeedback 
         Task<ConnectionFrame>? read = null;
         Task? station = null;
         bool repeated = false, requested = false, explicitlyRejected = false;
+        bool responded = false, idleReplySent = false, groupRequested = false;
+        byte[]? roleReply = null;
+        Offer? pendingOffer = null;
         var retry = context.ReferenceRetryAt;
         string? peer = null;
         try
@@ -163,8 +298,24 @@ internal sealed class PhoneGroup(AuthenticatedSessionContext context, IFeedback 
                     await station;
                     return;
                 }
+                await CheckOpeningAsync();
+                if (roleReply != null && Opening?.Proxy.InitialOpen.IsCompletedSuccessfully == true)
+                {
+                    await Send(roleReply, life.Token);
+                    roleReply = null;
+                    responded = true;
+                    feedback.Trace?.Invoke(LinkEvent.ClientRoleSent);
+                }
+                if (pendingOffer != null && Opening?.Proxy.InitialOpen.IsCompletedSuccessfully == true)
+                {
+                    station = runStation(pendingOffer, inbox, life.Token);
+                    pendingOffer = null;
+                }
+                // On BR the phone may select BR for signal and negotiate
+                // P2P only for data. A local CMD 8 between those choices
+                // creates a competing GO and prevents return-lane selection.
                 if (station == null && Environment.TickCount64 >= expiry)
-                    throw new ShareException(Fault.GroupTimeout);
+                    throw Opening != null && !responded && !groupRequested ? Progress!.Timeout() : new ShareException(Fault.GroupTimeout);
                 if (!requested && !repeated && Environment.TickCount64 >= repeat && read?.IsCompleted != true)
                 {
                     repeated = true;
@@ -180,6 +331,7 @@ internal sealed class PhoneGroup(AuthenticatedSessionContext context, IFeedback 
                 {
                     long deadline = !requested && !repeated ? Math.Min(expiry, repeat) : expiry;
                     int interval = station == null ? (int)Math.Clamp(deadline - Environment.TickCount64, 1, 250) : retry != null ? 200 : 2000;
+                    if (Opening is { Attached: false }) interval = Math.Min(interval, 50);
                     using var wake = CancellationTokenSource.CreateLinkedTokenSource(life.Token);
                     var wait = Task.Delay(interval, wake.Token);
                     var next = station == null ? await Task.WhenAny(read, wait) : await Task.WhenAny(read, wait, station);
@@ -191,6 +343,7 @@ internal sealed class PhoneGroup(AuthenticatedSessionContext context, IFeedback 
                 read = null;
                 if (frame.Module == BrControl.Module)
                 {
+                    feedback.Trace?.Invoke(LinkEvent.RadioControl);
                     var result = context.Control.Handle(frame);
                     if (result.Response != null)
                         await radio.WriteFrameAsync(result.Response, TimeSpan.FromSeconds(3), life.Token);
@@ -202,21 +355,33 @@ internal sealed class PhoneGroup(AuthenticatedSessionContext context, IFeedback 
                 }
                 if (frame.Module == 13)
                 {
+                    feedback.Trace?.Invoke(LinkEvent.ProxyReceived);
                     inbox.Post(frame);
                     continue;
                 }
                 if (frame.Module != SoftBusFrames.DeviceAuthModule)
+                {
+                    feedback.Trace?.Invoke(LinkEvent.RadioOtherModule);
                     continue;
+                }
                 var inner = SoftBusFrames.DecodeAuthentication(frame.Payload);
                 if (inner.DataType != WifiDirectNegotiation.ConnectionDataType)
+                {
+                    feedback.Trace?.Invoke(LinkEvent.RadioOtherAuth);
                     continue;
+                }
                 if (inner.Module == TcpDirectProtocol.ListenModule && inner.Flag == 0 && station != null)
                 {
+                    feedback.Trace?.Invoke(LinkEvent.RadioEndpointQuery);
                     try
                     {
                         await Callbacks.AwaitListenerAsync(station, life.Token);
-                        if (Callbacks.Reply(context, frame, seq += 2) is { } reply)
+                        if (Callbacks.Reply(context, frame, Interlocked.Add(ref seq, 2)) is { } reply)
+                        {
                             await radio.WriteFrameAsync(reply, TimeSpan.FromSeconds(3), life.Token);
+                            feedback.Trace?.Invoke(LinkEvent.RadioEndpointSent);
+                        }
+                        else feedback.Trace?.Invoke(LinkEvent.RadioEndpointIgnored);
                     }
                     catch (Exception e) when (e is InvalidDataException or CryptographicException or JsonException or
                         FormatException or KeyNotFoundException or InvalidOperationException or NotSupportedException)
@@ -226,7 +391,10 @@ internal sealed class PhoneGroup(AuthenticatedSessionContext context, IFeedback 
                     continue;
                 }
                 if (inner.Module != WifiDirectNegotiation.P2pModule)
+                {
+                    feedback.Trace?.Invoke(LinkEvent.RadioOtherControl);
                     continue;
+                }
                 byte[] message = WifiDirectNegotiation.Decrypt(frame, context.Key.Span, context.AuthSequence);
                 try
                 {
@@ -242,32 +410,101 @@ internal sealed class PhoneGroup(AuthenticatedSessionContext context, IFeedback 
                             throw new ShareException(Fault.GroupBusy);
                         peer = response.Mac;
                         feedback.Report(new(Phase.AskGroup));
-                        await Send(GroupCodec.Request(localMac, frequency), life.Token);
+                        if (invitationUid is int uid)
+                        {
+                            Progress = new(feedback, true, radio.LocalBluetoothAddress.HasValue);
+                            feedback.Trace?.Invoke(LinkEvent.BluetoothBeforeGroup);
+                            Opening = new(context, inbox, uid, Progress.Record, feedback.Trace,
+                                ChannelProgress.SignalLimit, ChannelProgress.AfterClose, life.Token);
+                        }
+                        else
+                        {
+                            await Send(GroupCodec.Request(localMac, frequency), life.Token);
+                            groupRequested = true;
+                        }
                         requested = true;
                         expiry = Environment.TickCount64 + offerLimitMs;
                     }
-                    else if (command == 9 && requested && station == null)
+                    else if (command == 8 && Opening != null && !PeerInvited && !groupRequested)
+                    {
+                        try
+                        {
+                            if (root.GetProperty("KEY_CONTENT_TYPE").GetInt32() == 2)
+                            {
+                                feedback.Trace?.Invoke(LinkEvent.PhoneRoleRequest);
+                                byte[] response = GroupCodec.ClientResponse(root, peer!, localMac, frequency);
+                                if (!responded && roleReply == null) roleReply = response;
+                                else CryptographicOperations.ZeroMemory(response);
+                            }
+                            else
+                            {
+                                pendingOffer = GroupCodec.ReadInvitation(root, peer!, localMac);
+                                PeerInvited = true;
+                                feedback.Trace?.Invoke(LinkEvent.PhoneInvitation);
+                            }
+                        }
+                        catch (Exception e) when (e is ShareException or KeyNotFoundException or InvalidOperationException or
+                            FormatException or InvalidDataException)
+                        {
+                            feedback.Trace?.Invoke(e is KeyNotFoundException ? LinkEvent.InvitationMissingField :
+                                GroupCodec.InvitationFailure(root, peer!, localMac));
+                            throw;
+                        }
+                    }
+                    else if (command == OwnedP2pLinkLease.InterfaceQuery && Opening != null && !PeerInvited && station == null)
+                    {
+                        feedback.Trace?.Invoke(LinkEvent.IdleInterfaceRequested);
+                        if (!idleReplySent && root.TryGetProperty("KEY_INTERFACE_NAME", out var name) && name.ValueEquals("p2p0") &&
+                            (!root.TryGetProperty("KEY_MAC", out var address) || WifiFacts.Same(address.GetString() ?? "", peer!)))
+                        {
+                            await Send(JsonSerializer.SerializeToUtf8Bytes(new
+                                { KEY_COMMAND_TYPE = 31, KEY_MAC = localMac.ToLowerInvariant(), KEY_GC_IP = "" }), life.Token);
+                            idleReplySent = true;
+                            feedback.Trace?.Invoke(LinkEvent.RadioInterfaceSent);
+                        }
+                        else feedback.Trace?.Invoke(LinkEvent.RadioInterfaceIgnored);
+                    }
+                    else if (command == 9 && Opening != null && station == null &&
+                        root.TryGetProperty("KEY_RESULT", out var resultCode) && resultCode.GetInt32() != 0 &&
+                        root.TryGetProperty("KEY_MAC", out var from) && WifiFacts.Same(from.GetString() ?? "", peer!))
+                        throw new ShareException(Fault.GroupRejected, resultCode.GetInt32());
+                    else if (command == 9 && groupRequested && station == null)
                     {
                         var offer = GroupCodec.ReadOffer(root, peer!, localMac);
                         station = runStation(offer, inbox, life.Token);
                     }
                     else if (command == OwnedP2pLinkLease.Connect && station != null)
                     {
+                        feedback.Trace?.Invoke(LinkEvent.RadioGroupQuery);
                         await Callbacks.AwaitListenerAsync(station, life.Token);
                         if (Callbacks.ConfirmGroup(root) is { } result)
+                        {
                             await Send(result, life.Token);
+                            feedback.Trace?.Invoke(LinkEvent.RadioGroupReply);
+                        }
+                        else feedback.Trace?.Invoke(LinkEvent.RadioGroupIgnored);
                     }
                     else if (command == OwnedP2pLinkLease.InterfaceQuery && station != null)
                     {
+                        feedback.Trace?.Invoke(LinkEvent.RadioInterfaceQuery);
                         await Callbacks.AwaitListenerAsync(station, life.Token);
                         if (Callbacks.InterfaceReply(root) is { } reply)
+                        {
                             await Send(reply, life.Token);
+                            feedback.Trace?.Invoke(LinkEvent.RadioInterfaceSent);
+                        }
+                        else feedback.Trace?.Invoke(LinkEvent.RadioInterfaceIgnored);
                     }
                     else if (command == OwnedP2pLinkLease.Reuse && station != null)
                     {
+                        feedback.Trace?.Invoke(LinkEvent.RadioReuseQuery);
                         await Callbacks.AwaitListenerAsync(station, life.Token);
                         if (Callbacks.Reuse(root) is { } retained)
+                        {
                             await Send(retained, life.Token);
+                            feedback.Trace?.Invoke(LinkEvent.RadioReuseSent);
+                        }
+                        else feedback.Trace?.Invoke(LinkEvent.RadioReuseIgnored);
                     }
                     else if (command is OwnedP2pLinkLease.Disconnect or OwnedP2pLinkLease.ForceDisconnect &&
                              requested && root.TryGetProperty("KEY_MAC", out var remote) &&
@@ -275,9 +512,11 @@ internal sealed class PhoneGroup(AuthenticatedSessionContext context, IFeedback 
                     {
                         // V1 disconnect also releases a negotiated reuse. A
                         // force-disconnect always ends the entire link.
+                        feedback.Trace?.Invoke(LinkEvent.RadioRelease);
                         if (command == OwnedP2pLinkLease.ForceDisconnect || !Callbacks.Release(root))
                             throw new ShareException(Fault.GroupClosed);
                     }
+                    else feedback.Trace?.Invoke(LinkEvent.RadioOtherControl);
                 }
                 catch (ShareException e) when (e.Fault == Fault.GroupRejected) { explicitlyRejected = true; throw; }
                 catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException or FormatException or InvalidDataException)
@@ -287,9 +526,14 @@ internal sealed class PhoneGroup(AuthenticatedSessionContext context, IFeedback 
                 finally { CryptographicOperations.ZeroMemory(message); }
             }
         }
-        catch (EndOfStreamException) { throw new ShareException(Fault.RadioLost); }
+        catch (EndOfStreamException)
+        {
+            feedback.Trace?.Invoke(LinkEvent.RadioClosed);
+            throw new ShareException(Fault.RadioLost);
+        }
         finally
         {
+            if (roleReply != null) CryptographicOperations.ZeroMemory(roleReply);
             life.Cancel();
             inbox.Complete();
             if (station != null)
@@ -300,12 +544,14 @@ internal sealed class PhoneGroup(AuthenticatedSessionContext context, IFeedback 
                 }
                 catch { /* primary error or user cancellation wins */ }
             }
-            if (requested && !explicitlyRejected)
+            if (Opening != null) await Opening.DisposeAsync();
+            if (!explicitlyRejected && (groupRequested || PeerInvited))
             {
                 try
                 {
                     using var bounded = new CancellationTokenSource(TimeSpan.FromSeconds(3));
                     await Send(WifiDirectGoCodec.Disconnect(localMac), bounded.Token);
+                    feedback.Trace?.Invoke(LinkEvent.RadioDisconnectSent);
                 }
                 catch { /* local cleanup must also work without the phone */ }
             }

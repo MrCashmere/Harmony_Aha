@@ -63,7 +63,7 @@ internal sealed partial class MainWindow
         {
             2 => "请在“系统设置 → 通用 → 登录项与扩展”中批准。",
             -1 or 3 => "请将应用移到“应用程序”文件夹，也可在系统“登录项”中手动添加。",
-            _ => "登录这台 Mac 后启动 CommShare。"
+            _ => "登录这台 Mac 后启动 Aha。"
         };
         string autoTip = model.Saved == null ? "配对后可用。" : model.AutoPaused ? "已暂停。手动开始共享或重新打开此选项即可恢复。" :
             "仅当 Mac 未连接 Wi‑Fi 且没有 IPv4 出口时尝试。需要授权时请手动连接。";
@@ -73,7 +73,7 @@ internal sealed partial class MainWindow
         content.Children.Add(Card(Stack(9,
             Text("系统权限", 15, Ink, true),
             Text("蓝牙用于配对，定位用于识别 Wi‑Fi，本地网络用于访问手机。", 13, Muted),
-            Text("若手机无法回连，在“系统设置 → 网络 → 防火墙 → 选项”中允许 CommShare 接收入站连接。无需关闭防火墙。", 13, Muted),
+            Text("若手机无法回连，在“系统设置 → 网络 → 防火墙 → 选项”中允许 Aha 接收入站连接。无需关闭防火墙。", 13, Muted),
             Row(4, Flat("蓝牙", "bluetooth-pref", () => OpenSettings("Bluetooth")),
                 Flat("定位服务", "location-pref", () => OpenSettings("LocationServices")),
                 Flat("本地网络", "network-pref", () => OpenSettings("LocalNetwork")),
@@ -102,7 +102,7 @@ internal sealed partial class MainWindow
     {
         content.Children.Add(Text("忘记这部手机？", 21, Ink, true));
         content.Children.Add(Card(Stack(12, Text(model.Saved?.Device.Name ?? "配对记录", 17, Ink, true),
-            Text("这会删除 CommShare 在此 Mac 钥匙串中的配对记录，并关闭自动连接。再次使用需要重新配对。", 14, Muted),
+            Text("这会删除 Aha 在此 Mac 钥匙串中的配对记录，并关闭自动连接。再次使用需要重新配对。", 14, Muted),
             Text("此操作不会移除 macOS 系统蓝牙配对，也不会删除手机端的设备记录。", 14, Muted))));
         ShowActions(Button("取消", "cancel-forget", () => Navigate(Panel.Preferences)), Button("确认忘记", "confirm-forget", () =>
         {
@@ -116,8 +116,8 @@ internal sealed partial class MainWindow
         content.Children.Add(Card(Stack(13,
             Description("1", "准备手机", "在手机设置中启用通信共享、WLAN、蓝牙及移动数据。关闭个人热点和占用直连的投屏任务。"),
             Description("2", "确认配对", "在 Mac 上搜索手机，或点“系统已配对设备”跳过搜索。选中手机后，仍需在手机确认并输入六位应用配对码。"),
-            Description("3", "开始共享", "首次使用时允许蓝牙、定位、本地网络和入站连接。连接手机后，Mac 会暂时离开原 Wi‑Fi。"),
-            Description("4", "等待手机回连超时", "超时后会只读检查系统防火墙。若手机已确认直连地址，初始通道关闭后仍无回连，请保留配对并导出诊断，无需反复切换网络。"),
+            Description("3", "开始共享", "保留蓝牙发起，点“先授权再连接”。按系统提示允许蓝牙、定位、本地网络和入站连接。Mac 将暂时离开原 Wi‑Fi。"),
+            Description("4", "验证联网", "若域名解析失败，Aha 会验证手机提供的 DNS 并单独请求临时授权。请只在系统窗口输入密码。"),
             Description("5", "停止与恢复", "从主窗口或菜单栏停止共享。程序会尝试恢复之前的网络，并保留你手动切换的新网络。"))));
         content.Children.Add(Card(Stack(6, Text("支持范围", 15, Ink, true),
             Text("适用于 Apple Silicon 和 macOS 15 或更新版本。需要手机允许普通 Wi‑Fi 客户端加入临时直连网络。系统版本与机型会影响兼容性。", 13, Muted),
@@ -160,7 +160,7 @@ internal sealed partial class MainWindow
             var file = await StorageProvider.SaveFilePickerAsync(new()
             {
                 Title = "导出诊断记录",
-                SuggestedFileName = "CommShare-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".json",
+                SuggestedFileName = "Aha-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".json",
                 DefaultExtension = "json",
                 FileTypeChoices = [new("JSON") { Patterns = ["*.json"] }]
             });

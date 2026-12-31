@@ -1,24 +1,19 @@
 <h1 align="center">
   <img src="https://raw.githubusercontent.com/flypigJ/commshare/main/src/Desktop/Assets/Firmware/communicationshare.png" width="60" alt=""><br>
-  CommShare
+  Aha
 </h1>
 
 <p align="center">在 Mac 或 Windows 电脑上使用华为手机的移动数据，无需开启个人热点。</p>
 
-## Huapple Connect · Mac 版
+## Aha for Mac · 「Harmony」
 
-**Apple Silicon · macOS 15 及以上**　[安装与构建](Mac/README.md) · [首次使用](Mac/GUIDE.txt) · [离线验证记录](Mac/VALIDATION.md)
+**Apple Silicon · macOS 15 及以上**　[安装与构建](Mac/README.md) · [使用指南](Mac/GUIDE.txt) · [协议与验证](Mac/VALIDATION.md)
 
-目标设备为 Mate 90 Pro Max 和 HarmonyOS 7。Mac 版包含蓝牙配对、临时 Wi-Fi 直连、移动数据授权、上网验证、停止后恢复网络和菜单栏控制。已完成 ARM64 交叉构建与离线联调，真机兼容性待验证。
+Aha 让 Mac 通过支持通信共享的华为手机使用移动数据。手机开启 WLAN、蓝牙、移动数据和通信共享，个人热点保持关闭。已配对时，点击“开始共享”，保留“用蓝牙发起共享”，选择“先授权再连接”。停止共享后，应用撤销本次网络改动并尝试恢复原 Wi-Fi。
 
-**Mac 1.0.11**　处理手机提前回连和 Wi-Fi 入组后网卡地址变化。改用蓝牙发起时，只声明本次可用的回连方式。升级时退出旧版，替换整个应用并保留配对。无需手动运行脚本、关闭防火墙或更改私有 Wi-Fi 地址。详见[新旧版对照与验证边界](Mac/VALIDATION.md)。
+**1.0.12** 默认先通过蓝牙与手机协商授权，由手机发起数据通道的建组协商。Aha 核对 Wi-Fi 身份与实际 IPv4 出口。系统域名解析失败时，可经单独授权临时使用手机提供的 DNS。旧版 CommShare for Mac 用户可以继续使用原配对。
 
-<details>
-<summary>查看 Mac 版主界面</summary>
-
-<img src="Mac/Images/home.png" width="520" alt="通信共享 Mac 版首次配对界面">
-
-</details>
+[新增代码许可范围](LICENSING.md) · [MIT + No Capture 1.1](LICENSE)。下方保留原始 Windows 版的使用说明与下载链接。
 
 ## Windows 版
 

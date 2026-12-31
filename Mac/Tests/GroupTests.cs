@@ -3,6 +3,7 @@ using System.Threading.Channels;
 
 internal sealed class Observer : IFeedback
 {
+    public LinkTrace? Trace { get; init; }
     internal readonly List<ProgressInfo> Events = [];
     internal readonly List<Traffic> Samples = [];
     internal Func<CancellationToken, Task<byte[]>>? Pin

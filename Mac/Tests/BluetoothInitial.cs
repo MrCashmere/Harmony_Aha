@@ -13,7 +13,8 @@ internal sealed class BluetoothInitial(SyntheticPeer peer, TestRadio radio, stri
     internal bool Crossed => mode is "open-br-early" or "open-br-crossed-wrong";
     private bool ChangedStation => mode is "open-br-live-br" or "open-br-live-wifi" or "open-br-fresh-br" or "open-br-fresh-wifi"
         or "open-br-verified-silent" or "open-br-live-reuse-wifi";
-    internal bool NoStatus => ChangedStation || mode is "open-br-no-status" or "open-br-silent" or "open-br-owner-br" or "open-br-owner-wifi";
+    internal bool NoStatus => ChangedStation || mode.StartsWith("open-br-signal-first", StringComparison.Ordinal) || mode.StartsWith("open-br-invite-", StringComparison.Ordinal) ||
+        mode is "open-br-no-status" or "open-br-silent" or "open-br-owner-br" or "open-br-owner-wifi";
     internal bool Closes => NoStatus || mode is "open-br-wifi" or "open-br-early" or "open-br-late-ack";
 
     internal bool Post(ConnectionFrame frame)

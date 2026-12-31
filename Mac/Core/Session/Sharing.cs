@@ -6,19 +6,30 @@ using HwCommShare.Independent;
 
 namespace CommShare.Mac;
 
-internal sealed class CellularSession(InternetCheck check, IFeedback ui)
+internal sealed class CellularSession(InternetCheck check, IFeedback ui, bool checkPhoneDns = false) : IDisposable
 {
     private readonly SemaphoreSlim refresh = new(0, 1);
+    private bool disposed;
     private int requestDns;
     internal void Recheck(bool phoneDns = false)
     {
-        if (phoneDns)
-            Interlocked.Exchange(ref requestDns, 1);
-        try
+        // A menu command can hold the old reference after the owner
+        // removed it. It must never wake or affect the next connection.
+        lock (refresh)
         {
-            refresh.Release();
+            if (disposed) return;
+            if (phoneDns) Interlocked.Exchange(ref requestDns, 1);
+            if (refresh.CurrentCount == 0) refresh.Release();
         }
-        catch (SemaphoreFullException) { }
+    }
+    public void Dispose()
+    {
+        lock (refresh)
+        {
+            if (disposed) return;
+            disposed = true;
+            refresh.Dispose();
+        }
     }
 
     internal async Task RunAsync(StationLink link, ISharedNetworkControl network, CancellationToken token,
@@ -41,7 +52,7 @@ internal sealed class CellularSession(InternetCheck check, IFeedback ui)
             throw progress?.Failure(Fault.MobileConfiguration) ?? new ShareException(Fault.MobileConfiguration);
         if (progress == null) ui.Report(new(Phase.AuthorizeRoute));
         else progress.Mobile(Phase.AuthorizeRoute);
-        var source = await link.SelectSourceAsync(token);
+        var source = await link.SelectSourceAsync(token, ui.Trace);
         try
         {
             using var wait = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -49,6 +60,7 @@ internal sealed class CellularSession(InternetCheck check, IFeedback ui)
             var reply = await network.ConfigurePeerRouteAsync(source, wait.Token);
             if (!reply.Accepted)
                 throw progress?.Failure(Fault.RouteDenied, reply.Result, RefusalSource.Route) ?? new ShareException(Fault.RouteDenied, reply.Result);
+            ui.Trace?.Invoke(LinkEvent.RouteApproved);
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {
@@ -57,12 +69,14 @@ internal sealed class CellularSession(InternetCheck check, IFeedback ui)
 
         ui.Report(new(Phase.ConfigureRoute));
         await link.ConfigureAsync(config, token);
+        ui.Trace?.Invoke(LinkEvent.PhonePathVerified);
         await MonitorAsync(link, token);
     }
 
     private async Task MonitorAsync(StationLink link, CancellationToken token)
     {
         bool first = true;
+        bool checkedDns = false;
         while (true)
         {
             token.ThrowIfCancellationRequested();
@@ -74,11 +88,21 @@ internal sealed class CellularSession(InternetCheck check, IFeedback ui)
             {
                 using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
                 limit.CancelAfter(TimeSpan.FromSeconds(32));
-                outcome = await check.VerifyAsync(link, limit.Token);
+                outcome = await check.VerifyAsync(link, limit.Token, ui.Trace);
             }
             catch (OperationCanceledException) when (!token.IsCancellationRequested) { outcome = Fault.Https; }
             token.ThrowIfCancellationRequested();
             bool canUsePhoneDns = outcome == Fault.Dns && await link.CanUsePhoneDnsAsync(token);
+            if (canUsePhoneDns && checkPhoneDns && !checkedDns)
+            {
+                checkedDns = true;
+                ui.Report(new(Phase.ConfigureRoute));
+                if (await link.TryVerifiedDnsAsync(check, token, ui.Trace))
+                {
+                    first = true;
+                    continue;
+                }
+            }
             ui.Report(outcome == Fault.None ? new(Phase.Online) : new(Phase.LinkOnly, outcome, CanUsePhoneDns: canUsePhoneDns));
             long until = Environment.TickCount64 + (outcome == Fault.None ? 120000 : 30000);
             long nextPath = 0;
@@ -124,6 +148,7 @@ internal sealed class LinkSession(int uid, CellularSession cellular, IFeedback u
         // indexed by the address accepted on BR, even on a private SSID.
         var live = link.Advertisement(bluetoothStart);
         var services = LocalP2pServiceProfile.FromClientConnection(client, business, live.Mac);
+        ui.Trace?.Invoke(LinkEvent.ListenerBound);
         ReadOnlyMemory<byte> original = br.OwnNodeInfo;
         if (original.Span[^1] == 0)
             original = original[..^1];
@@ -139,6 +164,7 @@ internal sealed class LinkSession(int uid, CellularSession cellular, IFeedback u
                 ownInfo.Payload, local.Address, offer.OwnerIp, live.Mac, offer.OwnerMac, token, async (authenticated, ct) =>
                 {
                     continued = true;
+                    ui.Trace?.Invoke(LinkEvent.LinkHandshakeSent);
                     return await RunBusinessAsync(br, inbox, business, authenticated, link, ct);
                 }, details =>
                 {
@@ -149,7 +175,7 @@ internal sealed class LinkSession(int uid, CellularSession cellular, IFeedback u
                     if (details.Step == AuthStep.NodeInfo)
                         group?.Callbacks.ExpectListener();
                     ui.Report(new(Phase.LinkAuthentication, Auth: details));
-                });
+                }, group?.PeerInvited == true ? ct => group.ConfirmMembershipAsync(link, ct) : null);
             token.ThrowIfCancellationRequested();
             if (!continued || !result.Authenticated || !result.LinkHandshakeWritten)
                 throw new ShareException(Fault.LinkAuthentication);
@@ -163,8 +189,8 @@ internal sealed class LinkSession(int uid, CellularSession cellular, IFeedback u
         await link.RequireOwnedAsync(token);
         // Report only whether the local adapter could be advertised in
         // node info. The existing BR stream can be used either way.
-        var progress = new ChannelProgress(ui, bluetoothStart, br.Transport.LocalBluetoothAddress.HasValue,
-            !WifiFacts.Same(link.Mac, link.NegotiatedMac));
+        var progress = group?.Progress ?? new ChannelProgress(ui, bluetoothStart, br.Transport.LocalBluetoothAddress.HasValue);
+        progress.StationJoined(!WifiFacts.Same(link.Mac, link.NegotiatedMac));
         progress.Start();
         using var life = CancellationTokenSource.CreateLinkedTokenSource(token);
         life.CancelAfter(TimeSpan.FromSeconds(60));
@@ -188,9 +214,11 @@ internal sealed class LinkSession(int uid, CellularSession cellular, IFeedback u
             SignalLimit = ChannelProgress.SignalLimit,
             SignalAfterClose = ChannelProgress.AfterClose,
             Progress = progress.Record,
+            Trace = ui.Trace,
             StopOnMobileFailure = true,
             WaitForApproval = true,
             BluetoothStart = bluetoothStart,
+            Opening = group?.Opening,
             AssociatedClientMac = link.Mac,
             CheckGroup = group == null ? null : (request, clientMac) =>
             {

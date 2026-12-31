@@ -170,6 +170,8 @@ internal sealed class TemporaryChange : IAdjustment
                     /usr/sbin/scutil <<'CSSET' || exit 27
                     d.init
                     d.add ServerAddresses * {{addresses}}
+                    d.add InterfaceName {{name}}
+                    d.add SearchOrder # 1
                     d.add SupplementalMatchDomains * ""
                     d.add SupplementalMatchOrders * # 1
                     set {{key}}

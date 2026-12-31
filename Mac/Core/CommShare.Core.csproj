@@ -3,7 +3,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
-    <InternalsVisibleTo Include="CommShareMac" />
+    <InternalsVisibleTo Include="Aha" />
     <InternalsVisibleTo Include="CommShare.Tests" />
     <InternalsVisibleTo Include="CommShare.UiTests" />
     <PackageReference Include="BouncyCastle.Cryptography" Version="[2.6.2]" />

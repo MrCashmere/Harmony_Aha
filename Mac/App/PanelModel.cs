@@ -24,7 +24,7 @@ internal readonly record struct EventStamp(DateTimeOffset Utc, string Phase, str
 
 internal sealed class PanelModel(IMobileClient client)
 {
-    internal static readonly string ClientName = "CommShare Mac " + typeof(PanelModel).Assembly.GetName().Version!.ToString(3);
+    internal static readonly string ClientName = "Aha " + typeof(PanelModel).Assembly.GetName().Version!.ToString(3);
     private readonly AutoConnectPolicy reconnect = new(AutoConnectMode.Off);
     private readonly List<EventStamp> journal = [];
     private readonly Dictionary<string, Phone> phones = [];
@@ -68,6 +68,8 @@ internal sealed class PanelModel(IMobileClient client)
         get; private set;
     }
     internal bool Busy => Running != Operation.None;
+    internal bool StartsWithBluetooth { get; private set; }
+    internal bool JoiningStarted { get; private set; }
     internal bool PinAllowed => pin != null && State.Phase == Phase.EnterPin && !Canceling;
     internal Task Current { get; private set; } = Task.CompletedTask;
     internal IReadOnlyList<Phone> Phones => phones.Values.OrderByDescending(p => p.Name.Contains("Mate", StringComparison.OrdinalIgnoreCase))
@@ -102,6 +104,8 @@ internal sealed class PanelModel(IMobileClient client)
         if (info != State || journal.Count == 0)
         {
             State = info;
+            if (Running == Operation.Share && info.Phase == Phase.Joining)
+                JoiningStarted = true;
             if (info.Phase == Phase.Online)
                 reconnect.RecordConnected();
             if (info.Phase is Phase.LinkOnly or Phase.Online && ConnectedAt == 0)
@@ -218,12 +222,14 @@ internal sealed class PanelModel(IMobileClient client)
     }
     internal void Share(bool automatic = false, bool authorizeAhead = false, bool bluetoothStart = false)
     {
-        if (Busy || Saved == null)
+        if (Busy || Quitting || Saved == null)
             return;
         if (!automatic)
             reconnect.RecordManualStart();
         reconnect.RecordAttempt(Environment.TickCount64);
         retry = false;
+        StartsWithBluetooth = bluetoothStart;
+        JoiningStarted = false;
         lastTraffic = null;
         Rate = new(-1, -1);
         ConnectedAt = 0;
