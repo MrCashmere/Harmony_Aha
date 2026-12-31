@@ -389,8 +389,11 @@ internal sealed partial class MainWindow : Window
     private void WorkingPage()
     {
         Phase phase = model.State.Phase;
-        content.Children.Add(Hero(model.State.Auth is AuthDetails auth ? Words.AuthTitle(auth) : Words.Step(phase),
-            Words.Summary(phase)));
+        if (model.State.Channel is ChannelDetails channel)
+            content.Children.Add(Hero(Words.ChannelTitle(channel.Step), Words.ChannelHint(channel)));
+        else
+            content.Children.Add(Hero(model.State.Auth is AuthDetails auth ? Words.AuthTitle(auth) : Words.Step(phase),
+                Words.Summary(phase)));
         if (phase == Phase.EnterPin)
         {
             var field = new TextBox
@@ -508,10 +511,11 @@ internal sealed partial class MainWindow : Window
                 "请点“重新连接”，再选“先授权再连接”。";
         content.Children.Add(Hero(title, message, false, true));
         content.Children.Add(Card(Stack(10, Text("最后一步", 12, Muted), Text(state.Auth is AuthDetails auth ?
-                Words.AuthTitle(auth) : Words.Step(model.LastStep), 16, Ink, true),
+                Words.AuthTitle(auth) : state.Channel is ChannelDetails last ? Words.ChannelTitle(last.Step) : Words.Step(model.LastStep), 16, Ink, true),
             Rule(), Text(state.Fault + (state.PeerCode == null ? "" : "  ·  " + state.PeerCode) +
                 (state.NativeCode == null ? "" : "  ·  macOS  " + state.NativeCode) + Words.AuthVersion(state.Auth) +
-                (state.Route is RouteDetails route ? "  ·  " + Words.RouteLabel(route) : ""), 13, Muted))));
+                (state.Route is RouteDetails route ? "  ·  " + Words.RouteLabel(route) : "") +
+                (state.Channel is ChannelDetails channel ? "  ·  " + Words.ChannelLabel(channel) : ""), 13, Muted))));
         if (state.Fault == Fault.Restore || model.Previous == Operation.Load)
             ShowActions(Flat("设置", "manage", () => Navigate(Panel.Preferences)), Primary("重试恢复", "recover", model.Load));
         else if (model.Saved != null)

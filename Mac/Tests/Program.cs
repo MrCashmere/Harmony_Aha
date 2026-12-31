@@ -38,6 +38,7 @@ internal static class Check
     {
         RadioTests.Add();
         GroupTests.Add();
+        ChannelTests.Add();
         NetworkTests.Add();
         AddressTests.Add();
         RouteTests.Add();
@@ -51,6 +52,10 @@ internal static class Check
             Integration.AddIsolated();
         if (args.Contains("SlowApproval"))
             Integration.AddSlowApproval();
+        if (args.Contains("SlowSignal"))
+            Integration.AddSlowSignal();
+        if (args.Contains("SlowChannel"))
+            Integration.AddSlowChannel();
         if (args.Contains("NativeRadio"))
             NativeRadioTests.Add();
         var selected = All.Where(x => args.Length == 0 || args.Any(s => x.Label.Contains(s, StringComparison.OrdinalIgnoreCase))).ToList();
@@ -59,7 +64,7 @@ internal static class Check
         {
             try
             {
-                await body().WaitAsync(TimeSpan.FromSeconds(20));
+                await body().WaitAsync(TimeSpan.FromSeconds(label.StartsWith("SlowChannel /", StringComparison.Ordinal) ? 80 : 20));
                 Console.WriteLine("PASS  " + label);
             }
             catch (Exception e)

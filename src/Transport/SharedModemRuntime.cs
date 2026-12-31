@@ -19,6 +19,9 @@ public sealed class SharedModemRuntime : IAsyncDisposable, ISharedNetworkControl
     private readonly TaskCompletionSource completed=new(TaskCreationOptions.RunContinuationsAsynchronously);private readonly ConcurrentQueue<object> events=new();
     private readonly TaskCompletionSource<DataCallSetup.Response> configurationReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal MobileHandshake Handshake { get; } = new();
+    internal Action<SharingEvent>? Progress { get; init; }
+    internal bool StopOnMobileFailure { get; init; }
+    internal int? ActivationRefusal => state.ActivationRefusal;
     private bool stopping,userActive;private long nextId;private int initialized,proofObserved,userObserved,tcpUserObserved,userMessages;
     public SharedModemRuntime(string ownDeviceId,string peerDeviceId,bool requestNetwork,Func<UserApplicationInfo,ISharedNetworkControl,CancellationToken,Task> userHandler,string? localNetworkId=null,Action<ReadOnlyMemory<byte>>? observeUser=null)
     {state=new(ownDeviceId,peerDeviceId,requestNetwork,localNetworkId);this.userHandler=userHandler;this.observeUser=observeUser;}
@@ -47,8 +50,23 @@ public sealed class SharedModemRuntime : IAsyncDisposable, ISharedNetworkControl
     }
     private async Task HandleControl(IApplicationByteSession session,ReadOnlyMemory<byte> message,CancellationToken token)
     {
-        await SendEffects(session,state.HandleControl(message.Span),token);
+        int capabilities = state.CapabilityResponsesWritten;
+        bool? available = state.MobileAvailable;
+        bool initializedBefore = IsControlInitialized, activeBefore = state.CanAdmitUser;
+        var configuration = state.Configuration;
+        bool activationWritten = state.ActivationWritten;
+        await SendEffects(session, state.HandleControl(message.Span), token);
+        if (state.CapabilityResponsesWritten > capabilities) Progress?.Invoke(SharingEvent.Capability);
+        if (!initializedBefore && state.RilHandshakeConfirmed && state.RilSupportWritten)
+            Progress?.Invoke(SharingEvent.ModemReady);
+        if (state.MobileAvailable != available && state.MobileAvailable is bool enabled)
+            Progress?.Invoke(enabled ? SharingEvent.MobileAvailable : SharingEvent.MobileUnavailable);
+        if (!activationWritten && state.ActivationWritten) Progress?.Invoke(SharingEvent.ActivationSent);
+        if (!activeBefore && state.CanAdmitUser) Progress?.Invoke(SharingEvent.ActivationAccepted);
+        if (configuration == null && state.Configuration != null) Progress?.Invoke(SharingEvent.ConfigurationReceived);
         if(state.Configuration is {} cfg) configurationReady.TrySetResult(cfg);
+        if (StopOnMobileFailure && (ActivationRefusal.HasValue || state.Configuration is { ConfigurationCandidate: false }))
+            completed.TrySetResult();
         if(state.PeerRouteReply is {} reply)routeRequest?.Done.TrySetResult(reply);
         if(state.RilHandshakeConfirmed&&state.RilSupportWritten){Volatile.Write(ref initialized,1);Volatile.Write(ref proofObserved,1);}
         Record(new{kind="ModemStateObserved",origin=session.SessionName,state=state.Metadata()});
@@ -83,6 +101,9 @@ public sealed class SharedModemRuntime : IAsyncDisposable, ISharedNetworkControl
         try
         {
             Record(new{kind="ModemApplicationSessionStarted",session.SessionName,session.Mtu,transport=session.Transport.ToString()});
+            Progress?.Invoke(signal
+                ? session.Transport == ApplicationTransport.TcpDirect ? SharingEvent.SignalTcp : SharingEvent.SignalBluetooth
+                : session.Transport == ApplicationTransport.TcpDirect ? SharingEvent.UserTcp : SharingEvent.UserBluetooth);
             if(!signal)
             {
                 Interlocked.Increment(ref userObserved);if(session.Transport==ApplicationTransport.TcpDirect)Interlocked.Increment(ref tcpUserObserved);

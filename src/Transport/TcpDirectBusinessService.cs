@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
+using System.Text.Json;
 
 namespace HwCommShare.Independent;
 
@@ -14,6 +15,7 @@ public sealed class TcpDirectBusinessService : IAsyncDisposable
     private readonly CancellationTokenSource life;private readonly SemaphoreSlim slots=new(4,4);private readonly Task accept;
     private readonly ConcurrentDictionary<long,Task> active=new();private readonly ConcurrentQueue<object> events=new();
     private long nextId;private int disposed;
+    internal Action<SharingEvent>? Progress { get; init; }
     public IReadOnlyList<object> Events=>events.ToArray();public Task Completion=>accept;
     public TcpDirectBusinessService(TcpListener actualBoundListener,P2pAuthenticatedContext auth,string ownUuid,string peerUuid,int pid,int uid,
         Func<string,bool> admit,Func<DirectByteSession,CancellationToken,Task> handler,CancellationToken token,
@@ -41,13 +43,20 @@ public sealed class TcpDirectBusinessService : IAsyncDisposable
     }
     private async Task ServeAsync(long id,TcpClient client,TaskCompletionSource complete)
     {
+        bool opened = false;
         try
         {
-            client.NoDelay=true;Record(new{kind="AuthenticatedPeerBusinessTcpAccepted"});
+            client.NoDelay=true;
+            Progress?.Invoke(SharingEvent.IncomingTcp);
+            Record(new{kind="AuthenticatedPeerBusinessTcpAccepted"});
             await RunAcceptedStreamAsync(client.GetStream(),auth.Key,auth.AuthSequence,auth.LocalRole,ownUuid,peerUuid,pid,uid,admit,async(session,token)=>
-            {Record(new{kind="IncomingDirectApplicationOpened",session.SessionName,session.Mtu,session.PeerRequestedUk,session.OfferedCapabilities,negotiatedCapabilities=TcpDirectProtocol.SupportedChannelCapabilities});await handler(session,token);},life.Token,frame=>Record(new{kind="IncomingDirectOpenHeader",frame.Module,frame.Flag,authServerSideBit=frame.Sequence&1,bytes=frame.Payload.Length}),alternateBrKey,alternateBrAuthSequence);
+            {opened = true;Record(new{kind="IncomingDirectApplicationOpened",session.SessionName,session.Mtu,session.PeerRequestedUk,session.OfferedCapabilities,negotiatedCapabilities=TcpDirectProtocol.SupportedChannelCapabilities});await handler(session,token);},life.Token,frame=>Record(new{kind="IncomingDirectOpenHeader",frame.Module,frame.Flag,authServerSideBit=frame.Sequence&1,bytes=frame.Payload.Length}),alternateBrKey,alternateBrAuthSequence);
         }
-        catch(Exception e){Record(new{kind="IncomingDirectApplicationStopped",reason=e.GetType().Name,method=e.TargetSite?.Name,protocolReason=e.TargetSite?.DeclaringType==typeof(TcpDirectProtocol)?e.Message:null});}
+        catch(Exception e){
+            if (!opened && !life.IsCancellationRequested &&
+                e is InvalidDataException or NotSupportedException or JsonException or FormatException or KeyNotFoundException)
+                Progress?.Invoke(SharingEvent.UnsupportedDirect);
+            Record(new{kind="IncomingDirectApplicationStopped",reason=e.GetType().Name,method=e.TargetSite?.Name,protocolReason=e.TargetSite?.DeclaringType==typeof(TcpDirectProtocol)?e.Message:null});}
         finally{client.Dispose();slots.Release();complete.TrySetResult();active.TryRemove(id,out _);}
     }
     internal static async Task RunAcceptedStreamAsync(Stream stream,ReadOnlyMemory<byte> key,long authSequence,P2pAuthRole localRole,string ownUuid,string peerUuid,int pid,int uid,

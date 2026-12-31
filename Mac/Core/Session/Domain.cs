@@ -28,7 +28,8 @@ internal enum Fault
     Scan, NetworkMissing, NetworkMismatch, Associate, LinkLost, GroupClosed, NetworkChanged,
     WifiUnconfirmed, WifiDetached, HelperExited, AddressLost, DhcpTimeout, AdminTimeout, AddressConflict,
     AdminDenied, AddressSetup, TcpUnreachable, LinkAuthentication, DataChannel, MobileDeclined,
-    MobileTimeout, MobileConfiguration, RouteDenied, OtherRoute, RouteUnreadable, RouteBlocked, RouteMissing, RouteSetup, Dns, Https,
+    ChannelOpenTimeout, SignalTimeout, SignalProfile, UserTimeout, MobileUnavailable,
+    MobileTimeout, MobileConfiguration, RouteDenied, RouteTimeout, OtherRoute, RouteUnreadable, RouteBlocked, RouteMissing, RouteSetup, Dns, Https,
     Restore, AutomaticSuspended
 }
 
@@ -62,13 +63,14 @@ internal readonly record struct RouteDetails(RouteTarget Target, RouteState Stat
 }
 
 internal sealed class ShareException(Fault fault, int? peerCode = null, Exception? inner = null, int? nativeStatus = null,
-    RouteDetails? route = null)
+    RouteDetails? route = null, ChannelDetails? channel = null)
     : Exception(fault.ToString(), inner)
 {
     internal Fault Fault { get; } = fault;
     internal int? PeerCode { get; } = peerCode;
     internal int? NativeStatus { get; } = nativeStatus;
     internal RouteDetails? Route { get; } = route;
+    internal ChannelDetails? Channel { get; } = channel;
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<AddressSource>))]
@@ -80,7 +82,7 @@ internal readonly record struct AddressDetails(bool DhcpRequested, bool HasPropo
 
 internal readonly record struct ProgressInfo(Phase Phase, Fault Fault = Fault.None, int? PeerCode = null,
     bool CanUsePhoneDns = false, int? NativeStatus = null, AuthDetails? Auth = null, AddressDetails? Address = null,
-    RouteDetails? Route = null)
+    RouteDetails? Route = null, ChannelDetails? Channel = null)
 {
     internal string? NativeCode => NativeStatus is int status ? $"0x{status:X8}" : null;
 }

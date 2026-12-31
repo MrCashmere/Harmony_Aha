@@ -18,7 +18,9 @@ internal readonly record struct EventStamp(DateTimeOffset Utc, string Phase, str
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     AddressDetails? Address,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    RouteDetails? Route);
+    RouteDetails? Route,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    ChannelDetails? Channel);
 
 internal sealed class PanelModel(IMobileClient client)
 {
@@ -78,7 +80,7 @@ internal sealed class PanelModel(IMobileClient client)
     internal bool Live => Running == Operation.Share && State.Phase is Phase.Online or Phase.LinkOnly;
     internal string Diagnostics() => JsonSerializer.Serialize(new
     {
-        format = 5,
+        format = 6,
         client = ClientName,
         system = Environment.OSVersion.Version.ToString(),
         cpu = RuntimeInformation.ProcessArchitecture.ToString(),
@@ -105,7 +107,7 @@ internal sealed class PanelModel(IMobileClient client)
             if (journal.Count == 96)
                 journal.RemoveAt(0);
             journal.Add(new(DateTimeOffset.UtcNow, info.Phase.ToString(), info.Fault == Fault.None ? null : info.Fault.ToString(),
-                info.PeerCode, info.NativeCode, info.Auth, info.Address, info.Route));
+                info.PeerCode, info.NativeCode, info.Auth, info.Address, info.Route, info.Channel));
         }
         Changed?.Invoke();
     }
@@ -326,7 +328,8 @@ internal sealed class PanelModel(IMobileClient client)
                     _ => ByStage(LastStep)
                 };
                 end = new(Phase.Failed, reason, (e as ShareException)?.PeerCode, NativeStatus: (e as ShareException)?.NativeStatus,
-                    Auth: reason is Fault.Restore or Fault.Keychain ? null : lastAuth, Route: (e as ShareException)?.Route);
+                    Auth: reason is Fault.Restore or Fault.Keychain ? null : lastAuth,
+                    Route: (e as ShareException)?.Route, Channel: (e as ShareException)?.Channel);
             }
         }
         finally
@@ -350,8 +353,10 @@ internal sealed class PanelModel(IMobileClient client)
                 Fault.LinkLost or Fault.GroupClosed or Fault.WifiDetached or Fault.AddressLost => "wifi-direct-lost",
                 Fault.GroupTimeout => "interface-timeout",
                 Fault.NetworkMissing => "phone-join",
-                Fault.MobileTimeout => "mobile-timeout",
+                Fault.ChannelOpenTimeout or Fault.SignalTimeout or Fault.UserTimeout or
+                    Fault.MobileTimeout or Fault.RouteTimeout => "mobile-timeout",
                 Fault.AuthenticationTimeout => "AuthenticationDeadline",
+                Fault.MobileDeclined => "mobile-rejected",
                 Fault.DataChannel => "data-channel",
                 Fault.None => null,
                 _ => "trust"

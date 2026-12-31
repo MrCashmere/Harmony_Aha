@@ -211,7 +211,7 @@ internal sealed class StationManager(IStationPlatform platform, Registry registr
             feedback.Report(new(Phase.Joining));
             await platform.AssociateAsync(original, offer, token);
             var station = await JoinedAsync(original, offer, token);
-            var link = new StationLink(platform, station, offer, automatic);
+            var link = new StationLink(platform, station, offer, automatic, original.Mac);
             try
             {
                 await link.PrepareAsync(previousAddresses, earlyAddress, feedback, token);
@@ -238,12 +238,16 @@ internal sealed class StationManager(IStationPlatform platform, Registry registr
     }
 }
 
-internal sealed class StationLink(IStationPlatform platform, Station station, Offer offer, bool automatic)
+internal sealed class StationLink(IStationPlatform platform, Station station, Offer offer, bool automatic, string negotiatedMac)
 {
     internal static readonly IPAddress Sentinel = IPAddress.Parse("1.1.1.1");
     private readonly List<IAdjustment> leases = [];
     internal string Name => station.Name;
     internal string Mac => station.Mac;
+    // The phone indexes a V1 group by the GC base address it accepted
+    // before joining. The associated interface can use a per-SSID address.
+    // Validate the live interface with Mac, never with the earlier address.
+    internal string NegotiatedMac => negotiatedMac.ToLowerInvariant();
     internal Offer Offer => offer;
     private IPAddress[] suggestedDns = [];
     private bool dnsApplied;
@@ -300,6 +304,7 @@ internal sealed class StationLink(IStationPlatform platform, Station station, Of
         throw new ShareException(unavailable);
     }
     private bool Contains(IPAddress address) => platform.Assigned(Name).Contains(address);
+    internal bool OwnsControlAddress() => control != null && IsOwned() && Contains(control);
     internal Traffic Counters() => platform.Counters(Name);
     private async Task ApplyAsync(Adjustment kind, CancellationToken token, IPAddress[]? dns = null)
     {

@@ -66,6 +66,7 @@ internal sealed partial class MainWindow
         content.Children.Add(Card(Stack(9,
             Text("系统权限", 15, Ink, true),
             Text("蓝牙用于配对，定位用于识别 Wi‑Fi，本地网络用于访问手机。", 13, Muted),
+            Text("若手机无法回连，在“系统设置 → 网络 → 防火墙 → 选项”中允许 CommShare 接收入站连接。无需关闭防火墙。", 13, Muted),
             Row(4, Flat("蓝牙", "bluetooth-pref", () => OpenSettings("Bluetooth")),
                 Flat("定位服务", "location-pref", () => OpenSettings("LocationServices")),
                 Flat("本地网络", "network-pref", () => OpenSettings("LocalNetwork")),
@@ -129,18 +130,21 @@ internal sealed partial class MainWindow
                 label += $"  ·  {detail.ElapsedMs} ms";
             if (stamp.Route is RouteDetails route)
                 label += "\n" + Words.RouteLabel(route);
+            if (stamp.Channel is ChannelDetails channel)
+                label = (stamp.Fault ?? channel.Step.ToString()) + "\n" + Words.ChannelLabel(channel);
             if (stamp.Result != null)
                 label += "  " + stamp.Result;
             if (stamp.NativeCode != null)
                 label += "  ·  " + stamp.NativeCode;
             log.Children.Add(Columns("74,*,1.2*", Text(stamp.Utc.ToLocalTime().ToString("HH:mm:ss"), 12, Muted),
-                Text(stamp.Auth is AuthDetails auth ? Words.AuthTitle(auth) : Words.Step(phase), 13, Ink),
+                Text(stamp.Auth is AuthDetails auth ? Words.AuthTitle(auth) :
+                    stamp.Channel is ChannelDetails channelStep ? Words.ChannelTitle(channelStep.Step) : Words.Step(phase), 13, Ink),
                 Text(label + Words.AuthVersion(stamp.Auth), 12, stamp.Fault == null ? Muted : Danger)));
         }
         if (log.Children.Count == 0)
             log.Children.Add(Text("还没有操作记录。", 14, Muted));
         content.Children.Add(Card(new ScrollViewer { Content = log, MaxHeight = 266, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled }));
-        content.Children.Add(Text("诊断记录包含版本、配对状态、连接步骤、路由检查结果和错误编号。不会导出设备名、网卡名、地址、网络名称、配对码或密钥。", 13, Muted));
+        content.Children.Add(Text("诊断包含连接步骤、耗时、通道类型、路由检查结果和错误编号。不会导出设备名、地址、端口、网络名称、配对码或密钥。", 13, Muted));
     }
     private async Task ExportAsync()
     {

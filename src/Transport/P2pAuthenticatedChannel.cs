@@ -17,6 +17,7 @@ public sealed class P2pAuthenticatedChannel : IAsyncDisposable
     private Pending? pending;private long nextOuter,linkTransfer;private int disposed;private readonly OwnedP2pLinkLease? linkLease;
     public IReadOnlyList<object> Events=>events.ToArray();
     public Task Completion=>pump;
+    internal Action<SharingEvent>? Progress { get; init; }
     public P2pAuthenticatedChannel(P2pAuthenticatedContext context,TcpListener boundBusinessListener,int uid,CancellationToken token,OwnedP2pLinkLease? linkLease=null)
         :this(context.Stream,context.Key,context.AuthSequence,context.LocalRole,context.NextOuterSequence,BoundAddress(boundBusinessListener),context.PeerAddress,((IPEndPoint)boundBusinessListener.LocalEndpoint).Port,uid,token,linkLease){}
     private static IPAddress BoundAddress(TcpListener listener)
@@ -75,7 +76,9 @@ public sealed class P2pAuthenticatedChannel : IAsyncDisposable
                     if(inner.Module==16&&inner.Flag==0)
                     {
                         _=TcpDirectProtocol.ParseEndpointRequest(plain,peer,local);
+                        if (linkLease?.PeerDisconnected != null) linkLease.EnsureOwned();
                         await SendAsync(16,inner.Sequence,1,TcpDirectProtocol.CreateEndpointReply(local,businessPort,uid),life.Token);
+                        Progress?.Invoke(SharingEvent.WifiEndpoint);
                         events.Enqueue(new{kind="PeerEndpointRequestServed",module=16,actualBusinessPort=businessPort});
                     }
                     else if(inner.Module==16&&inner.Flag==1)
@@ -94,10 +97,12 @@ public sealed class P2pAuthenticatedChannel : IAsyncDisposable
                         int command=root.GetProperty("KEY_COMMAND_TYPE").GetInt32();events.Enqueue(new{kind="LegacyP2pCommandReceived",command});
                         if(command==13)
                         {if(root.GetProperty("KEY_IP").GetString()!=peer.ToString())throw new InvalidDataException("Repeated link handshake changed the authenticated address.");events.Enqueue(new{kind="RepeatedPairedLinkHandshakeObserved"});}
-                        else if(command is 12 or 5)
+                        else if (command is OwnedP2pLinkLease.Reuse or OwnedP2pLinkLease.Disconnect ||
+                            command == OwnedP2pLinkLease.ForceDisconnect && linkLease?.PeerDisconnected != null)
                         {
                             if(linkLease is null)throw new NotSupportedException("No owned group lease was registered for reuse.");
                             byte[]? reply=linkLease.Handle(root);if(reply is not null)await SendAsync(15,Interlocked.Increment(ref linkTransfer),0,reply,life.Token);
+                            if (command == OwnedP2pLinkLease.Reuse) Progress?.Invoke(SharingEvent.WifiReuse);
                             events.Enqueue(new{kind="OwnedGroupLeaseUpdated",command,remoteUseRetained=linkLease.RemoteUseRetained});
                         }
                         else throw new NotSupportedException("Unsupported post-auth P2P link message.");

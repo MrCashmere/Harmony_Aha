@@ -23,6 +23,10 @@ public sealed class ModemControlState : IDisposable
     private int admitUser,capabilityPrepared;private NetworkActivation.Response? activation;private DataCallSetup.Response? configuration;
     public ModemControlState(string ownDeviceId,string peerDeviceId,bool requestNetwork,string? localNetworkId=null)
     {RilEnvelope.ValidateContext(ownDeviceId,peerDeviceId,0);own=ownDeviceId;peer=peerDeviceId;this.requestNetwork=requestNetwork;this.localNetworkId=localNetworkId;}
+    internal bool ActivationWritten => activateWritten;
+    internal int? ActivationRefusal => activation is { Operation: 1, Result: not 0 } response ? response.Result : null;
+    internal bool? MobileAvailable => available == false || dataSwitch == false || dataService == false ? false :
+        available == true && dataSwitch == true && dataService == true ? true : null;
     public PeerRouteConfiguration.Reply? PeerRouteReply=>routeReply;
     public PreparedModemSend PreparePeerRoute(AssignedSharingSource source)
     {

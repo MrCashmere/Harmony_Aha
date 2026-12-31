@@ -22,9 +22,35 @@ internal static class Integration
         Case("Isolated / MobileClient preauthorized static address with no initial phone or default route", () => RunIsolated("darwin-early"));
         Case("Isolated / MobileClient early approval before BR, static alias and teardown", () => RunIsolated("early"));
         Case("Isolated / MobileClient password prompt completes after DHCP, without an alias", () => RunIsolated("late"));
+        Case("Isolated / BR retains the authenticated group and obtains its listener despite MAC rotation", () => RunIsolated("darwin-br"));
+        Case("Isolated / Wi-Fi reuse and callback endpoint survive EOF on the initial stream", () => RunIsolated("reuse-wifi"));
+        Case("Isolated / phone requests BR reuse immediately after the authenticated group handshake", () => RunIsolated("immediate"));
+        Case("Isolated / force disconnect during retained BR reuse closes the entire association", () => RunIsolated("force"));
+        Case("Isolated / force disconnect over authenticated Wi-Fi also ends the group", () => RunIsolated("force-wifi"));
+        Case("Isolated / two applications can retain then release the group across BR and Wi-Fi", () => RunIsolated("two-uses"));
+        Case("Isolated / BR signal with a TCP data channel completes activation and shutdown", () => RunIsolated("br-signal"));
+        Case("Isolated / a user callback before configuration waits without starting a route", () => RunIsolated("user-first"));
+        Case("Isolated / unusable data-call configuration stops before any user callback or routing", () => RunIsolated("bad-config"));
+        Case("Isolated / hotspot refusal on initial stream preserves the phone code and pairing", () => RunIsolated("hotspot"));
+        Case("Isolated / explicit cancellation during signal wait releases both transports", () => RunIsolated("cancel-callback"));
+        Case("Isolated / activation refusal reports the peer code, deactivates and restores the network", () => RunIsolated("decline"));
     }
     internal static void AddSlowApproval() =>
         Case("SlowApproval / a twelve-second admin decision precedes any phone timer", () => RunIsolated("early", 12000));
+    internal static void AddSlowSignal()
+    {
+        Case("SlowSignal / callback 6.5 seconds after EOF completes activation and shutdown", () => RunIsolated("slow-close"));
+        Case("SlowSignal / callback after 13 seconds with the initial session still open completes activation", () => RunIsolated("slow-open"));
+    }
+
+    internal static void AddSlowChannel()
+    {
+        // Use real production timers, so an early EOF or cancellation race
+        // cannot pass just because a unit-test clock skipped ahead.
+        foreach (string mode in new[] { "no-endpoint", "no-initial", "no-return-close", "no-return",
+            "no-modem", "no-service", "no-user", "no-config", "no-route" })
+            Case("SlowChannel / restore on " + mode, () => RunIsolated(mode));
+    }
 
     private sealed class LocalRadio(TestRadio radio) : IRadio
     {
@@ -41,13 +67,16 @@ internal static class Integration
     {
         // This case must not bind its test listeners to an external adapter.
         IsolatedInternet.RequireLocalOnly();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(10000 + approvalDelayMs));
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
         using var paired = new SyntheticPeer().Modern();
         using var p2p = new SyntheticPeer(paired).Modern();
         using var radio = new TestRadio();
+        using var proxy = mode == "br-signal" ? new BluetoothSignal(paired, radio) : null;
+        var callback = new CallbackPhone(paired, radio, mode, proxy);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(
+            10000 + approvalDelayMs + callback.DelayMs + 1000 * (callback.Silence?.Seconds ?? 0)));
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
         var adapter = new LocalRadio(radio);
-        bool early = mode is "early" or "darwin-early", late = mode == "late", darwin = mode is "darwin" or "darwin-early";
+        bool early = mode is "early" or "darwin-early", late = mode == "late", darwin = mode is "darwin" or "darwin-early" or "darwin-br";
         var wifi = darwin ? RouteTests.StaticPhone() : new TestStation { Addresses = early || late ? [] : [Client] };
         var permission = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var prompt = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -76,8 +105,15 @@ internal static class Integration
                     That(radio.Incoming.Writer.TryWrite(reply));
                 return;
             }
+            if (frame.Module == 13 && proxy != null)
+            {
+                proxy.Post(frame);
+                return;
+            }
             var auth = SoftBusFrames.DecodeAuthentication(frame.Payload);
             var request = SyntheticPeer.Read(SoftBusSessionCipher.Decrypt(paired.Key, paired.Sequence, auth.Payload));
+            if (callback.Accept(auth, request))
+                return;
             int command = request.GetProperty("KEY_COMMAND_TYPE").GetInt32();
             controls.Add(command);
             if (command == 5)
@@ -100,7 +136,7 @@ internal static class Integration
             That(radio.Incoming.Writer.TryWrite(paired.ServerFrame(WifiDirectNegotiation.ConnectionDataType, 15,
                 SoftBusSessionCipher.Encrypt(paired.Key, paired.Sequence, json), controls.Count * 2 + 1)));
         };
-        var phone = PhoneAsync(p2p, listener, Client, Sample.OwnerIp, log, stop, timeout.Token);
+        var phone = PhoneAsync(p2p, listener, Client, Sample.OwnerIp, log, stop, timeout.Token, callback);
         var client = new MobileClient(registry, adapter, new PairedProtocol(), wifi, new(net), 501);
         var app = client.ConnectAsync(false, log, stop.Token, authorizeAhead: early);
         try
@@ -129,12 +165,59 @@ internal static class Integration
                 permission.TrySetResult();
             }
             var first = await Task.WhenAny(phone, app);
-            if (first == app && !stop.IsCancellationRequested)
+            if (first == app && !stop.IsCancellationRequested && !callback.Rejected)
                 await app;
             await phone;
-            await RejectAsync<OperationCanceledException>(() => app);
+            if (callback.Rejected)
+            {
+                var error = await RejectAsync<ShareException>(() => app);
+                if (callback.Silence is { } expiry)
+                {
+                    That(error.Fault == expiry.Fault && error.Channel?.Step == expiry.Step);
+                    var detailsAtEnd = error.Channel!.Value;
+                    That(detailsAtEnd.ElapsedMs >= expiry.Seconds * 1000 - 100 && detailsAtEnd.ElapsedMs < expiry.Seconds * 1000 + 9000);
+                    if (expiry.Step == ChannelStep.Signal)
+                        That(detailsAtEnd.InitialClosed == callback.Close && detailsAtEnd.Signal == ChannelPath.None);
+                    if (expiry.Step == ChannelStep.Availability)
+                        That(detailsAtEnd.MobileReady == false);
+                    if (expiry.Step == ChannelStep.User)
+                        That(detailsAtEnd.ConfigurationReceived && detailsAtEnd.User == ChannelPath.None);
+                    if (expiry.Step == ChannelStep.Configuration)
+                        That(!detailsAtEnd.ConfigurationReceived && detailsAtEnd.User == ChannelPath.Wifi);
+                    Console.WriteLine($"Observed {error.Fault} at {detailsAtEnd.Step} after {detailsAtEnd.ElapsedMs} ms");
+                }
+                else if (callback.Force)
+                    That(error.Fault == Fault.GroupClosed);
+                else if (callback.Hotspot)
+                    That(error is { Fault: Fault.MobileDeclined, PeerCode: 2, Channel.Step: ChannelStep.Signal });
+                else if (callback.Decline)
+                    That(error.Fault == Fault.MobileDeclined && error.PeerCode == 9 && error.Channel?.Step == ChannelStep.Activation);
+                else
+                    That(error.Fault == Fault.MobileConfiguration && error.Channel is
+                        { Step: ChannelStep.Configuration, User: ChannelPath.None, ConfigurationReceived: true });
+                That(net.Sites.Count == 0 && !log.Events.Any(e => e.Phase == Phase.ConfigureRoute));
+            }
+            else
+                await RejectAsync<OperationCanceledException>(() => app);
             That(controls.SequenceEqual(new[] { 30, 8, 5 }) && radio.Disposed && radio.Pending == 0 && adapter.Opens == 1);
             That(wifi.Now == Previous && vault.Data.Count == 1 && vault.Data[Slot.Profile].SequenceEqual(original));
+            That(p2p.LinkHandshake.GetProperty("KEY_IP").GetString() == Client.ToString());
+            That(p2p.LinkHandshake.GetProperty("KEY_GC_IP").GetString() == Client.ToString());
+            That(p2p.LinkHandshake.GetProperty("KEY_MAC").GetString() == Local);
+            if (callback.CancelCallback)
+                That(net.Sites.Count == 0 && !log.Events.Any(e => e.Phase == Phase.ConfigureRoute));
+            if (callback.Rejected || callback.CancelCallback)
+                return;
+            var details = log.Events.Single(e => e.Phase == Phase.AuthorizeRoute).Channel;
+            That(details is { Step: ChannelStep.Route, User: ChannelPath.Wifi, MobileReady: true, ConfigurationReceived: true });
+            That(details?.Signal == (proxy != null ? ChannelPath.Bluetooth : ChannelPath.Wifi));
+            if (callback.Bluetooth || callback.Wifi)
+            {
+                var path = callback.Bluetooth ? ChannelPath.Bluetooth : ChannelPath.Wifi;
+                That(details?.Reuse == (callback.TwoUses ? ChannelPath.Both : path) && details?.Endpoint == path);
+            }
+            if (callback.Close || callback.DelayMs > 0)
+                That(details?.InitialAccepted == true && details?.InitialClosed == callback.Close);
             That(net.Sites.Count == 2 && net.ObservedSource!.Equals(Client));
             That(paired.ReceivedCompressed && paired.SentCompressed && p2p.ReceivedCompressed && p2p.SentCompressed);
             foreach (var link in Enum.GetValues<AuthLink>())
@@ -219,36 +302,80 @@ internal static class Integration
         return new DirectByteSession(sender.GetStream(), new(session, key, mtu, 100, 100));
     }
     private static async Task PhoneAsync(SyntheticPeer p, TcpListener auth, IPAddress host, IPAddress peer,
-        Observer log, CancellationTokenSource stop, CancellationToken token)
+        Observer log, CancellationTokenSource stop, CancellationToken token, CallbackPhone? callback = null)
     {
         using var control = await auth.AcceptTcpClientAsync(token);
         control.NoDelay = true;
         var stream = control.GetStream();
         await p.CompleteAsync(stream, token);
+        using var service = new TcpListener(peer, 0);
+        service.Start(1);
+        int remotePort = ((IPEndPoint)service.LocalEndpoint).Port;
+        var early = callback?.Early == true ? await callback.NegotiateAsync(p, stream, remotePort, token) : null;
         var incoming = await P2pTcpAuthenticationServer.ReadAsync(stream, token);
         var inner = SoftBusFrames.DecodeAuthentication(incoming.Payload);
         That(inner.Module == 16 && inner.Flag == 0);
         var endpoint = TcpDirectProtocol.ParseEndpointRequest(SoftBusSessionCipher.Decrypt(p.Key, p.Sequence, inner.Payload), host, peer);
-        using var service = new TcpListener(peer, 0);
-        service.Start(1);
-        var bytes = TcpDirectProtocol.CreateEndpointReply(peer, ((IPEndPoint)service.LocalEndpoint).Port, 100);
+        if (callback?.Silence?.Step == ChannelStep.Endpoint)
+        {
+            That(await stream.ReadAsync(new byte[1], token) == 0);
+            return;
+        }
+        That(early == null || early == endpoint);
+        var bytes = TcpDirectProtocol.CreateEndpointReply(peer, remotePort, 100);
         await P2pTcpAuthenticationServer.WriteAsync(stream, p.ServerFrame(WifiDirectNegotiation.ConnectionDataType, 16,
             SoftBusSessionCipher.Encrypt(p.Key, p.Sequence, bytes), inner.Sequence, 1), token);
         using var first = await service.AcceptTcpClientAsync(token);
-        var opening = await P2pTcpAuthenticationServer.ReadAsync(first.GetStream(), token);
+        var firstStream = first.GetStream();
+        var opening = await P2pTcpAuthenticationServer.ReadAsync(firstStream, token);
         var opened = TcpDirectProtocol.ParseIncomingOpen(opening, p.Key, p.Sequence, P2pAuthRole.Server,
             p.Client.Identity.SoftBusUuid, new HashSet<string> { SessionProbe.AutoSession });
-        using var initial = new DirectByteSession(first.GetStream(), opened);
-        await P2pTcpAuthenticationServer.WriteAsync(first.GetStream(), TcpDirectProtocol.CreateOpenReply(p.Key,
+        using var initial = new DirectByteSession(firstStream, opened);
+        if (callback?.Silence?.Step == ChannelStep.InitialReply)
+        {
+            That(await firstStream.ReadAsync(new byte[1], token) == 0);
+            return;
+        }
+        await P2pTcpAuthenticationServer.WriteAsync(firstStream, TcpDirectProtocol.CreateOpenReply(p.Key,
             p.Sequence, P2pAuthRole.Server, opening.Sequence, p.Own.SoftBusUuid, 100, 100, opened.Mtu), token);
+        if (callback != null)
+        {
+            var confirmed = await callback.PrepareAsync(p, stream, endpoint, remotePort, first, initial, token);
+            That(confirmed == endpoint);
+            endpoint = confirmed;
+        }
+        if (callback?.CancelCallback == true)
+        {
+            while (true)
+            {
+                lock (log.Events)
+                    if (log.Events.Any(x => x.Channel is { Step: ChannelStep.Signal, InitialAccepted: true }))
+                        break;
+                await Task.Delay(10, token);
+            }
+            stop.Cancel();
+        }
+        if (callback?.Silence?.Step == ChannelStep.Signal || callback is { Hotspot: true } or { CancelCallback: true } or { Force: true })
+        {
+            That(await firstStream.ReadAsync(new byte[1], token) == 0);
+            return;
+        }
         using var sender = new TcpClient(AddressFamily.InterNetwork);
-        using var signal = await Open(sender, peer, endpoint, p, SessionProbe.SignalSession, token);
+        using var direct = callback?.Proxy == null ? await Open(sender, peer, endpoint, p, SessionProbe.SignalSession, token) : null;
+        if (callback?.Proxy is { } proxy)
+            await proxy.OpenAsync(token);
+        IApplicationByteSession signal = direct ?? (IApplicationByteSession)callback!.Proxy!;
         // Synthetic capability packet with modem zero, followed by RIL v201.
         byte[] cap = Convert.FromHexString("0000000000000000000000000100000040000000" +
             "003E013C000000000E0000000000000000000000010000000100000000000000" +
             "0100000000000000000000000000000000000000030000000100000003000000");
         await signal.SendAsync(cap, token);
         That((await signal.ReceiveAsync(token)).SequenceEqual(CapabilityNegotiation.CreateResponse(cap)));
+        if (callback?.Silence?.Step == ChannelStep.Modem)
+        {
+            That(await stream.ReadAsync(new byte[1], token) == 0);
+            return;
+        }
         byte[] Ril(short code, byte[] payload) => RilEnvelope.CreateInitialization(code, payload, p.Own.DeviceId, p.Client.Identity.DeviceId, 0);
         await signal.SendAsync(Ril(14023, [0]), token);
         That(RilEnvelope.ReadMessageId(await signal.ReceiveAsync(token)) == 14023);
@@ -265,19 +392,71 @@ internal static class Integration
         Write(status, 316, 1);
         Write(status, 292, 1);
         Write(status, 296, 1);
+        if (callback?.Silence?.Step == ChannelStep.Availability)
+        {
+            Write(status, 296, 0);
+            await signal.SendAsync(status, token);
+            That(await stream.ReadAsync(new byte[1], token) == 0);
+            return;
+        }
         await signal.SendAsync(status, token);
         That((await signal.ReceiveAsync(token)).SequenceEqual(NetworkActivation.CreateRequest(true)));
         byte[] activation = Message(14026, 300);
         Write(activation, 288, 12);
         Write(activation, 292, 1);
+        if (callback?.Decline == true)
+        {
+            Write(activation, 296, 9);
+            await signal.SendAsync(activation, token);
+            That((await signal.ReceiveAsync(token)).SequenceEqual(NetworkActivation.CreateRequest(false)));
+            return;
+        }
         await signal.SendAsync(activation, token);
         var setup = await signal.ReceiveAsync(token);
         That(BinaryPrimitives.ReadUInt16LittleEndian(setup.AsSpan(22)) == 5501);
-        await signal.SendAsync(DataCall(setup, p), token);
+        var call = DataCall(setup, p);
+        if (callback?.InvalidConfig == true)
+        {
+            Write(call, 316, 0);
+            await signal.SendAsync(call, token);
+            That((await signal.ReceiveAsync(token)).SequenceEqual(NetworkActivation.CreateRequest(false)));
+            return;
+        }
+        if (callback?.UserFirst != true)
+            await signal.SendAsync(call, token);
+        if (callback?.Silence?.Step == ChannelStep.User)
+        {
+            That((await signal.ReceiveAsync(token)).SequenceEqual(NetworkActivation.CreateRequest(false)));
+            return;
+        }
         using var secondary = new TcpClient(AddressFamily.InterNetwork);
         using var user = await Open(secondary, peer, endpoint, p, SessionProbe.UserSession, token);
+        if (callback?.UserFirst == true)
+        {
+            while (true)
+            {
+                lock (log.Events)
+                    if (log.Events.Any(x => x.Phase == Phase.RequestMobile))
+                    {
+                        That(!log.Events.Any(x => x.Phase == Phase.AuthorizeRoute));
+                        break;
+                    }
+                await Task.Delay(10, token);
+            }
+            if (callback.Silence?.Step == ChannelStep.Configuration)
+            {
+                That((await signal.ReceiveAsync(token)).SequenceEqual(NetworkActivation.CreateRequest(false)));
+                return;
+            }
+            await signal.SendAsync(call, token);
+        }
         var route = await signal.ReceiveAsync(token);
         That(route.SequenceEqual(PeerRouteConfiguration.CreateRequest(Client)));
+        if (callback?.Silence?.Step == ChannelStep.Route)
+        {
+            That((await signal.ReceiveAsync(token)).SequenceEqual(NetworkActivation.CreateRequest(false)));
+            return;
+        }
         var response = Message(0, 94);
         response[20] = 1;
         var localLedger = BrNodeInfoCodec.CreateOwnNodeInfo(p.Client.Identity.DeviceId).NetworkId;

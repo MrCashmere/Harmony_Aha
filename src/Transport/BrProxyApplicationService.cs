@@ -10,6 +10,7 @@ namespace HwCommShare.Independent;
 /// <summary>Application sessions over routed BR frames. The physical BR reader remains with the runtime.</summary>
 public sealed class BrProxyApplicationService : IAsyncDisposable
 {
+    internal Action<SharingEvent>? Progress { get; init; }
     private sealed class Session : IApplicationByteSession,IDisposable
     {
         internal readonly short Local;internal readonly AuthenticatedProxyProtocol.IncomingHandshake Incoming;
@@ -122,11 +123,11 @@ public sealed class BrProxyApplicationService : IAsyncDisposable
                     AuthenticatedProxyProtocol.IncomingHandshake incoming;
                     try{incoming=AuthenticatedProxyProtocol.ParseIncomingHandshake(packet,root,peerUuid,name);}
                     catch(Exception ex)when(ex is InvalidDataException or NotSupportedException or KeyNotFoundException or ArgumentException)
-                    {Record(new{kind="InvalidBrProxyHandshakeIgnored",reason=ex.GetType().Name});continue;}
+                    {Progress?.Invoke(SharingEvent.UnsupportedProxy);Record(new{kind="InvalidBrProxyHandshakeIgnored",reason=ex.GetType().Name});continue;}
                     bool owns=false;
                     try
                     {
-                        if(incoming.SourceSession!=name||incoming.BusinessType!=2){Record(new{kind="UnsupportedBrProxyProfileIgnored",businessType=incoming.BusinessType});continue;}
+                        if(incoming.SourceSession!=name||incoming.BusinessType!=2){Progress?.Invoke(SharingEvent.UnsupportedProxy);Record(new{kind="UnsupportedBrProxyProfileIgnored",businessType=incoming.BusinessType});continue;}
                         var duplicate=sessions.Values.FirstOrDefault(x=>x.Incoming.PeerChannelId==incoming.PeerChannelId);
                         if(duplicate is not null)
                         {

@@ -160,7 +160,10 @@ public static class P2pTcpAuthenticationClient
                     {
                         KEY_COMMAND_TYPE = 13,
                         KEY_MAC = actualLocalMac.ToLowerInvariant(),
-                        KEY_IP = actualAssignedLocal.ToString()
+                        KEY_IP = actualAssignedLocal.ToString(),
+                        // V1 ProcessAuthHandShakeRequest reads the GC-specific
+                        // field when refreshing a previously proposed address.
+                        KEY_GC_IP = actualAssignedLocal.ToString()
                     });
                     try
                     {

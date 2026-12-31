@@ -14,7 +14,9 @@ internal sealed class MobileHandshake
 
     internal void Observe(ReadOnlySpan<byte> frame)
     {
-        if (frame.Length != 38 || BinaryPrimitives.ReadUInt32LittleEndian(frame[12..]) != 0 ||
+        // Do not replace a terminal phone refusal with a buffered status
+        // while the owner is stopping its read loop.
+        if (Result is > 0 || frame.Length != 38 || BinaryPrimitives.ReadUInt32LittleEndian(frame[12..]) != 0 ||
             BinaryPrimitives.ReadUInt32LittleEndian(frame[16..]) != 18 ||
             BinaryPrimitives.ReadUInt16LittleEndian(frame[20..]) != 2) return;
 

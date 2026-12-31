@@ -85,8 +85,71 @@ internal static class Words
         };
         return $"{Target(details.Target)}  ·  {reason}";
     }
+    internal static string ChannelTitle(ChannelStep step) => step switch
+    {
+        ChannelStep.Endpoint => "正在交换共享端口",
+        ChannelStep.Connect => "正在连接手机共享服务",
+        ChannelStep.InitialReply => "正在确认初始通道",
+        ChannelStep.Signal => "正在等待手机回连",
+        ChannelStep.Capability => "正在确认手机共享能力",
+        ChannelStep.Modem => "正在初始化移动网络",
+        ChannelStep.Availability => "正在确认移动数据状态",
+        ChannelStep.Activation => "正在等待手机开通共享",
+        ChannelStep.User => "正在等待数据通道",
+        ChannelStep.Configuration => "正在接收移动网络配置",
+        _ => "正在等待手机确认路由"
+    };
+
+    internal static string ChannelHint(ChannelDetails details) => details.Step switch
+    {
+        ChannelStep.Signal when details.Incoming == IncomingOpen.Tcp =>
+            "已收到手机连接，正在核对通道信息。请保持手机解锁。",
+        ChannelStep.Signal => "若 Mac 弹出防火墙提示，请允许 CommShare 接收入站连接。保持手机解锁。",
+        ChannelStep.User => "手机已同意开通共享。请保持 Wi‑Fi 和蓝牙连接。",
+        ChannelStep.Availability when details.MobileReady == false =>
+            "手机报告移动数据暂不可用。请检查手机的数据开关、信号和通信共享。",
+        _ => "请保持手机解锁、通信共享开启，暂时不要切换 Wi‑Fi。"
+    };
+
+    internal static string ChannelLabel(ChannelDetails details)
+    {
+        var path = details.Signal switch
+        {
+            ChannelPath.Bluetooth => "蓝牙信令",
+            ChannelPath.Wifi => "Wi‑Fi 信令",
+            _ when details.Incoming == IncomingOpen.Tcp => "已收到连接",
+            _ when details.Reuse is ChannelPath.Bluetooth or ChannelPath.Both => "蓝牙复用",
+            _ when details.InitialClosed => "初始通道已关闭",
+            _ => ""
+        };
+        return $"{details.ElapsedMs / 1000.0:0.0} 秒" + (path.Length == 0 ? "" : "  ·  " + path);
+    }
+
     internal static string Failure(ProgressInfo state)
     {
+        if (state.Channel is ChannelDetails channel)
+        {
+            // These codes belong to the initial mobile handshake. Activation
+            // and TCP-direct errors have their own numeric namespaces.
+            if (state.Fault == Fault.MobileDeclined && channel.Step == ChannelStep.Signal)
+                return state.PeerCode switch
+                {
+                    1 => "手机未授权共享移动数据。请在手机上确认通信共享授权。",
+                    2 => "手机要求先关闭个人热点。关闭后保持移动数据和通信共享开启，再重新连接。",
+                    3 => "其他设备正在使用手机热点。请先断开这些设备，再重新连接。",
+                    _ => Error(state.Fault, state.PeerCode)
+                };
+            if (state.Fault == Fault.DataChannel && channel.Signal != ChannelPath.None)
+                return "手机已回连，共享协商期间通道中断。请保持手机解锁，若仍失败请导出诊断。";
+            if (state.Fault == Fault.SignalTimeout && channel.Incoming == IncomingOpen.Tcp)
+                return "Mac 已收到手机的连接，但未完成信令通道确认。请保留配对并导出诊断。";
+            if (state.Fault == Fault.MobileTimeout && channel.Step == ChannelStep.Activation)
+                return "手机尚未确认开通共享。请查看手机上的授权提示，若仍失败请导出诊断。";
+            if (state.Fault == Fault.MobileTimeout && channel.Step == ChannelStep.Configuration)
+                return "数据通道已打开，仍未收到网络配置。请确认手机能使用移动数据上网后重试。";
+            if (state.Fault == Fault.MobileTimeout && channel.Step is ChannelStep.Modem or ChannelStep.Capability)
+                return "手机已回连，移动网络初始化未完成。请确认通信共享保持开启，若仍失败请导出诊断。";
+        }
         if (state.Route is not RouteDetails route)
             return Error(state.Fault, state.PeerCode);
         string target = Target(route.Target);
@@ -164,7 +227,13 @@ internal static class Words
         Fault.LinkAuthentication => "无线链路的二次认证未完成。请保持蓝牙开启，确认手机仍允许本机连接。",
         Fault.DataChannel => "无法建立共享业务通道。请检查 Mac 防火墙的入站许可和手机的通信共享开关。",
         Fault.MobileDeclined => "手机未允许共享移动数据。请确认手机能通过移动数据上网，再检查通信共享授权。",
-        Fault.MobileTimeout => "手机没有及时完成移动数据协商。请解锁手机，确认通信共享和移动数据已开启。",
+        Fault.ChannelOpenTimeout => "手机未及时完成共享通道握手。请保持手机解锁，确认通信共享开启后重试。",
+        Fault.SignalTimeout => "未收到手机回连。请检查本地网络权限，允许 CommShare 接收入站连接。",
+        Fault.SignalProfile => "手机已回连，但请求的信令通道未通过检查。请保留配对并导出诊断。",
+        Fault.UserTimeout => "手机已同意共享，数据通道尚未建立。请检查 CommShare 入站权限。",
+        Fault.MobileUnavailable => "手机报告移动数据暂不可用。请核对手机的数据开关、信号和通信共享。",
+        Fault.MobileTimeout => "手机没有及时完成移动数据协商。请确认通信共享和移动数据已开启。",
+        Fault.RouteTimeout => "手机未及时确认本机的上网地址。请保持通信共享开启后重试。",
         Fault.MobileConfiguration => "手机未返回可用的 IPv4 蜂窝配置。请检查移动数据与 SIM 卡状态。",
         Fault.RouteDenied => "手机没有为 Mac 的实际地址开通上网权限。请重新连接并留意手机上的授权提示。",
         Fault.OtherRoute => "当前出口与手机网络不符。请检查网络连接后重试。",

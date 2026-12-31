@@ -27,6 +27,8 @@ internal sealed class OfflineClient : IMobileClient
     internal TaskCompletionSource? ApprovalGate;
     internal int EarlyRequests;
     internal RouteDetails? RouteProblem;
+    internal (Fault Fault, ChannelDetails Channel)? ChannelProblem;
+    internal TaskCompletionSource? CallbackGate;
     private TaskCompletionSource? check;
     public Task RecoverAsync(CancellationToken token) => Task.CompletedTask;
     public SavedPhone? Saved() => Profile;
@@ -131,6 +133,16 @@ internal sealed class OfflineClient : IMobileClient
             {
                 await Task.Delay(70, token);
                 throw missing.Failure(Fault.RouteMissing);
+            }
+            if (ChannelProblem is { } failure)
+            {
+                ui.Report(new(Phase.LinkAuthentication));
+                ui.Report(new(Phase.OpenChannel, Channel: new(ChannelStep.Endpoint)));
+                ui.Report(new(Phase.OpenChannel, Channel: failure.Channel with { ElapsedMs = 500 }));
+                if (CallbackGate != null)
+                    await CallbackGate.Task.WaitAsync(token);
+                await Task.Delay(70, token);
+                throw new ShareException(failure.Fault, failure.Fault == Fault.MobileDeclined ? 9 : null, channel: failure.Channel);
             }
             ui.Report(new(Phase.RequestMobile));
             if (Drop)
@@ -277,7 +289,7 @@ internal static class Program
         using (var report = System.Text.Json.JsonDocument.Parse(model.Diagnostics()))
         {
             var root = report.RootElement;
-            Expect(root.GetProperty("format").GetInt32() == 5 && root.GetProperty("selectedSystemPaired").GetBoolean() &&
+            Expect(root.GetProperty("format").GetInt32() == 6 && root.GetProperty("selectedSystemPaired").GetBoolean() &&
                 !root.GetProperty("paired").GetBoolean());
             Expect(root.GetProperty("events").EnumerateArray().Last().GetProperty("NativeCode").GetString() == "0xE00002BC");
         }
@@ -513,6 +525,61 @@ internal static class Program
         }
         await Click("journal");
         await Capture("31-route-journal");
+        ExpectInWindow("export");
+        await Click("home");
+        client.RouteProblem = null;
+        client.CallbackGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        for (int code = 1; code <= 3; code++)
+        {
+            var refusal = new ProgressInfo(Phase.Failed, Fault.MobileDeclined, code, Channel: new(ChannelStep.Signal));
+            Expect(Words.Failure(refusal).Contains(code == 1 ? "授权" : code == 2 ? "个人热点" : "其他设备"));
+            Expect(!Words.Failure(refusal with { Channel = new(ChannelStep.Activation) }).Contains("热点"));
+        }
+        var waiting = new ChannelDetails(ChannelStep.Signal, 25500, ChannelPath.Bluetooth, ChannelPath.Bluetooth,
+            InitialAccepted: true, InitialClosed: true);
+        foreach (var (fault, details, screen) in new[]
+        {
+            (Fault.SignalTimeout, waiting, "33-signal-timeout"),
+            (Fault.SignalProfile, waiting with { Incoming = IncomingOpen.UnsupportedTcp }, "34-signal-profile"),
+            (Fault.MobileDeclined, new ChannelDetails(ChannelStep.Activation, 1320, Signal: ChannelPath.Bluetooth,
+                MobileReady: true), "35-mobile-denied"),
+            (Fault.UserTimeout, new ChannelDetails(ChannelStep.User, 60000, ChannelPath.Wifi, ChannelPath.Bluetooth,
+                IncomingOpen.Tcp, Signal: ChannelPath.Wifi, MobileReady: true, ConfigurationReceived: true), "36-user-timeout")
+        })
+        {
+            client.ChannelProblem = (fault, details);
+            await Click("retry");
+            await Click("confirm-early");
+            if (client.CallbackGate != null)
+            {
+                await Until(() => model.State.Channel?.Step == ChannelStep.Signal);
+                await Capture("32-wait-signal");
+                ExpectInWindow("cancel");
+                client.CallbackGate.SetResult();
+                client.CallbackGate = null;
+            }
+            await model.Current;
+            Expect(model.LastStep == Phase.OpenChannel && model.State.Channel == details && model.State.Fault == fault);
+            Expect(model.Saved != null && !Words.Failure(model.State).Contains("VPN"));
+            await Capture(screen);
+            ExpectInWindow("retry");
+            var report = model.Diagnostics();
+            using var json = System.Text.Json.JsonDocument.Parse(report);
+            var root = json.RootElement;
+            var last = root.GetProperty("events").EnumerateArray().Last();
+            var channel = last.GetProperty("Channel");
+            Expect(root.GetProperty("format").GetInt32() == 6 && root.GetProperty("lastStep").GetString() == "OpenChannel");
+            Expect(last.GetProperty("Fault").GetString() == fault.ToString());
+            Expect(channel.EnumerateObject().Count() == 11 && channel.GetProperty("Step").GetString() == details.Step.ToString() &&
+                channel.GetProperty("ElapsedMs").GetInt64() == details.ElapsedMs &&
+                channel.GetProperty("Endpoint").GetString() == details.Endpoint.ToString() &&
+                channel.GetProperty("Signal").GetString() == details.Signal.ToString() &&
+                channel.GetProperty("InitialClosed").GetBoolean() == details.InitialClosed);
+            Expect(!report.Contains("Mate 90") && !report.Contains("02:22:88") && !report.Contains("KEY_") &&
+                !report.Contains("192.168.") && !report.Contains("P2P_PORT"));
+        }
+        await Click("journal");
+        await Capture("37-channel-journal");
         ExpectInWindow("export");
         window.Close();
     }

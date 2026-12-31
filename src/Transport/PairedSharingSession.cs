@@ -5,6 +5,17 @@ using System.Security.Cryptography;
 
 namespace HwCommShare.Independent;
 
+// Closed set of progress signals. No peer payloads or endpoint identifiers
+// cross this interface. Only the current owner of the session can subscribe.
+internal enum SharingEvent
+{
+    EndpointAgreed, InitialConnected, InitialVerified, InitialAccepted, InitialClosed,
+    WifiReuse, BluetoothReuse, WifiEndpoint, BluetoothEndpoint,
+    IncomingTcp, UnsupportedDirect, UnsupportedProxy, SignalTcp, SignalBluetooth,
+    Capability, ModemReady, MobileUnavailable, MobileAvailable, ActivationSent,
+    ActivationAccepted, ConfigurationReceived, UserTcp, UserBluetooth
+}
+
 /// <summary>Owns one paired sharing lifetime; policy is shared across real BR and TCP application sessions.</summary>
 public sealed record PairedSharingResult(bool InitialTcpDirectVerified,bool ControlInitializationObserved,int UserSessionsObserved,int TcpUserSessionsObserved,object? Control,
     IReadOnlyList<object> Events,IReadOnlyList<object> ProxyEvents,IReadOnlyList<object> P2pEvents,IReadOnlyList<object> BusinessEvents,IReadOnlyList<object> ModemEvents)
@@ -20,6 +31,11 @@ public sealed class PairedSharingSession
     private readonly bool requestNetwork;private readonly string? ownLinkMac;private readonly Func<bool>? linkAlive;private readonly Func<UserApplicationInfo,ISharedNetworkControl,CancellationToken,Task> handleUser;
     private readonly Action<ReadOnlyMemory<byte>>? observeUser;
     private readonly ConcurrentQueue<object> events=new();private int started;
+    internal Action<SharingEvent>? Progress { get; init; }
+    internal Func<OwnedP2pLinkLease, IDisposable>? RegisterLink { get; init; }
+    internal TimeSpan? SignalLimit { get; init; }
+    internal TimeSpan? SignalAfterClose { get; init; }
+    internal bool StopOnMobileFailure { get; init; }
     public PairedSharingSession(AuthenticatedSessionContext br,BrSessionInbox inbox,TcpListener actualBusinessListener,int uid,bool requestNetwork,
         Func<UserApplicationInfo,ISharedNetworkControl,CancellationToken,Task> handleUser,string? actualLocalLinkMac=null,Func<bool>? ownedLinkAlive=null,Action<ReadOnlyMemory<byte>>? observeUser=null)
     {this.br=br;this.inbox=inbox;businessListener=actualBusinessListener;this.uid=uid;this.requestNetwork=requestNetwork;this.handleUser=handleUser;ownLinkMac=actualLocalLinkMac;linkAlive=ownedLinkAlive;this.observeUser=observeUser;}
@@ -28,11 +44,17 @@ public sealed class PairedSharingSession
         if(Interlocked.Exchange(ref started,1)!=0)throw new InvalidOperationException("A paired sharing lifetime may run only once.");
         using var life=CancellationTokenSource.CreateLinkedTokenSource(token);
         SharedModemRuntime? modem=null;BrProxyApplicationService? proxy=null;P2pAuthenticatedChannel? control=null;TcpDirectBusinessService? incoming=null;TcpClient? initial=null;
-        OwnedP2pLinkLease? lease=null;
+        OwnedP2pLinkLease? lease=null;IDisposable? registration=null;
         byte[] appKey=RandomNumberGenerator.GetBytes(32);Task? autoReader=null;bool opened=false;object? finalControl=null;
         var transportFailure=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         string? failureStage = null;
         int? phoneResult = null;
+        int peerDisconnected = 0;
+        void Disconnect()
+        {
+            Interlocked.Exchange(ref peerDisconnected, 1);
+            life.Cancel();
+        }
         Task<string?>? negotiation = null;
         try
         {
@@ -40,19 +62,25 @@ public sealed class PairedSharingSession
             if(p2p.PeerAddress.Equals(local.Address))throw new InvalidDataException("Invalid owned P2P address pair.");
             ReadOnlyMemory<byte> ownNode=br.OwnNodeInfo;if(ownNode.Span[^1]==0)ownNode=ownNode[..^1];using var node=System.Text.Json.JsonDocument.Parse(ownNode);
             string localNetworkId=node.RootElement.GetProperty("NETWORK_ID").GetString()??throw new InvalidDataException("Missing own LNN network ID.");
-            modem=new(br.Own.DeviceId,br.PeerDeviceId,requestNetwork,handleUser,localNetworkId,observeUser);
-            if(ownLinkMac is not null&&linkAlive is not null)lease=new(p2p,ownLinkMac,linkAlive);
-            control=new(p2p,businessListener,uid,life.Token,lease);
-            incoming=new(businessListener,p2p,br.Own.SoftBusUuid,br.PeerUuid,Environment.ProcessId,uid,modem.CanAdmit,(session,ct)=>modem.HandleSessionAsync(session,ct),life.Token,alternateBrKey:br.Key,alternateBrAuthSequence:br.AuthSequence);
-            proxy=new(inbox,br,Environment.ProcessId,uid,modem.CanAdmit,modem.HandleSessionAsync,life.Token,alternateKey:p2p.Key,alternateAuthSequence:p2p.AuthSequence);
+            modem=new(br.Own.DeviceId,br.PeerDeviceId,requestNetwork,handleUser,localNetworkId,observeUser)
+                { Progress = Progress, StopOnMobileFailure = StopOnMobileFailure };
+            if (ownLinkMac != null && linkAlive != null)
+                lease = new(p2p, ownLinkMac, linkAlive) { PeerDisconnected = RegisterLink == null ? null : Disconnect };
+            control=new(p2p,businessListener,uid,life.Token,lease) { Progress = Progress };
+            incoming=new(businessListener,p2p,br.Own.SoftBusUuid,br.PeerUuid,Environment.ProcessId,uid,modem.CanAdmit,(session,ct)=>modem.HandleSessionAsync(session,ct),life.Token,alternateBrKey:br.Key,alternateBrAuthSequence:br.AuthSequence) { Progress = Progress };
+            proxy=new(inbox,br,Environment.ProcessId,uid,modem.CanAdmit,modem.HandleSessionAsync,life.Token,alternateKey:p2p.Key,alternateAuthSequence:p2p.AuthSequence) { Progress = Progress };
+            if (lease != null) registration = RegisterLink?.Invoke(lease);
             var endpoint=await control.RequestEndpointAsync(life.Token);
+            Progress?.Invoke(SharingEvent.EndpointAgreed);
             initial=new TcpClient(AddressFamily.InterNetwork);initial.Client.Bind(new IPEndPoint(local.Address,0));await initial.ConnectAsync(endpoint.Address,endpoint.Port,life.Token);initial.NoDelay=true;
+            Progress?.Invoke(SharingEvent.InitialConnected);
             long sequence=P2pAuthSequence.New(p2p.LocalRole);
             byte[] json=TcpDirectProtocol.CreateOpenRequest(br.Own.SoftBusUuid,SessionProbe.AutoSession,SessionProbe.AutoSession,appKey,Environment.ProcessId,uid);
             try{await P2pTcpAuthenticationServer.WriteAsync(initial.GetStream(),TcpDirectProtocol.CreateOpenFrame(p2p.Key.Span,p2p.AuthSequence,p2p.LocalRole,sequence,json),life.Token);}
             finally{CryptographicOperations.ZeroMemory(json);}
             var response=await P2pTcpAuthenticationServer.ReadAsync(initial.GetStream(),life.Token);
             int mtu=TcpDirectProtocol.ValidateOpenReply(response,p2p.Key.Span,p2p.AuthSequence,p2p.LocalRole,sequence,br.PeerUuid);opened=true;inbox.ConfirmInitialTcpDirect();
+            Progress?.Invoke(SharingEvent.InitialVerified);
             events.Enqueue(new{kind="InitialDirectApplicationVerified",mtu});
             async Task ObserveAuto()
             {
@@ -65,6 +93,7 @@ public sealed class PairedSharingSession
                         try
                         {
                             modem.Handshake.Observe(bytes);
+                            if (modem.Handshake.Result == 0) Progress?.Invoke(SharingEvent.InitialAccepted);
                             events.Enqueue(new { kind = "InitialApplicationBytes", bytes = bytes.Length });
                         }
                         finally { CryptographicOperations.ZeroMemory(bytes); }
@@ -74,6 +103,7 @@ public sealed class PairedSharingSession
                 {
                     events.Enqueue(new { kind = "InitialApplicationEofObserved" });
                     modem.Handshake.InitialClosed();
+                    Progress?.Invoke(SharingEvent.InitialClosed);
                 }
                 catch(OperationCanceledException)when(life.IsCancellationRequested){}
                 catch(Exception e){transportFailure.TrySetException(e);}
@@ -82,7 +112,7 @@ public sealed class PairedSharingSession
             var cancellation=Task.Delay(Timeout.InfiniteTimeSpan,life.Token);
             var finished = Task.WhenAny(proxy.Completion, control.Completion, incoming.Completion,
                 modem.Completion, transportFailure.Task, cancellation);
-            negotiation = modem.Handshake.WaitAsync(life.Token);
+            negotiation = modem.Handshake.WaitAsync(life.Token, SignalLimit, SignalAfterClose);
             if (await Task.WhenAny(negotiation, finished) == negotiation)
             {
                 failureStage = await negotiation;
@@ -94,6 +124,10 @@ public sealed class PairedSharingSession
             }
         }
         catch(OperationCanceledException)when(token.IsCancellationRequested){}
+        catch (OperationCanceledException) when (Progress != null && !opened)
+        {
+            failureStage = "channel-timeout";
+        }
         catch (TcpDirectProtocol.PeerRejectedException e) when (!opened)
         {
             failureStage = "direct-rejected";
@@ -102,6 +136,7 @@ public sealed class PairedSharingSession
         catch(Exception e){events.Enqueue(new{kind="SharingLifetimeStopped",reason=e.GetType().Name,errorMethod=e.TargetSite?.Name});}
         finally
         {
+            registration?.Dispose();
             if(modem is not null){await modem.DisposeAsync();finalControl=modem.ControlMetadata;}
             life.Cancel();inbox.EndInitialTcpDirect();
             if(autoReader is not null)await autoReader;
@@ -110,11 +145,26 @@ public sealed class PairedSharingSession
                 try { failureStage ??= await negotiation; }
                 catch (OperationCanceledException) when (life.IsCancellationRequested) { }
                 phoneResult = modem!.Handshake.Result;
+                if (StopOnMobileFailure && modem.ActivationRefusal is int refused)
+                {
+                    failureStage = "mobile-rejected";
+                    phoneResult = refused;
+                }
+                else if (StopOnMobileFailure && modem.Configuration is { ConfigurationCandidate: false })
+                {
+                    failureStage = "mobile-configuration";
+                    phoneResult = null;
+                }
             }
             if(control is not null)await control.DisposeAsync();
             if(incoming is not null)await incoming.DisposeAsync();
             if(proxy is not null)await proxy.DisposeAsync();
             initial?.Dispose();lease?.Dispose();CryptographicOperations.ZeroMemory(appKey);
+        }
+        if (Volatile.Read(ref peerDisconnected) != 0 && failureStage is not ("direct-rejected" or "mobile-rejected"))
+        {
+            failureStage = "group-closed";
+            phoneResult = null;
         }
         return new(opened,modem?.ControlInitializationObserved==true,modem?.UserSessionsObserved??0,modem?.TcpUserSessionsObserved??0,finalControl,
             events.ToArray(),proxy?.Events??[],control?.Events??[],incoming?.Events??[],modem?.Events??[])

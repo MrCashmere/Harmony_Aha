@@ -2,36 +2,83 @@ using System.Text.Json;
 
 namespace HwCommShare.Independent;
 
-/// <summary>Retains the existing owned local link lifetime for its authenticated peer; it never creates a group or fakes a link.</summary>
+/// <summary>Retains the existing owned local link for its authenticated peer. It never creates a group.</summary>
 public sealed class OwnedP2pLinkLease : IDisposable
 {
-    private readonly P2pAuthenticatedContext peer;private readonly string ownMac,peerMac;private readonly Func<bool> ownedLinkAlive;
-    private int disposed,remoteUse;
-    public OwnedP2pLinkLease(P2pAuthenticatedContext peer,string actualLocalMac,Func<bool> ownedLinkAlive)
+    internal const int Disconnect = 5, Reuse = 12, ForceDisconnect = 32;
+    private readonly P2pAuthenticatedContext peer;
+    private readonly string ownMac, peerMac;
+    private readonly Func<bool> ownedLinkAlive;
+    private readonly object gate = new();
+    private int remoteUses;
+    private bool disposed;
+
+    // A client routing both BR and Wi-Fi controls owns a single V1 group.
+    // Other callers retain their existing idempotent, single-transport policy.
+    internal Action? PeerDisconnected { get; init; }
+    public OwnedP2pLinkLease(P2pAuthenticatedContext peer, string actualLocalMac, Func<bool> ownedLinkAlive)
     {
-        if(!Mac(actualLocalMac)||!Mac(peer.PeerP2pMac??""))throw new InvalidDataException("Owned link and authenticated peer MACs are required.");
-        this.peer=peer;ownMac=actualLocalMac.ToLowerInvariant();peerMac=peer.PeerP2pMac!.ToLowerInvariant();this.ownedLinkAlive=ownedLinkAlive;EnsureOwned();
+        if (!Mac(actualLocalMac) || !Mac(peer.PeerP2pMac ?? ""))
+            throw new InvalidDataException("Owned link and authenticated peer MACs are required.");
+        this.peer = peer;
+        ownMac = actualLocalMac.ToLowerInvariant();
+        peerMac = peer.PeerP2pMac!.ToLowerInvariant();
+        this.ownedLinkAlive = ownedLinkAlive;
+        EnsureOwned();
     }
-    public bool RemoteUseRetained=>Volatile.Read(ref disposed)==0&&Volatile.Read(ref remoteUse)==1&&ownedLinkAlive();
-    private static bool Mac(string value)=>value.Length==17&&value.Split(':').All(x=>x.Length==2&&x.All(char.IsAsciiHexDigit))&&value!="00:00:00:00:00:00"&&value!="FF:FF:FF:FF:FF:FF";
-    private void EnsureOwned()
+    public bool RemoteUseRetained
     {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed)!=0,this);
-        _=peer.Key;if(!ownedLinkAlive())throw new InvalidOperationException("The owned link is no longer live.");
+        get { lock (gate) return !disposed && remoteUses > 0 && ownedLinkAlive(); }
+    }
+    private static bool Mac(string value) => value.Length == 17 &&
+        value.Split(':').All(x => x.Length == 2 && x.All(char.IsAsciiHexDigit)) &&
+        value != "00:00:00:00:00:00" && !value.Equals("FF:FF:FF:FF:FF:FF", StringComparison.OrdinalIgnoreCase);
+    internal void EnsureOwned()
+    {
+        lock (gate)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            _ = peer.Key;
+            if (!ownedLinkAlive())
+                throw new InvalidOperationException("The owned link is no longer live.");
+        }
     }
     internal byte[]? Handle(JsonElement message)
     {
-        EnsureOwned();if(!message.TryGetProperty("KEY_MAC",out var mac)||!string.Equals(mac.GetString(),peerMac,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Reuse request does not match the authenticated link MAC.");
-        int command=message.GetProperty("KEY_COMMAND_TYPE").GetInt32();
-        if(command==12)
+        lock (gate)
         {
-            // Windows keeps this group or station association strongly owned until every application session stops.
-            // Repeated retains are idempotent; we do not call an unrelated OS group or drop the base owner.
-            Volatile.Write(ref remoteUse,1);
-            return JsonSerializer.SerializeToUtf8Bytes(new{KEY_COMMAND_TYPE=19,KEY_RESULT=0,KEY_MAC=ownMac});
+            EnsureOwned();
+            if (!message.TryGetProperty("KEY_MAC", out var mac) ||
+                !string.Equals(mac.GetString(), peerMac, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Reuse request does not match the authenticated link MAC.");
+            int command = message.GetProperty("KEY_COMMAND_TYPE").GetInt32();
+            if (command == Reuse)
+            {
+                remoteUses = PeerDisconnected == null ? 1 : checked(remoteUses + 1);
+                return JsonSerializer.SerializeToUtf8Bytes(new { KEY_COMMAND_TYPE = 19, KEY_RESULT = 0, KEY_MAC = ownMac });
+            }
+            if (command == Disconnect && remoteUses > 0)
+            {
+                --remoteUses;
+                return null;
+            }
+            if (command != Disconnect && !(command == ForceDisconnect && PeerDisconnected != null))
+                throw new NotSupportedException("Unsupported owned-link lease operation.");
+            if (PeerDisconnected == null)
+                return null;
+            disposed = true;
+            remoteUses = 0;
         }
-        if(command==5){Volatile.Write(ref remoteUse,0);return null;}
-        throw new NotSupportedException("Unsupported owned-link lease operation.");
+        // Never run owner cancellation under the lease lock.
+        PeerDisconnected();
+        return null;
     }
-    public void Dispose(){Interlocked.Exchange(ref disposed,1);Volatile.Write(ref remoteUse,0);}
+    public void Dispose()
+    {
+        lock (gate)
+        {
+            disposed = true;
+            remoteUses = 0;
+        }
+    }
 }

@@ -195,7 +195,7 @@ internal sealed class MobileClient(Registry registry, IRadio radio, ITrustProtoc
                     try
                     {
                         await stations.UseAsync(station, offer, automatic, ui, (link, active) =>
-                            new LinkSession(uid, cell, ui).RunAsync(profile, context, inbox, link, active), life, early);
+                            new LinkSession(uid, cell, ui, group).RunAsync(profile, context, inbox, link, active), life, early);
                     }
                     catch (ShareException error) when (error.Fault == Fault.Restore) { cleanup = error; throw; }
                 }, ct);

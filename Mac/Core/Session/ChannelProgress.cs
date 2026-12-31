@@ -1,0 +1,131 @@
+using System.Text.Json.Serialization;
+using HwCommShare.Independent;
+
+namespace CommShare.Mac;
+
+[JsonConverter(typeof(JsonStringEnumConverter<ChannelStep>))]
+internal enum ChannelStep
+{
+    Endpoint, Connect, InitialReply, Signal, Capability, Modem, Availability, Activation, User, Configuration, Route
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter<ChannelPath>))]
+internal enum ChannelPath { None, Bluetooth, Wifi, Both }
+
+[JsonConverter(typeof(JsonStringEnumConverter<IncomingOpen>))]
+internal enum IncomingOpen { None, Tcp, UnsupportedTcp, UnsupportedBluetooth }
+
+// Only enumerated steps, elapsed time and presence flags may leave the session.
+// Do not include device addresses, listener ports, session names or data-call fields.
+internal readonly record struct ChannelDetails(ChannelStep Step, long ElapsedMs = 0,
+    ChannelPath Reuse = ChannelPath.None, ChannelPath Endpoint = ChannelPath.None,
+    IncomingOpen Incoming = IncomingOpen.None, ChannelPath Signal = ChannelPath.None, ChannelPath User = ChannelPath.None,
+    bool InitialAccepted = false, bool InitialClosed = false, bool? MobileReady = null, bool ConfigurationReceived = false);
+
+internal sealed class ChannelProgress(IFeedback ui)
+{
+    // A macOS firewall prompt or a transport switch may outlive the original
+    // five-second grace. The first close must not restart the total budget.
+    internal static readonly TimeSpan SignalLimit = TimeSpan.FromSeconds(30);
+    internal static readonly TimeSpan AfterClose = TimeSpan.FromSeconds(25);
+    private readonly object gate = new();
+    private readonly long start = Environment.TickCount64;
+    private ChannelDetails current = new(ChannelStep.Endpoint);
+    private bool stopped;
+    private ChannelDetails Snapshot => current with { ElapsedMs = Environment.TickCount64 - start };
+
+    internal void Start()
+    {
+        lock (gate)
+            ui.Report(new(Phase.OpenChannel, Channel: Snapshot));
+    }
+
+    private static ChannelPath Include(ChannelPath first, ChannelPath next) =>
+        first == ChannelPath.None || first == next ? next : ChannelPath.Both;
+
+    internal void Record(SharingEvent change)
+    {
+        lock (gate)
+        {
+            if (stopped)
+                return;
+            ChannelDetails Advance(ChannelStep step) => step > current.Step ? current with { Step = step } : current;
+            var next = change switch
+            {
+                SharingEvent.EndpointAgreed => Advance(ChannelStep.Connect),
+                SharingEvent.InitialConnected => Advance(ChannelStep.InitialReply),
+                SharingEvent.InitialVerified => Advance(ChannelStep.Signal),
+                SharingEvent.InitialAccepted => current with { InitialAccepted = true },
+                SharingEvent.InitialClosed => current with { InitialClosed = true },
+                SharingEvent.WifiReuse => current with { Reuse = Include(current.Reuse, ChannelPath.Wifi) },
+                SharingEvent.BluetoothReuse => current with { Reuse = Include(current.Reuse, ChannelPath.Bluetooth) },
+                SharingEvent.WifiEndpoint => current with { Endpoint = Include(current.Endpoint, ChannelPath.Wifi) },
+                SharingEvent.BluetoothEndpoint => current with { Endpoint = Include(current.Endpoint, ChannelPath.Bluetooth) },
+                SharingEvent.IncomingTcp when current.Incoming == IncomingOpen.None => current with { Incoming = IncomingOpen.Tcp },
+                SharingEvent.UnsupportedDirect when current.Incoming is IncomingOpen.None or IncomingOpen.Tcp => current with { Incoming = IncomingOpen.UnsupportedTcp },
+                SharingEvent.UnsupportedProxy when current.Incoming is IncomingOpen.None or IncomingOpen.Tcp => current with { Incoming = IncomingOpen.UnsupportedBluetooth },
+                SharingEvent.SignalTcp or SharingEvent.SignalBluetooth => Advance(ChannelStep.Capability) with
+                    { Signal = change == SharingEvent.SignalTcp ? ChannelPath.Wifi : ChannelPath.Bluetooth },
+                SharingEvent.Capability => Advance(ChannelStep.Modem),
+                SharingEvent.ModemReady => Advance(ChannelStep.Availability),
+                SharingEvent.MobileAvailable or SharingEvent.MobileUnavailable =>
+                    current with { MobileReady = change == SharingEvent.MobileAvailable },
+                SharingEvent.ActivationSent => Advance(ChannelStep.Activation),
+                SharingEvent.ActivationAccepted => Advance(ChannelStep.User),
+                SharingEvent.ConfigurationReceived => current with { ConfigurationReceived = true },
+                SharingEvent.UserTcp or SharingEvent.UserBluetooth => Advance(ChannelStep.Configuration) with
+                    { User = change == SharingEvent.UserTcp ? ChannelPath.Wifi : ChannelPath.Bluetooth },
+                _ => current
+            };
+            if (current == next)
+                return;
+            current = next;
+            // Once the user application is admitted, CellularSession owns
+            // presentation. A late EOF on the initial stream must not overwrite it.
+            if (current.Step < ChannelStep.Configuration)
+                ui.Report(new(Phase.OpenChannel, Channel: Snapshot));
+        }
+    }
+
+    internal void Mobile(Phase phase)
+    {
+        lock (gate)
+        {
+            if (stopped)
+                return;
+            current = current with { Step = phase == Phase.RequestMobile ? ChannelStep.Configuration : ChannelStep.Route };
+            ui.Report(new(phase, Channel: Snapshot));
+        }
+    }
+
+    internal ShareException Failure(Fault fault, int? result = null)
+    {
+        lock (gate)
+        {
+            stopped = true;
+            if (fault == Fault.MobileConfiguration)
+                current = current with { Step = ChannelStep.Configuration };
+            return new(fault, result, channel: Snapshot);
+        }
+    }
+
+    internal ShareException Timeout()
+    {
+        lock (gate)
+        {
+            stopped = true;
+            var fault = current.Step switch
+            {
+                <= ChannelStep.InitialReply => Fault.ChannelOpenTimeout,
+                ChannelStep.Signal when current.Incoming is IncomingOpen.UnsupportedBluetooth or IncomingOpen.UnsupportedTcp =>
+                    Fault.SignalProfile,
+                ChannelStep.Signal => Fault.SignalTimeout,
+                ChannelStep.Availability when current.MobileReady == false => Fault.MobileUnavailable,
+                ChannelStep.User => Fault.UserTimeout,
+                ChannelStep.Route => Fault.RouteTimeout,
+                _ => Fault.MobileTimeout
+            };
+            return new(fault, channel: Snapshot);
+        }
+    }
+}

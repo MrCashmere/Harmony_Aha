@@ -87,6 +87,7 @@ internal static class GroupCodec
 internal sealed class PhoneGroup(AuthenticatedSessionContext context, IFeedback feedback)
 {
     private readonly IRfcommTransport radio = context.Transport;
+    internal PhoneCallbacks Callbacks { get; } = new();
     private long seq = 1000, transfer;
     private async Task Send(byte[] json, CancellationToken token)
     {
@@ -167,7 +168,24 @@ internal sealed class PhoneGroup(AuthenticatedSessionContext context, IFeedback 
                 if (frame.Module != SoftBusFrames.DeviceAuthModule)
                     continue;
                 var inner = SoftBusFrames.DecodeAuthentication(frame.Payload);
-                if (inner.DataType != WifiDirectNegotiation.ConnectionDataType || inner.Module != WifiDirectNegotiation.P2pModule)
+                if (inner.DataType != WifiDirectNegotiation.ConnectionDataType)
+                    continue;
+                if (inner.Module == TcpDirectProtocol.ListenModule && inner.Flag == 0 && station != null)
+                {
+                    try
+                    {
+                        await Callbacks.AwaitListenerAsync(station, life.Token);
+                        if (Callbacks.Reply(context, frame, seq += 2) is { } reply)
+                            await radio.WriteFrameAsync(reply, TimeSpan.FromSeconds(3), life.Token);
+                    }
+                    catch (Exception e) when (e is InvalidDataException or CryptographicException or JsonException or
+                        FormatException or KeyNotFoundException or InvalidOperationException or NotSupportedException)
+                    {
+                        throw new ShareException(Fault.DataChannel);
+                    }
+                    continue;
+                }
+                if (inner.Module != WifiDirectNegotiation.P2pModule)
                     continue;
                 byte[] message = WifiDirectNegotiation.Decrypt(frame, context.Key.Span, context.AuthSequence);
                 try
@@ -193,9 +211,21 @@ internal sealed class PhoneGroup(AuthenticatedSessionContext context, IFeedback 
                         var offer = GroupCodec.ReadOffer(root, peer!, localMac);
                         station = runStation(offer, inbox, life.Token);
                     }
-                    else if (command == 5 && requested && root.TryGetProperty("KEY_MAC", out var remote) &&
+                    else if (command == OwnedP2pLinkLease.Reuse && station != null)
+                    {
+                        await Callbacks.AwaitListenerAsync(station, life.Token);
+                        if (Callbacks.Reuse(root) is { } retained)
+                            await Send(retained, life.Token);
+                    }
+                    else if (command is OwnedP2pLinkLease.Disconnect or OwnedP2pLinkLease.ForceDisconnect &&
+                             requested && root.TryGetProperty("KEY_MAC", out var remote) &&
                              string.Equals(remote.GetString(), peer, StringComparison.OrdinalIgnoreCase))
-                        throw new ShareException(Fault.GroupClosed);
+                    {
+                        // V1 disconnect also releases a negotiated reuse. A
+                        // force-disconnect always ends the entire link.
+                        if (command == OwnedP2pLinkLease.ForceDisconnect || !Callbacks.Release(root))
+                            throw new ShareException(Fault.GroupClosed);
+                    }
                 }
                 catch (ShareException e) when (e.Fault == Fault.GroupRejected) { explicitlyRejected = true; throw; }
                 catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException or FormatException or InvalidDataException)

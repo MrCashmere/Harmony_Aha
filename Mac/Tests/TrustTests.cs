@@ -16,6 +16,7 @@ internal sealed class SyntheticPeer : IDisposable
     internal long Sequence;
     internal byte[] Key = [];
     internal bool Confirmed;
+    internal JsonElement LinkHandshake;
     internal bool ChangeIdentity;
     internal bool RequestCertificate;
     internal int Version, SoftBusVersion = 100;
@@ -174,6 +175,7 @@ internal sealed class SyntheticPeer : IDisposable
         That(payload.DataType == WifiDirectNegotiation.ConnectionDataType && payload.Module == 15);
         var root = Read(SoftBusSessionCipher.Decrypt(Key, Sequence, payload.Payload));
         That(root.GetProperty("KEY_COMMAND_TYPE").GetInt32() == 13);
+        LinkHandshake = root;
     }
     public void Dispose()
     {
