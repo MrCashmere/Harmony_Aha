@@ -51,6 +51,16 @@ try {
     $roots = @(Get-ChildItem -LiteralPath (Join-Path $cache.FullName 'CommShare/runtime') -Directory)
     if ($roots.Count -ne 1 -or $roots[0].Name -notmatch '^[0-9A-F]{24}$') { throw 'Expected one isolated build cache.' }
     $app = $roots[0].FullName
+    $desktop = Join-Path $PSScriptRoot '../src/Desktop'
+    $version = ([xml](Get-Content -LiteralPath (Join-Path $desktop 'CommShare.csproj') -Raw)).Project.PropertyGroup.Version
+    $fileVersion = ([xml](Get-Content -LiteralPath (Join-Path $desktop 'app.manifest') -Raw)).assembly.assemblyIdentity.version
+    foreach ($artifact in $copy, (Join-Path $app 'CommShare.exe'), (Join-Path $app 'CommShare.dll')) {
+        $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($artifact)
+        if ($info.ProductVersion -ne $version -or $info.FileVersion -ne $fileVersion) {
+            throw "Unexpected version on $artifact ($($info.ProductVersion), $($info.FileVersion))."
+        }
+    }
+    Write-Output "Verified CommShare $version ($fileVersion) in the launcher and desktop."
     $manifest = Get-Content -LiteralPath (Join-Path $app 'Prepare.ps1') -Raw
     $tileRoot = Join-Path $app 'QuickSettings'
     $tileEntries = [regex]::Matches($manifest, ",@\('((?:runtime/[\w.+/-]+)|Manage-Shell\.ps1|runtime-manifest\.json)','([0-9A-F]{64})'\)")

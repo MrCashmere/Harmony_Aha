@@ -14,9 +14,11 @@ $compiler = Join-Path $env:SystemRoot 'Microsoft.NET/Framework64/v4.0.30319/csc.
 $desktop = Join-Path $PSScriptRoot 'src/Desktop'
 $project = [xml](Get-Content -LiteralPath (Join-Path $desktop 'CommShare.csproj') -Raw)
 $version = $project.Project.PropertyGroup.Version
+# Windows manifests require four components even for a two-part release name.
+$fileVersion = if ($version -match '^\d+\.\d+$') { "$version.0.0" } else { "$version.0" }
 $icon = Join-Path $desktop $project.Project.PropertyGroup.ApplicationIcon
 $manifest = Join-Path $desktop 'app.manifest'
-if (([xml](Get-Content -LiteralPath $manifest -Raw)).assembly.assemblyIdentity.version -ne "$version.0") {
+if (([xml](Get-Content -LiteralPath $manifest -Raw)).assembly.assemblyIdentity.version -ne $fileVersion) {
     throw 'Update the desktop manifest and project version together.'
 }
 
@@ -59,7 +61,10 @@ try {
     $response = Join-Path $stage.FullName 'resources.rsp'
     [IO.File]::WriteAllLines($response, $resources, [Text.Encoding]::UTF8)
     $metadata = Join-Path $stage.FullName 'Version.cs'
-    [IO.File]::WriteAllText($metadata, "[assembly: System.Reflection.AssemblyVersion(`"$version.0`")]")
+    [IO.File]::WriteAllLines($metadata, [string[]]@(
+        "[assembly: System.Reflection.AssemblyVersion(`"$fileVersion`")]"
+        "[assembly: System.Reflection.AssemblyInformationalVersion(`"$version`")]"
+    ))
     $exe = Join-Path $stage.FullName 'CommShare.exe'
     & $compiler /nologo /target:winexe /platform:x64 /optimize+ /debug- /warnaserror+ /codepage:65001 `
         /reference:System.Windows.Forms.dll `
